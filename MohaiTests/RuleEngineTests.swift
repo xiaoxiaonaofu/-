@@ -346,3 +346,18 @@ final class ReaderPaginatorTests: XCTestCase {
         XCTAssertEqual(ChineseConverter.convert("不变", mode: "off"), "不变")
     }
 }
+
+/// JSONPath 边缘写法：$. [*]、数字键字典、裸键名。
+final class JSONPathEdgeTests: XCTestCase {
+    func testDotBracketWildcard() {
+        let source = LegadoSource(
+            bookSourceUrl: "https://example.com", bookSourceName: "json目录",
+            ruleToc: ["chapterList": "$.[*]", "chapterName": "title",
+                       "chapterUrl": "url"])
+        let raw = #"{"2":{"title":"第二章","url":"/2"},"10":{"title":"第十章","url":"/10"},"1":{"title":"第一章","url":"/1"}}"#
+        let chapters = LegadoEngine().parseTOC(
+            raw: raw, source: source, collector: IssueCollector())
+        XCTAssertEqual(chapters.map(\.title), ["第一章", "第二章", "第十章"])
+        XCTAssertEqual(chapters.first?.url, "https://example.com/1")
+    }
+}

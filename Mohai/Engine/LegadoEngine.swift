@@ -180,16 +180,20 @@ struct LegadoEngine: SourceEngineProtocol {
             let title = engine.firstString(rule: rules["name"],
                                            field: "ruleSearch.name", in: item)
             guard let title, !title.isEmpty else { return nil }
-            let bookURL = engine.firstString(rule: rules["bookUrl"],
-                                             field: "ruleSearch.bookUrl", in: item) ?? ""
+            let bookURL = Self.absoluteURL(
+                engine.firstString(rule: rules["bookUrl"],
+                                   field: "ruleSearch.bookUrl", in: item) ?? "",
+                source: source)
             return SearchResult(
                 sourceId: source.bookSourceUrl,
                 sourceName: source.bookSourceName,
                 title: title,
                 author: engine.firstString(rule: rules["author"],
                                            field: "ruleSearch.author", in: item) ?? "",
-                coverURL: engine.firstString(rule: rules["coverUrl"],
-                                             field: "ruleSearch.coverUrl", in: item) ?? "",
+                coverURL: Self.absoluteURL(
+                    engine.firstString(rule: rules["coverUrl"],
+                                       field: "ruleSearch.coverUrl", in: item) ?? "",
+                    source: source),
                 intro: engine.firstString(rule: rules["intro"],
                                           field: "ruleSearch.intro", in: item) ?? "",
                 bookURL: bookURL,
@@ -220,9 +224,11 @@ struct LegadoEngine: SourceEngineProtocol {
                                   bookURL: result.bookURL,
                                   sources: result.sources)
         }
-        let tocURL = engine.firstString(rule: rules["tocUrl"],
-                                        field: "ruleBookInfo.tocUrl", in: context)
-            ?? fallback.bookURL
+        let tocURL = Self.absoluteURL(
+            engine.firstString(rule: rules["tocUrl"],
+                               field: "ruleBookInfo.tocUrl", in: context)
+                ?? fallback.bookURL,
+            source: source)
         return (result, tocURL)
     }
 
@@ -236,19 +242,52 @@ struct LegadoEngine: SourceEngineProtocol {
         return items.enumerated().compactMap { index, item in
             // chapterName 规则缺失时默认取元素文本（Legado 常见写法）
             let nameRule = rules["chapterName"] ?? "text"
-            guard let title = engine.firstString(rule: nameRule,
-                                                 field: "ruleToc.chapterName", in: item),
-                  !title.isEmpty else { return nil }
+            var title = engine.firstString(rule: nameRule,
+                                           field: "ruleToc.chapterName", in: item)
+            if (title ?? "").isEmpty, case .json(let value) = item {
+                // JSON 条目兜底：字符串本身，或常见标题键
+                if let text = value as? String { title = text }
+                if let dict = value as? [String: Any] {
+                    for key in ["title", "name", "chapterName", "chapter_name"] {
+                        if let text = dict[key] as? String, !text.isEmpty {
+                            title = text; break
+                        }
+                    }
+                }
+            }
+            guard let title, !title.isEmpty else { return nil }
             let isVolume = engine.firstString(rule: rules["isVolume"],
                                               field: "ruleToc.isVolume", in: item)
             return ChapterInfo(
                 index: index,
                 title: title,
-                url: engine.firstString(rule: rules["chapterUrl"] ?? "href",
-                                        field: "ruleToc.chapterUrl", in: item) ?? "",
+                url: Self.absoluteURL(chapterURL(engine: engine, rules: rules, item: item), source: source),
                 volumeTitle: (isVolume == "true" || isVolume == "1") ? title : ""
             )
         }
+    }
+
+    /// 相对链接按 bookSourceUrl 补全（JSON 源的链接不走 HTML getter 的补全）。
+    static func absoluteURL(_ raw: String, source: LegadoSource) -> String {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.isEmpty || text.hasPrefix("http://") || text.hasPrefix("https://") {
+            return text
+        }
+        return URLResolver.resolve(text, base: source.bookSourceUrl)?
+            .absoluteString ?? text
+    }
+
+    private func chapterURL(engine: RuleEngine, rules: [String: String],
+                            item: RuleContext) -> String {
+        if let url = engine.firstString(rule: rules["chapterUrl"] ?? "href",
+                                        field: "ruleToc.chapterUrl", in: item),
+           !url.isEmpty { return url }
+        if case .json(let value) = item, let dict = value as? [String: Any] {
+            for key in ["url", "href", "link", "chapterUrl", "chapter_url"] {
+                if let text = dict[key] as? String, !text.isEmpty { return text }
+            }
+        }
+        return ""
     }
 
     func parseContent(raw: String, source: LegadoSource,

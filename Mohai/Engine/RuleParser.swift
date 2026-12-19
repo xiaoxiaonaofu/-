@@ -209,11 +209,16 @@ struct RuleEngine {
         if rule.hasPrefix("$") {
             return jsonPath(rule, field: field, in: context).map(stringify)
         }
-        // 默认 Legado 定位符语法
-        guard case .html(let root) = context else {
+        // JSON 上下文的裸键名规则（title、url）按 $.键 处理
+        if case .json = context {
+            if rule.range(of: "^[A-Za-z_]\\w*$", options: .regularExpression) != nil {
+                return jsonPath("$." + rule, field: field, in: context).map(stringify)
+            }
             collector.add(field: field, reason: "定位符规则用于 JSON 响应")
             return []
         }
+        // 默认 Legado 定位符语法
+        guard case .html(let root) = context else { return [] }
         let (nodes, getter) = locate(rule: rule, field: field, roots: [root])
         return nodes.map { value(of: $0, getter: getter) }
     }
@@ -433,7 +438,9 @@ struct RuleEngine {
                 current = current.flatMap { recursiveValues($0, key: key) }
             } else if rest.hasPrefix(".") {
                 rest = String(rest.dropFirst())
-                if rest.hasPrefix("*") {
+                if rest.hasPrefix("[") {
+                    continue   // $. [*] / $. [0] 形式，交给下一轮括号分支
+                } else if rest.hasPrefix("*") {
                     rest = String(rest.dropFirst())
                     current = current.flatMap { childrenValues($0) }
                 } else {
@@ -472,7 +479,11 @@ struct RuleEngine {
     private func childrenValues(_ value: Any) -> [Any] {
         if let array = value as? [Any] { return array }
         if let dict = value as? [String: Any] {
-            return dict.keys.sorted().compactMap { dict[$0] }
+            let keys = dict.keys.sorted { a, b in
+                if let x = Int(a), let y = Int(b) { return x < y }
+                return a < b
+            }
+            return keys.compactMap { dict[$0] }
         }
         return []
     }
