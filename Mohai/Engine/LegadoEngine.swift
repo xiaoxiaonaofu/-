@@ -13,7 +13,13 @@ struct DebugStep: Identifiable {
 /// 第一层引擎：同步解析（RuleEngine）+ URLSession 取数。
 /// 每个字段独立容错，失败记 CompatibilityIssue，不抛断链路。
 struct LegadoEngine: SourceEngineProtocol {
-    var session: URLSession = .shared
+    var session: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.httpCookieStorage = .shared
+        config.httpShouldSetCookies = true
+        config.httpCookieAcceptPolicy = .always
+        return URLSession(configuration: config)
+    }()
     /// 测试注入点：替换真实网络。返回 (数据, HTTP 状态码)。
     var requestHandler: (@Sendable (URLRequest) async throws -> (Data, Int))?
 
@@ -45,7 +51,7 @@ struct LegadoEngine: SourceEngineProtocol {
                                             keyword: encodedKey, page: page)
         else { return nil }
         var request = URLRequest(url: url)
-        request.timeoutInterval = 15
+        request.timeoutInterval = 20
         request.httpMethod = (options["method"] as? String)?.uppercased() ?? "GET"
         if let body = options["body"] as? String {
             request.httpBody = body
@@ -72,6 +78,9 @@ struct LegadoEngine: SourceEngineProtocol {
                 "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) "
                 + "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
         }
+        if headers.keys.allSatisfy({ $0.lowercased() != "referer" }) {
+            headers["Referer"] = source.bookSourceUrl
+        }
         for (k, v) in headers { request.setValue(v, forHTTPHeaderField: k) }
         // 登录页拿到的 Cookie 持久化后自动带上
         if request.value(forHTTPHeaderField: "Cookie") == nil,
@@ -90,15 +99,19 @@ struct LegadoEngine: SourceEngineProtocol {
         }
         let data: Data
         let status: Int
-        if let requestHandler {
-            (data, status) = try await requestHandler(request)
-        } else {
-            let (d, response) = try await session.data(for: request)
-            data = d
-            status = (response as? HTTPURLResponse)?.statusCode ?? 200
+        do {
+            if let requestHandler {
+                (data, status) = try await requestHandler(request)
+            } else {
+                let (d, response) = try await session.data(for: request)
+                data = d
+                status = (response as? HTTPURLResponse)?.statusCode ?? 200
+            }
+        } catch let error as URLError where error.code == .timedOut {
+            throw SourceEngineError.timeout
         }
         if status >= 400 {
-            throw SourceEngineError.network("HTTP \(status)：\(url.absoluteString)")
+            throw SourceEngineError.httpStatus(status)
         }
         return Fetched(url: url.absoluteString, raw: Self.decode(data))
     }
@@ -333,8 +346,14 @@ struct LegadoEngine: SourceEngineProtocol {
         guard let searchUrl = source.searchUrl else {
             throw SourceEngineError.parse(field: "searchUrl", reason: "书源没有搜索地址")
         }
-        let fetched = try await fetch(template: searchUrl, source: source,
+        let fetched: Fetched
+        do {
+            fetched = try await fetch(template: searchUrl, source: source,
                                       keyword: keyword, page: page)
+        } catch {
+            fetched = try await fetch(template: searchUrl, source: source,
+                                      keyword: keyword, page: page)
+        }
         return await parseOffCooperative(source: source) {
             parseSearch(raw: fetched.raw, source: source, keyword: keyword,
                         page: page, collector: IssueCollector(),
@@ -424,7 +443,13 @@ struct LegadoEngine: SourceEngineProtocol {
             followed += 1
             if url == current { break }
         }
-        return pages.joined(separator: "\n")
+        let text = pages.joined(separator: "\n")
+        if text.count < 80 {
+            throw SourceEngineError.parse(
+                field: "ruleContent.content",
+                reason: "正文过短（\(text.count) 字），可能被反爬拦截")
+        }
+        return text
     }
 
 
@@ -496,6 +521,20 @@ struct LegadoEngine: SourceEngineProtocol {
 
     /// 把一条结果合并进列表：同书（归一化书名+作者）合并来源，
     /// 详情页可展示全部来源；新书追加。返回更新后的列表。
+    static func relevance(_ r: SearchResult, keyword: String) -> Int {
+        let k = keyword.trimmingCharacters(in: .whitespaces).lowercased()
+        let t = r.title.lowercased()
+        let a = r.author.lowercased()
+        var score = 0
+        if t == k { score += 1000 }
+        else if t.hasPrefix(k) { score += 800 }
+        else if t.contains(k) { score += 600 }
+        score += Int(Double(k.count) / Double(max(t.count, 1)) * 200)
+        if a == k { score += 400 } else if a.contains(k) { score += 200 }
+        score += min(r.sources.count, 20) * 5
+        return score
+    }
+
     static func merged(_ results: [SearchResult],
                        adding item: SearchResult) -> [SearchResult] {
         var copy = results

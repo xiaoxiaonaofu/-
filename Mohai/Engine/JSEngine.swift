@@ -9,6 +9,8 @@ enum JavaBridge {
     static let supported: Set<String> = [
         "ajax", "ajaxAll", "base64Encode", "base64Decode",
         "md5Encode", "timeFormat", "log",
+        "connect", "get", "post", "base64", "encodeURI", "md5",
+        "put", "getString", "getInt",
     ]
 }
 
@@ -175,7 +177,26 @@ final class JSEngine {
         var java = new Proxy({
           ajax: __ajax, ajaxAll: __ajaxAll,
           base64Encode: __base64Encode, base64Decode: __base64Decode,
-          md5Encode: __md5Encode, timeFormat: __timeFormat, log: __log
+          md5Encode: __md5Encode, timeFormat: __timeFormat, log: __log,
+          connect: function(url) { return __ajax(String(url)); },
+          get: function(url) { return __ajax(String(url)); },
+          post: function(url, body) {
+            return __ajax(String(url) + ',{"method":"POST","body":'
+              + JSON.stringify(String(body || '')) + '}');
+          },
+          base64: __base64Encode,
+          encodeURI: function(s) { return encodeURIComponent(String(s)); },
+          md5: __md5Encode,
+          _store: {},
+          put: function(k, v) { this._store[String(k)] = v; return v; },
+          getString: function(k) {
+            var v = this._store[String(k)];
+            return v === undefined ? '' : String(v);
+          },
+          getInt: function(k) {
+            var v = parseInt(this._store[String(k)], 10);
+            return isNaN(v) ? 0 : v;
+          }
         }, {
           get: function(target, prop) {
             if (prop in target) return target[prop];

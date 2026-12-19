@@ -17,9 +17,6 @@ struct BookshelfView: View {
     @State private var searchText = ""
     @State private var showImporter = false
     @State private var switchBook: Book?
-    @State private var switchCandidates: [SearchResult] = []
-    @State private var switchSearching = false
-    @State private var switchError: String?
     @State private var cacheTask: Task<Void, Never>?
     @State private var cacheProgress: String?
     @State private var toast: String?
@@ -49,6 +46,7 @@ struct BookshelfView: View {
                     list
                 }
             }
+            .background(NavigationPopFix())
             .navigationTitle("书架")
             .searchable(text: $searchText, prompt: "搜书名或作者")
             .toolbar {
@@ -62,7 +60,7 @@ struct BookshelfView: View {
                 }
             }
             .sheet(isPresented: $showImporter) { SourceImportView() }
-            .sheet(item: $switchBook) { book in switchSourceSheet(book) }
+            .sheet(item: $switchBook) { book in SourceSwitchSheet(book: book) }
             .overlay(alignment: .bottom) {
                 VStack(spacing: 10) {
                     if let cacheProgress {
@@ -106,6 +104,7 @@ struct BookshelfView: View {
                             ProgressView(value: book.progress)
                                 .tint(Color(hex: book.accentHex))
                         }
+                        .frame(width: 104, alignment: .leading)
                     }
                     .buttonStyle(.plain)
                     .contextMenu { bookMenu(book) }
@@ -154,142 +153,13 @@ struct BookshelfView: View {
             book.pinned.toggle()
         }
         Button("换源", systemImage: "arrow.triangle.2.circlepath") {
-            switchCandidates = []
-            switchError = nil
             switchBook = book
-            Task { await searchSwitchCandidates(book) }
         }
         Button("缓存全本", systemImage: "arrow.down.circle") {
             cacheWholeBook(book)
         }
         Button("移除", systemImage: "trash", role: .destructive) {
             context.delete(book)
-        }
-    }
-
-    // MARK: 换源
-
-    private func switchSourceSheet(_ book: Book) -> some View {
-        NavigationStack {
-            List {
-                if switchSearching {
-                    HStack(spacing: 12) {
-                        ProgressView()
-                        Text("正在已启用书源里搜索《\(book.title)》…")
-                    }
-                }
-                if let switchError {
-                    Label(switchError, systemImage: "exclamationmark.triangle")
-                        .foregroundStyle(.orange)
-                }
-                ForEach(switchCandidates) { candidate in
-                    Button {
-                        Task { await applySwitch(book, candidate) }
-                    } label: {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(candidate.sourceName)
-                                .foregroundStyle(.primary)
-                            Text(candidate.intro.isEmpty
-                                 ? candidate.bookURL : candidate.intro)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(2)
-                        }
-                    }
-                }
-                if !switchSearching, switchCandidates.isEmpty, switchError == nil {
-                    Text("没搜到同名书，换个时间再试或先启用更多书源")
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .navigationTitle("换源")
-            .navigationBarTitleDisplayMode(.inline)
-        }
-        .presentationDetents([.medium, .large])
-    }
-
-    private func enabledLegadoSources() -> [LegadoSource] {
-        let descriptor = FetchDescriptor<BookSource>(
-            predicate: #Predicate { $0.enabled })
-        let stored = (try? context.fetch(descriptor)) ?? []
-        return stored.compactMap {
-            try? JSONDecoder().decode(LegadoSource.self,
-                                      from: Data($0.rawJSON.utf8))
-        }
-    }
-
-    private func searchSwitchCandidates(_ book: Book) async {
-        switchSearching = true
-        switchError = nil
-        defer { switchSearching = false }
-        let sources = enabledLegadoSources()
-        guard !sources.isEmpty else {
-            switchError = "没有已启用的书源，先去书源管理启用几个"
-            return
-        }
-        let title = book.title
-        let author = book.author
-        switchCandidates = []
-        let failures = await LegadoEngine().searchStreaming(
-            sources: sources, keyword: title, concurrency: 8,
-            timeout: 15) { batch in
-            await MainActor.run {
-                for item in batch where item.title == title
-                    && (author.isEmpty || item.author.isEmpty
-                        || item.author.contains(author)
-                        || author.contains(item.author))
-                    && !switchCandidates.contains(where: {
-                        $0.sourceId == item.sourceId && $0.bookURL == item.bookURL
-                    }) {
-                    switchCandidates.append(item)
-                }
-            }
-        }
-        if switchCandidates.isEmpty {
-            switchError = failures > 0
-                ? "没搜到同名书（\(failures) 个源搜索失败），稍后再试"
-                : "没搜到同名书"
-        }
-    }
-
-    private func applySwitch(_ book: Book, _ candidate: SearchResult) async {
-        let sources = enabledLegadoSources()
-        guard let source = sources.first(where: {
-            $0.bookSourceUrl == candidate.sourceId
-        }) else {
-            switchError = "找不到这个来源的原始数据"
-            return
-        }
-        do {
-            let toc = try await LegadoEngine()
-                .tableOfContents(source: source, bookURL: candidate.bookURL)
-            guard !toc.isEmpty else {
-                switchError = "这个来源没解析出目录，换一个试试"
-                return
-            }
-            let oldRatio = book.totalChapters > 0
-                ? Double(book.chapterIndex) / Double(book.totalChapters) : 0
-            book.sourceId = candidate.sourceId
-            book.bookURL = candidate.bookURL
-            book.totalChapters = toc.count
-            book.chapterIndex = min(max(0, Int(oldRatio * Double(toc.count))),
-                                    toc.count - 1)
-            let bookId = book.id
-            let oldDescriptor = FetchDescriptor<Chapter>(
-                predicate: #Predicate { $0.bookId == bookId })
-            for old in (try? context.fetch(oldDescriptor)) ?? [] {
-                context.delete(old)
-            }
-            for (index, info) in toc.enumerated() {
-                context.insert(Chapter(bookId: bookId, index: index,
-                                       title: info.title, url: info.url,
-                                       volumeTitle: info.volumeTitle))
-            }
-            try context.save()
-            switchBook = nil
-            showToast("已换源，共 \(toc.count) 章")
-        } catch {
-            switchError = "换源失败：\(error.localizedDescription)"
         }
     }
 

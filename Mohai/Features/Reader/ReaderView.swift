@@ -38,6 +38,7 @@ struct ReaderView: View {
     @State private var showMenu = false
     @State private var menuTab: String?          // brightness / font / page，展开横条
     @State private var showTOC = false
+    @State private var showSwitchSource = false
     @State private var showSettings = false
     @State private var dragOffset: CGFloat = 0
     @State private var scrollProgress = 0.0
@@ -268,11 +269,17 @@ struct ReaderView: View {
         .onDisappear {
             UIScreen.main.brightness = originalBrightness
             saveProgress()
-            NavigationPopDisabler.setPopEnabled(true)
         }
-        // 非仿真模式右滑不退出：关系统返回手势，
-        // 只有左边缘右滑才退出阅读页
-        .background(NavigationPopDisabler())
+        .sheet(isPresented: $showSwitchSource) {
+            SourceSwitchSheet(book: book) {
+                chapterIndex = 0
+                pageIndex = 0
+                pageCache.removeAll()
+                pages = []
+                repaginate(size: lastSize)
+                loadCurrentChapter()
+            }
+        }
         .overlay { ExitEdgeView { dismiss() } }
     }
 
@@ -781,7 +788,7 @@ struct ReaderView: View {
                         menuBarContent
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6)
-                            .frame(maxWidth: menuTab == nil ? 292 : .infinity)
+                            .frame(maxWidth: menuTab == nil ? 340 : .infinity)
                             .glassEffect(.clear.interactive(),
                                          in: Capsule(style: .continuous))
                             .glassEffectID("reader-menu", in: glassNamespace)
@@ -797,7 +804,7 @@ struct ReaderView: View {
                     menuBarContent
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
-                        .frame(maxWidth: menuTab == nil ? 292 : .infinity)
+                        .frame(maxWidth: menuTab == nil ? 340 : .infinity)
                         .glassSurface(cornerRadius: 28)
                 }
             }
@@ -818,6 +825,11 @@ struct ReaderView: View {
             menuButton("book.pages", label: "翻页", tab: "page") {
                 menuTab = menuTab == "page" ? nil : "page"
             }
+            menuButton("arrow.triangle.2.circlepath", label: "换源",
+                       tab: nil) {
+                closeMenu()
+                showSwitchSource = true
+            }
         }
     }
 
@@ -826,13 +838,13 @@ struct ReaderView: View {
         Button(action: action) {
             VStack(spacing: 2) {
                 Image(systemName: icon)
-                    .font(.system(size: 17,
+                    .font(.system(size: 16,
                                   weight: menuTab == tab && tab != nil
                                       ? .semibold : .regular))
                     .foregroundStyle(menuTab == tab && tab != nil
                                      ? Color.primary : theme.foreground)
                 Text(label)
-                    .font(.system(size: 10,
+                    .font(.system(size: 9,
                                   weight: menuTab == tab && tab != nil
                                       ? .semibold : .regular))
                     .foregroundStyle(menuTab == tab && tab != nil
@@ -1342,50 +1354,6 @@ struct PageModeSegmented: View {
     }
 }
 
-/// 关掉系统侧滑返回（阅读页内右滑是翻上一页，不是退出）。
-/// 直接遍历窗口找导航控制器，不依赖 representable 的层级位置。
-struct NavigationPopDisabler: UIViewControllerRepresentable {
-    static func setPopEnabled(_ enabled: Bool) {
-        for scene in UIApplication.shared.connectedScenes {
-            guard let windowScene = scene as? UIWindowScene else { continue }
-            for window in windowScene.windows {
-                var stack: [UIViewController] = [window.rootViewController]
-                    .compactMap { $0 }
-                while let vc = stack.popLast() {
-                    if let nav = vc as? UINavigationController {
-                        nav.interactivePopGestureRecognizer?
-                            .isEnabled = enabled
-                        if !enabled {
-                            nav.interactivePopGestureRecognizer?.delegate =
-                                PopBlocker.shared
-                        }
-                    }
-                    stack.append(contentsOf: vc.children)
-                    if let presented = vc.presentedViewController {
-                        stack.append(presented)
-                    }
-                }
-            }
-        }
-    }
-    func makeUIViewController(context: Context) -> UIViewController {
-        DispatchQueue.main.async { Self.setPopEnabled(false) }
-        return UIViewController()
-    }
-    func updateUIViewController(_ vc: UIViewController, context: Context) {
-        DispatchQueue.main.async { Self.setPopEnabled(false) }
-    }
-    // 不在 dismantle 时恢复：视图更新会触发 dismantle，
-    // 恢复后右滑立刻变退出。离开阅读页后系统自己会重置。
-}
-
-/// 系统侧滑返回的代理拦截：阅读页期间一律不开始。
-final class PopBlocker: NSObject, UIGestureRecognizerDelegate {
-    static let shared = PopBlocker()
-    func gestureRecognizerShouldBegin(
-        _ gestureRecognizer: UIGestureRecognizer) -> Bool { false }
-}
-
 /// 唯一退出手势：左边缘 24pt 内起手右滑退出，其余穿透给翻页。
 struct ExitEdgeView: UIViewRepresentable {
     var onExit: () -> Void
@@ -1399,12 +1367,12 @@ struct ExitEdgeView: UIViewRepresentable {
         let view = EdgeView()
         view.backgroundColor = .clear
         view.isUserInteractionEnabled = true
-        let pan = UIPanGestureRecognizer(
+        let pan = UIScreenEdgePanGestureRecognizer(
             target: context.coordinator,
             action: #selector(Coordinator.handle(_:)))
+        pan.edges = .left
         pan.delegate = context.coordinator
         pan.cancelsTouchesInView = false
-        pan.maximumNumberOfTouches = 1
         view.addGestureRecognizer(pan)
         context.coordinator.onExit = onExit
         return view
@@ -1419,17 +1387,16 @@ struct ExitEdgeView: UIViewRepresentable {
         @objc func handle(_ gesture: UIPanGestureRecognizer) {
             guard let view = gesture.view else { return }
             let t = gesture.translation(in: view)
-            let startX = gesture.location(in: view).x - t.x
             switch gesture.state {
             case .began:
                 fired = false
             case .changed:
-                if !fired, startX < 24, t.x > 80, abs(t.y) < 60 {
+                if !fired, t.x > 70, abs(t.y) < 60 {
                     fired = true
                     onExit?()
                 }
             case .ended, .cancelled:
-                if !fired, startX < 24, t.x > 60, abs(t.y) < 60 {
+                if !fired, t.x > 50, abs(t.y) < 60 {
                     fired = true
                     onExit?()
                 }

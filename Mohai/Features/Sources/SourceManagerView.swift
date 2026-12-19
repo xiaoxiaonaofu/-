@@ -8,6 +8,8 @@ struct SourceManagerView: View {
     @Query(sort: \BookSource.sortOrder) private var sources: [BookSource]
     @State private var showImporter = false
     @State private var toast: String?
+    @State private var testResults: [String: String] = [:]
+    @State private var testing = false
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -22,6 +24,12 @@ struct SourceManagerView: View {
                                 Text(source.id)
                                     .font(.caption2).foregroundStyle(.secondary)
                                     .lineLimit(1)
+                                if let result = testResults[source.id] {
+                                    Text(result).font(.caption2)
+                                        .foregroundStyle(result.hasPrefix("可用")
+                                            ? .green : .orange)
+                                        .lineLimit(1)
+                                }
                                 HStack(spacing: 6) {
                                     if !source.group.isEmpty {
                                         tag(source.group, color: .secondary)
@@ -69,6 +77,12 @@ struct SourceManagerView: View {
         }
         .navigationTitle("书源管理")
         .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button(testing ? "测源中…" : "一键测源") {
+                    Task { await testAllSources() }
+                }
+                .disabled(testing || sources.isEmpty)
+            }
             ToolbarItem(placement: .topBarTrailing) { EditButton() }
             ToolbarItem(placement: .topBarTrailing) {
                 Button { showImporter = true } label: {
@@ -87,6 +101,52 @@ struct SourceManagerView: View {
             }
         }
         .animation(Motion.standard, value: toast)
+    }
+
+    /// 并发 8 测源：关键词「斗罗大陆」搜索→第一条→目录。
+    private func testAllSources() async {
+        testing = true
+        defer { testing = false }
+        let list = sources
+        var usable: [String: Bool] = [:]
+        await withTaskGroup(of: (String, String).self) { group in
+            var iterator = list.makeIterator()
+            func enqueue() {
+                guard let source = iterator.next() else { return }
+                let raw = source.rawJSON
+                let id = source.id
+                group.addTask {
+                    guard let legado = try? JSONDecoder().decode(
+                        LegadoSource.self, from: Data(raw.utf8)) else {
+                        return (id, "不可用：书源 JSON 无法解析")
+                    }
+                    do {
+                        let engine = LegadoEngine()
+                        let results = try await engine.search(
+                            source: legado, keyword: "斗罗大陆", page: 1)
+                        guard let first = results.first else {
+                            return (id, "不可用：规则未命中，搜索无结果")
+                        }
+                        let toc = try await engine.tableOfContents(
+                            source: legado, bookURL: first.bookURL)
+                        return toc.isEmpty
+                            ? (id, "不可用：没解析出目录")
+                            : (id, "可用（\(toc.count) 章）")
+                    } catch {
+                        return (id, "不可用：\(error.localizedDescription)")
+                    }
+                }
+            }
+            for _ in 0..<8 { enqueue() }
+            for await (id, result) in group {
+                testResults[id] = result
+                usable[id] = result.hasPrefix("可用")
+                enqueue()
+            }
+        }
+        UserDefaults.standard.set(usable, forKey: "sourceUsable")
+        let ok = usable.values.filter { $0 }.count
+        toast = "测源完成：可用 \(ok)/\(list.count)"
     }
 
     private func tag(_ text: String, color: Color) -> some View {

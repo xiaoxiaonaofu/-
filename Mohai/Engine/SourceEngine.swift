@@ -69,6 +69,11 @@ enum SourceEngineError: LocalizedError, Sendable {
     case network(String)
     case parse(field: String, reason: String)
     case partiallyCompatible(String)
+    case xpathUnsupported
+    case jsRequired
+    case httpStatus(Int)
+    case timeout
+    case ruleMiss(field: String)
 
     var errorDescription: String? {
         switch self {
@@ -76,6 +81,16 @@ enum SourceEngineError: LocalizedError, Sendable {
         case .network(let msg): return "网络错误：\(msg)"
         case .parse(let field, let reason): return "字段 \(field) 解析失败：\(reason)"
         case .partiallyCompatible(let msg): return "该源部分兼容：\(msg)"
+        case .xpathUnsupported:
+            return "该源使用 XPath 规则，当前版本不支持"
+        case .jsRequired:
+            return "该源需要 JS 渲染 / 登录，当前版本不支持"
+        case .httpStatus(let code):
+            return "HTTP \(code)，站点可能反爬"
+        case .timeout:
+            return "请求超时（20s）"
+        case .ruleMiss(let field):
+            return "规则未命中：字段 \(field) 为空"
         }
     }
 }

@@ -3,12 +3,20 @@ import SwiftUI
 /// 单源调试：输入关键词，按步骤看 URL、原始响应、字段解析结果，对着源改规则。
 struct SourceDebugView: View {
     let source: BookSource
+    var prefillKeyword: String = ""
+    var prefillBookURL: String = ""
     @State private var keyword = ""
     @State private var steps: [DebugStep] = []
     @State private var isRunning = false
 
     var body: some View {
         List {
+            if !prefillBookURL.isEmpty {
+                Section("书籍地址") {
+                    Text(prefillBookURL).font(.caption.monospaced())
+                        .textSelection(.enabled)
+                }
+            }
             Section {
                 HStack {
                     TextField("输入关键词", text: $keyword)
@@ -60,6 +68,7 @@ struct SourceDebugView: View {
             }
         }
         .navigationTitle("调试 · \(source.name)")
+        .onAppear { if keyword.isEmpty { keyword = prefillKeyword } }
         .navigationBarTitleDisplayMode(.inline)
     }
 

@@ -36,7 +36,10 @@ final class IssueCollector {
     }
 }
 
+final class PutBox { var values: [String: String] = [:] }
+
 struct RuleEngine {
+    let putBox = PutBox()
     var baseURL: String
     var variables: [String: String] = [:]     // key / page
     let collector: IssueCollector
@@ -116,19 +119,34 @@ struct RuleEngine {
             text = text.replacingOccurrences(of: "<js>", with: "@js:")
                 .replacingOccurrences(of: "</js>", with: "")
         }
-        if text.hasPrefix("@xpath:") {
-            collector.add(field: field, reason: "@xpath: 第一层引擎不支持")
-            return nil
-        }
-        if text.contains("@put:") || text.contains("@get:") {
-            collector.add(field: field, reason: "@put/@get 第一层引擎不支持")
-            return nil
-        }
         return text
     }
 
     private func evaluate(rule: String, field: String, in context: RuleContext) -> [String] {
-        guard let prepared = prepare(rule, field: field) else { return [] }
+        guard var prepared = prepare(rule, field: field) else { return [] }
+        // @put:{"key":"规则"} 存变量，@get:{key} 取变量
+        if let range = prepared.range(of: "@put:") {
+            let tail = String(prepared[range.upperBound...])
+            if let open = tail.firstIndex(of: "{"),
+               let close = tail.lastIndex(of: "}"),
+               let data = String(tail[open...close]).data(using: .utf8),
+               let obj = try? JSONSerialization.jsonObject(with: data)
+                    as? [String: String] {
+                for (k, v) in obj {
+                    putBox.values[k] = evaluate(rule: v, field: field,
+                                                in: context).first ?? ""
+                }
+            }
+            prepared = String(prepared[..<range.lowerBound])
+                .trimmingCharacters(in: .whitespaces)
+            if prepared.isEmpty { return [] }
+        }
+        if prepared.contains("@get:") {
+            for (k, v) in putBox.values {
+                prepared = prepared.replacingOccurrences(
+                    of: "@get:{\(k)}", with: v)
+            }
+        }
         // ##正则##替换 净化（可只有 ##正则 表示删除）
         var main = prepared
         var purify: (regex: String, replacement: String)?
@@ -223,6 +241,20 @@ struct RuleEngine {
         if rule.hasPrefix("@css:") {
             return cssStrings(rule: String(rule.dropFirst(5)), field: field, in: context)
         }
+        if rule.hasPrefix("@xpath:") {
+            guard case .html(let root) = context else {
+                collector.add(field: field, reason: "XPath 规则用于 JSON 响应")
+                return []
+            }
+            guard let result = XPathQuery.evaluate(
+                String(rule.dropFirst(7)), roots: [root]) else {
+                collector.add(field: field,
+                              reason: "该源使用 XPath 规则，当前版本不支持该写法")
+                return []
+            }
+            if let strings = result.strings { return strings }
+            return result.nodes.map { value(of: $0, getter: nil) }
+        }
         if rule.hasPrefix("$") {
             return jsonPath(rule, field: field, in: context).map(stringify)
         }
@@ -246,6 +278,16 @@ struct RuleEngine {
         if rule.hasPrefix("@json:") { rule = String(rule.dropFirst(6)) }
         if rule.hasPrefix("$") {
             return jsonPath(rule, field: field, in: context).map { .json($0) }
+        }
+        if rule.hasPrefix("@xpath:") {
+            guard case .html(let root) = context else { return [] }
+            guard let result = XPathQuery.evaluate(
+                String(rule.dropFirst(7)), roots: [root]) else {
+                collector.add(field: field,
+                              reason: "该源使用 XPath 规则，当前版本不支持该写法")
+                return []
+            }
+            return result.nodes.map { .html($0) }
         }
         if rule.hasPrefix("@css:") {
             guard case .html(let root) = context else { return [] }

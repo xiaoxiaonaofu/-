@@ -12,10 +12,21 @@ struct DiscoverView: View {
     @AppStorage("searchConcurrency") private var concurrency = 8
     @AppStorage("sortBySourceCount") private var sortBySourceCount = false
 
-    private var displayedResults: [SearchResult] {
-        sortBySourceCount
+    @State private var sortedResults: [SearchResult] = []
+    private var displayedResults: [SearchResult] { sortedResults }
+    private func refreshSorted() {
+        let kw = keyword
+        sortedResults = sortBySourceCount
             ? results.sorted { $0.sources.count > $1.sources.count }
-            : results
+            : results.sorted {
+                let l = LegadoEngine.relevance($0, keyword: kw)
+                let r = LegadoEngine.relevance($1, keyword: kw)
+                if l != r { return l > r }
+                if $0.sources.count != $1.sources.count {
+                    return $0.sources.count > $1.sources.count
+                }
+                return $0.title.count < $1.title.count
+            }
     }
     private var rawSourceMap: [String: String] {
         Dictionary(enabledSources.map { ($0.id, $0.rawJSON) },
@@ -99,6 +110,7 @@ struct DiscoverView: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
+            .background(NavigationPopFix())
             .navigationTitle("发现")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -110,6 +122,7 @@ struct DiscoverView: View {
                             Text("并发 32").tag(32)
                         }
                         Toggle("按来源数量排序", isOn: $sortBySourceCount)
+                        .onChange(of: sortBySourceCount) { _, _ in refreshSorted() }
                     } label: {
                         Image(systemName: "slider.horizontal.3")
                     }
@@ -129,6 +142,7 @@ struct DiscoverView: View {
                 Button {
                     keyword = ""
                     results = []
+                    sortedResults = []
                 } label: {
                     Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary)
                 }
@@ -181,10 +195,12 @@ struct DiscoverView: View {
         isSearching = true
         errorMessage = nil
         results = []
+        sortedResults = []
 
         let rawSources = enabledSources.map(\.rawJSON)
         guard !rawSources.isEmpty else {
             errorMessage = "还没有可用书源，先去导入一个"
+            refreshSorted()
             isSearching = false
             return
         }
@@ -203,7 +219,7 @@ struct DiscoverView: View {
             var lastFlush = Date.distantPast
             let failures = await engine.searchStreaming(
                 sources: legadoSources, keyword: key,
-                concurrency: limit, timeout: 15
+                concurrency: limit, timeout: 20
             ) { batch in
                 await MainActor.run {
                     pending.append(contentsOf: batch)
@@ -215,6 +231,7 @@ struct DiscoverView: View {
                                             index: &mergeIndex, adding: item)
                     }
                     pending = []
+                    refreshSorted()
                 }
             }
             for item in pending {

@@ -17,6 +17,7 @@ struct SearchDetailView: View {
     @State private var addingToShelf = false
     @State private var showReader = false
     @State private var toast: String?
+    @State private var showDiagnosis = false
     @Environment(\.modelContext) private var context
     @Query private var shelfBooks: [Book]
 
@@ -30,6 +31,14 @@ struct SearchDetailView: View {
         })
     }
 
+    /// 可用源（测源通过）排前面。
+    private var sortedRefs: [SourceRef] {
+        let usable = UserDefaults.standard
+            .dictionary(forKey: "sourceUsable") as? [String: Bool] ?? [:]
+        return result.sources.sorted {
+            (usable[$0.sourceId] ?? false) && !(usable[$1.sourceId] ?? false)
+        }
+    }
     /// 当前选中的来源（默认第一个）。
     private var currentRef: SourceRef? { selectedRef ?? result.sources.first }
     /// 已在书架的同书（任一来源的 id 命中）。
@@ -89,7 +98,7 @@ struct SearchDetailView: View {
                 .padding(.vertical, 4)
             }
             Section("来源（点一个加载目录）") {
-                ForEach(result.sources) { ref in
+                ForEach(sortedRefs) { ref in
                     Button {
                         selectedRef = ref
                         Task { await loadTOC(ref) }
@@ -119,6 +128,7 @@ struct SearchDetailView: View {
                 Section {
                     Label(errorMessage, systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.orange)
+                    Button("诊断这个来源") { showDiagnosis = true }
                 }
             }
             if !chapters.isEmpty {
@@ -139,6 +149,18 @@ struct SearchDetailView: View {
         }
         .navigationTitle("书籍详情")
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showDiagnosis) {
+            if let ref = currentRef, let raw = rawSources[ref.sourceId] {
+                NavigationStack {
+                    SourceDebugView(
+                        source: BookSource(id: ref.sourceId,
+                                           name: ref.sourceName,
+                                           rawJSON: raw),
+                        prefillKeyword: result.title,
+                        prefillBookURL: ref.bookURL)
+                }
+            }
+        }
         .sheet(item: $readingChapter) { chapter in
             NavigationStack {
                 ScrollView {
