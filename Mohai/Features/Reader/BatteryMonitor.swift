@@ -37,7 +37,7 @@ final class BatteryMonitor: ObservableObject {
     }
 }
 
-/// 阅读页四角状态条：章节 / 页码 / 时间 / 电量，不吃触摸。
+/// 阅读页四角状态条：书页的页眉页脚，极轻，不吃触摸。
 struct ReaderHUD: View {
     let chapterTitle: String
     let chapterNumber: Int
@@ -56,47 +56,93 @@ struct ReaderHUD: View {
         return f
     }()
 
-    private var numFont: Font {
-        .system(size: 11, weight: .medium, design: .rounded)
+    private var mainOpacity: Double { isDark ? 0.75 : 0.62 }
+    private var subOpacity: Double { isDark ? 0.50 : 0.40 }
+    private var mainFont: Font {
+        .system(size: 12, weight: .semibold, design: .rounded)
     }
     private var subFont: Font {
         .system(size: 10, weight: .regular, design: .rounded)
     }
 
     var body: some View {
-        VStack {
-            HStack(alignment: .top) {
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(chapterTitle).font(numFont).lineLimit(1)
+                    Text(chapterTitle).font(mainFont).lineLimit(1)
+                        .foregroundStyle(foreground.opacity(mainOpacity))
                     Text("第 \(chapterNumber) / \(chapterTotal) 章")
-                        .font(subFont).opacity(0.7)
+                        .font(subFont)
+                        .foregroundStyle(foreground.opacity(subOpacity))
                 }
-                Spacer(minLength: 12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Spacer().frame(width: 150)
                 VStack(alignment: .trailing, spacing: 2) {
-                    Text(pageText).font(numFont)
-                    Text("已读 \(bookPercent)").font(subFont).opacity(0.7)
+                    Text(pageText).font(mainFont).lineLimit(1)
+                        .foregroundStyle(foreground.opacity(mainOpacity))
+                    Text(bookPercent).font(subFont)
+                        .foregroundStyle(foreground.opacity(subOpacity))
                 }
+                .frame(maxWidth: .infinity, alignment: .trailing)
             }
+            .padding(.horizontal, 20)
+            .padding(.top, 2)
+            .ignoresSafeArea(edges: .top)
             Spacer()
             HStack(alignment: .bottom) {
                 TimelineView(.periodic(from: .now, by: 20)) { ctx in
-                    Text(Self.clock.string(from: ctx.date)).font(numFont)
+                    Text(Self.clock.string(from: ctx.date)).font(mainFont)
+                        .foregroundStyle(foreground.opacity(mainOpacity))
                 }
                 Spacer(minLength: 12)
-                HStack(spacing: 3) {
-                    Image(systemName: battery.symbol)
-                        .font(.system(size: 10, weight: .semibold))
-                    Text(battery.text).font(numFont)
-                }
+                BatteryBadge(level: battery.level,
+                             charging: battery.charging,
+                             tint: foreground.opacity(mainOpacity))
+                    .font(mainFont)
             }
+            .padding(.horizontal, 20)
+            .padding(.bottom, 6)
         }
+        .tracking(0.3)
         .monospacedDigit()
-        .foregroundStyle(foreground.opacity(isDark ? 0.72 : 0.55))
-        .padding(.horizontal, 20)
-        .padding(.top, 6)
-        .padding(.bottom, 8)
         .opacity(visible ? 1 : 0)
         .animation(.easeInOut(duration: 0.18), value: visible)
         .allowsHitTesting(false)
+    }
+}
+
+struct BatteryBadge: View {
+    let level: Float
+    let charging: Bool
+    let tint: Color
+
+    var body: some View {
+        HStack(spacing: 5) {
+            ZStack(alignment: .leading) {
+                RoundedRectangle(cornerRadius: 2.5)
+                    .stroke(tint.opacity(0.45), lineWidth: 0.8)
+                    .frame(width: 18, height: 9)
+                RoundedRectangle(cornerRadius: 1.2)
+                    .fill(fillColor)
+                    .frame(width: max(1.5, 16 * CGFloat(level)),
+                           height: 6.4)
+                    .padding(.leading, 1)
+            }
+            .overlay(alignment: .trailing) {
+                Capsule()
+                    .fill(tint.opacity(0.45))
+                    .frame(width: 1.4, height: 3.6)
+                    .offset(x: 2.2)
+            }
+            Text("\(Int((level * 100).rounded()))%")
+                .foregroundStyle(tint)
+        }
+    }
+
+    private var fillColor: Color {
+        if charging { return .green }
+        if level < 0.2 { return .red }
+        if level < 0.5 { return .orange }
+        return tint
     }
 }

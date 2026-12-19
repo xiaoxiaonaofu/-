@@ -132,7 +132,7 @@ struct ReaderView: View {
         if pageMode == "scroll" {
             return "\(Int((progress * 100).rounded()))%"
         }
-        return "\(min(pageIndex + 1, max(pages.count, 1)))/\(max(pages.count, 1))"
+        return "\(min(pageIndex + 1, max(pages.count, 1))) / \(max(pages.count, 1))"
     }
     private var hudBookPercent: String {
         let total = max(chapters.count, 1)
@@ -140,12 +140,26 @@ struct ReaderView: View {
         return "\(Int((min(max(raw, 0), 1) * 100).rounded()))%"
     }
 
+    private static func currentWindowInsets() -> EdgeInsets {
+        let window = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows)
+            .first { $0.isKeyWindow }
+        let i = window?.safeAreaInsets ?? .zero
+        let statusH = window?.windowScene?.statusBarManager?
+            .statusBarFrame.height ?? 0
+        return EdgeInsets(top: max(i.top, statusH),
+                          leading: i.left,
+                          bottom: max(i.bottom, 20),
+                          trailing: i.right)
+    }
+
     var body: some View {
         GeometryReader { geometry in
             ZStack(alignment: .bottom) {
                 theme.background.ignoresSafeArea()
                 readerContent(size: geometry.size,
-                              insets: frozenInsets ?? geometry.safeAreaInsets)
+                              insets: baseInsets)
                 if showReaderHUD {
                     ReaderHUD(chapterTitle: chapterTitle,
                               chapterNumber: chapterIndex + 1,
@@ -171,22 +185,7 @@ struct ReaderView: View {
                         .onTapGesture { closeMenu() }
                         .gesture(DragGesture(minimumDistance: 10)
                             .onEnded { _ in closeMenu() })
-                    VStack(alignment: .trailing, spacing: 6) {
-                        TimelineView(.periodic(from: .now, by: 30)) { ctx in
-                            Text(ctx.date.formatted(date: .omitted,
-                                                    time: .shortened))
-                                .font(.system(size: 12, weight: .semibold)
-                                    .monospacedDigit())
-                                .foregroundStyle(theme.foreground.opacity(0.6))
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 4)
-                                .background(
-                                    Capsule(style: .continuous)
-                                        .fill(Color.black.opacity(
-                                            isDark ? 0.28 : 0.045)))
-                        }
-                        glassMenu
-                    }
+                    glassMenu
                         .padding(.horizontal, 16)
                         .padding(.bottom, 18)
                         .transition(.asymmetric(
@@ -206,22 +205,15 @@ struct ReaderView: View {
                        value: showMenu)
             .animation(Motion.standard, value: menuTab)
             .onChange(of: geometry.size) { _, size in
-                guard abs(size.width - lastSize.width) > 2
-                        || abs(size.height - lastSize.height) > 80
-                else { return }
+                let widthChanged = abs(size.width - lastSize.width) > 2
+                let heightJumped = abs(size.height - lastSize.height) > 100
+                lastSize = size
+                guard widthChanged || heightJumped else { return }
                 repaginate(size: size)
             }
             .onAppear {
-                print("TOP INSET", geometry.safeAreaInsets.top)
-                if frozenInsets == nil {
-                    frozenInsets = geometry.safeAreaInsets
-                }
+                baseInsets = Self.currentWindowInsets()
                 repaginate(size: geometry.size)
-            }
-            .onChange(of: showMenu) { _, open in
-                if open {
-                    print("TOP INSET", geometry.safeAreaInsets.top)
-                }
             }
         }
         .navigationBarTitleDisplayMode(.inline)
@@ -285,7 +277,7 @@ struct ReaderView: View {
     }
 
     @State private var lastSize: CGSize = .zero
-    @State private var frozenInsets: EdgeInsets? = nil
+    @State private var baseInsets = EdgeInsets(top: 59, leading: 0, bottom: 34, trailing: 0)
 
     /// 保存进度：pages 为空不写 offset，避免旧章比例串到新章。
     private func saveProgress() {
@@ -300,7 +292,12 @@ struct ReaderView: View {
     // MARK: 三种翻页（共用页模型，切换不丢进度）
 
     @ViewBuilder
-    private func readerContent(size: CGSize, insets: EdgeInsets) -> some View {
+    private func readerContent(size: CGSize, insets rawInsets: EdgeInsets)
+        -> some View {
+        let insets = showReaderHUD
+            ? EdgeInsets(top: rawInsets.top + 26, leading: rawInsets.leading,
+                         bottom: rawInsets.bottom, trailing: rawInsets.trailing)
+            : rawInsets
         if contentState != .ready {
             contentStateView
         } else {
@@ -330,7 +327,9 @@ struct ReaderView: View {
                 initialScrollProgress: scrollInitial)
                 .id(chapterIndex)
                 .padding(.horizontal, 22)
-                .padding(.vertical, 28)
+                .padding(.top, rawInsets.top + 20)
+                .padding(.bottom, rawInsets.bottom + 16)
+                .ignoresSafeArea(edges: .top)
         case "fade":
             if pages.indices.contains(pageIndex) {
                 ReaderPageView(attributedText: pages[pageIndex],
