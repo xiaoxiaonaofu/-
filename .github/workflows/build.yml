@@ -18,11 +18,23 @@ jobs:
         run: |
           DEVICE=$(xcrun simctl list devices available | grep -Eo 'iPhone [0-9]+( Pro( Max)?)?' | head -1)
           echo "Simulator: $DEVICE"
+          set -o pipefail
           xcodebuild test \
             -project Mohai.xcodeproj \
             -scheme Mohai \
             -destination "platform=iOS Simulator,name=$DEVICE" \
-            CODE_SIGNING_ALLOWED=NO
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee test.log | tail -50
+      - name: Save failure log to ci-log branch
+        if: failure()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan ci-log-tmp
+          git rm -rf . >/dev/null 2>&1 || true
+          cp test.log ./test.log 2>/dev/null || echo "no test.log" > test.log
+          git add -f test.log
+          git commit -m "CI failure log run ${{ github.run_number }}"
+          git push -f origin HEAD:ci-log
       - name: Build (unsigned)
         run: |
           xcodebuild \

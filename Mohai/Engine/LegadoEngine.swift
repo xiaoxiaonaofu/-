@@ -1,7 +1,7 @@
 import Foundation
 
 /// 调试步骤：URL、原始响应、每个字段的解析结果。
-struct DebugStep: Identifiable, Sendable {
+struct DebugStep: Identifiable {
     var id: String { title }
     let title: String
     let url: String
