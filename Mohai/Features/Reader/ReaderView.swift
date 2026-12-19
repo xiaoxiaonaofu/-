@@ -317,7 +317,11 @@ struct ReaderView: View {
                                    onEdgeTap: handleEdgeTap,
                                    onMeasure: handleMeasure,
                                    contentInsets: insets,
-                                   tapMode: tapMode)
+                                   tapMode: tapMode,
+                                   onPageDrag: { x, ended in
+                                       handleCoverDrag(x, ended: ended,
+                                                       width: size.width)
+                                   })
                         .offset(x: dragOffset)
                         .shadow(color: .black.opacity(0.25), radius: 12, x: -6)
                 }
@@ -332,37 +336,6 @@ struct ReaderView: View {
                         .shadow(color: .black.opacity(0.25), radius: 12, x: 6)
                 }
             }
-            .gesture(
-                DragGesture(minimumDistance: 24)
-                    .onChanged { value in
-                        guard !showMenu else { return }
-                        dragOffset = value.translation.width
-                    }
-                    .onEnded { value in
-                        guard !showMenu else { dragOffset = 0; return }
-                        let threshold: CGFloat = 70
-                        if value.translation.width < -threshold {
-                            withAnimation(.easeOut(duration: 0.28)) {
-                                dragOffset = -size.width
-                            }
-                            DispatchQueue.main.asyncAfter(
-                                deadline: .now() + 0.28) {
-                                turnPage(1)
-                                dragOffset = 0
-                            }
-                        } else if value.translation.width > threshold {
-                            withAnimation(.easeOut(duration: 0.28)) {
-                                dragOffset = size.width
-                            }
-                            DispatchQueue.main.asyncAfter(
-                                deadline: .now() + 0.28) {
-                                turnPage(-1)
-                                dragOffset = 0
-                            }
-                        } else {
-                            withAnimation(Motion.standard) { dragOffset = 0 }
-                        }
-                    })
         }
         }
     }
@@ -484,6 +457,31 @@ struct ReaderView: View {
         default:
             showMenu.toggle()
             if !showMenu { menuTab = nil }
+        }
+    }
+
+    /// 覆盖/平移跟手拖动（UIKit pan 回调）。
+    private func handleCoverDrag(_ x: CGFloat, ended: Bool, width: CGFloat) {
+        guard !showMenu else { dragOffset = 0; return }
+        if !ended {
+            dragOffset = x
+            return
+        }
+        let threshold: CGFloat = 70
+        if x < -threshold {
+            withAnimation(.easeOut(duration: 0.28)) { dragOffset = -width }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
+                turnPage(1)
+                dragOffset = 0
+            }
+        } else if x > threshold {
+            withAnimation(.easeOut(duration: 0.28)) { dragOffset = width }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
+                turnPage(-1)
+                dragOffset = 0
+            }
+        } else {
+            withAnimation(Motion.standard) { dragOffset = 0 }
         }
     }
 
@@ -1252,30 +1250,36 @@ struct PageModeSegmented: View {
 }
 
 /// 关掉系统侧滑返回（阅读页内右滑是翻上一页，不是退出）。
-/// 在 viewWillAppear 就关，避免刚进页面右滑先退出。
+/// 直接遍历窗口找导航控制器，不依赖 representable 的层级位置。
 struct NavigationPopDisabler: UIViewControllerRepresentable {
-    final class Controller: UIViewController {
-        override func viewWillAppear(_ animated: Bool) {
-            super.viewWillAppear(animated)
-            navigationController?.interactivePopGestureRecognizer?
-                .isEnabled = false
-        }
-        override func viewDidAppear(_ animated: Bool) {
-            super.viewDidAppear(animated)
-            navigationController?.interactivePopGestureRecognizer?
-                .isEnabled = false
-        }
-        override func viewWillDisappear(_ animated: Bool) {
-            super.viewWillDisappear(animated)
-            if isMovingFromParent {
-                navigationController?.interactivePopGestureRecognizer?
-                    .isEnabled = true
+    static func setPopEnabled(_ enabled: Bool) {
+        for scene in UIApplication.shared.connectedScenes {
+            guard let windowScene = scene as? UIWindowScene else { continue }
+            for window in windowScene.windows {
+                var stack: [UIViewController] = [window.rootViewController]
+                    .compactMap { $0 }
+                while let vc = stack.popLast() {
+                    if let nav = vc as? UINavigationController {
+                        nav.interactivePopGestureRecognizer?
+                            .isEnabled = enabled
+                    }
+                    stack.append(contentsOf: vc.children)
+                    if let presented = vc.presentedViewController {
+                        stack.append(presented)
+                    }
+                }
             }
         }
     }
-    func makeUIViewController(context: Context) -> Controller { Controller() }
-    func updateUIViewController(_ vc: Controller, context: Context) {
-        vc.navigationController?.interactivePopGestureRecognizer?
-            .isEnabled = false
+    func makeUIViewController(context: Context) -> UIViewController {
+        DispatchQueue.main.async { Self.setPopEnabled(false) }
+        return UIViewController()
+    }
+    func updateUIViewController(_ vc: UIViewController, context: Context) {
+        DispatchQueue.main.async { Self.setPopEnabled(false) }
+    }
+    static func dismantleUIViewController(_ vc: UIViewController,
+                                          coordinator: ()) {
+        DispatchQueue.main.async { setPopEnabled(true) }
     }
 }

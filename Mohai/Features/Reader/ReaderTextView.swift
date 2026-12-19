@@ -26,6 +26,9 @@ struct ReaderTextView: UIViewRepresentable {
     var onEdgeTap: ((Int) -> Void)? = nil   // -1 左 / 0 中 / 1 右，不拦截长按选中
     var tapMode: String = "zones"           // zones 三区 / full 全屏下一页
     var initialScrollProgress: Double = 0
+    /// 分页模式横拖（位移，是否结束）：UITextView 会吞 SwiftUI 手势，
+    /// 必须用 UIKit pan 才能跟手。
+    var onPageDrag: ((CGFloat, Bool) -> Void)? = nil
 
     func makeUIView(context: Context) -> UITextView {
         let view = UITextView()
@@ -57,6 +60,15 @@ struct ReaderTextView: UIViewRepresentable {
         tap.cancelsTouchesInView = false
         tap.delegate = context.coordinator
         view.addGestureRecognizer(tap)
+        if !scrollable {
+            let pan = UIPanGestureRecognizer(
+                target: context.coordinator,
+                action: #selector(Coordinator.handlePagePan(_:)))
+            pan.delegate = context.coordinator
+            pan.cancelsTouchesInView = false
+            view.addGestureRecognizer(pan)
+        }
+        context.coordinator.onPageDrag = onPageDrag
         if scrollable, initialScrollProgress > 0 {
             DispatchQueue.main.async {
                 let maxOffset = max(0, view.contentSize.height - view.bounds.height)
@@ -83,6 +95,7 @@ struct ReaderTextView: UIViewRepresentable {
         context.coordinator.onScrollMetrics = onScrollMetrics
         context.coordinator.onEdgeTap = onEdgeTap
         context.coordinator.tapMode = tapMode
+        context.coordinator.onPageDrag = onPageDrag
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -94,6 +107,17 @@ struct ReaderTextView: UIViewRepresentable {
         var onScrollMetrics: ((ReaderScrollMetrics) -> Void)?
         var onEdgeTap: ((Int) -> Void)?
         var tapMode: String = "zones"
+        var onPageDrag: ((CGFloat, Bool) -> Void)?
+
+        @objc func handlePagePan(_ gesture: UIPanGestureRecognizer) {
+            guard let view = gesture.view else { return }
+            let x = gesture.translation(in: view).x
+            switch gesture.state {
+            case .changed: onPageDrag?(x, false)
+            case .ended, .cancelled, .failed: onPageDrag?(x, true)
+            default: break
+            }
+        }
 
         @objc func handleTap(_ gesture: UITapGestureRecognizer) {
             guard let view = gesture.view else { return }
@@ -151,6 +175,7 @@ struct CurlPageView: UIViewControllerRepresentable {
     var onMeasure: ((CGSize) -> Void)? = nil
     var contentInsets: EdgeInsets = EdgeInsets()
     var tapMode: String = "zones"
+    var onPageDrag: ((CGFloat, Bool) -> Void)? = nil
 
     func makeUIViewController(context: Context) -> UIPageViewController {
         let controller = UIPageViewController(
@@ -347,7 +372,8 @@ struct ReaderPageView: View {
                 background.ignoresSafeArea()
                 ReaderTextView(attributedText: attributedText,
                                onSelection: onSelection,
-                               onEdgeTap: onEdgeTap, tapMode: tapMode)
+                               onEdgeTap: onEdgeTap, tapMode: tapMode,
+                               onPageDrag: onPageDrag)
                     .frame(width: w, height: h, alignment: .topLeading)
                     .clipped()
                     .offset(x: contentInsets.leading + 22,
