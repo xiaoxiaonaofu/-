@@ -202,6 +202,12 @@ enum URLResolver {
             text = String(text[..<comma])
         }
         text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // 地址里带空格/中文时先百分号编码，否则 URL 解析直接失败
+        if URL(string: text) == nil {
+            let allowed = CharacterSet(charactersIn:
+                "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~:/?#[]@!$&'()*+,;=%")
+            text = text.addingPercentEncoding(withAllowedCharacters: allowed) ?? text
+        }
         if let url = URL(string: text), url.scheme != nil { return url }
         guard let baseURL = URL(string: base) else { return nil }
         return URL(string: text, relativeTo: baseURL)?.absoluteURL

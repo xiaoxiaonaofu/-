@@ -361,3 +361,18 @@ final class JSONPathEdgeTests: XCTestCase {
         XCTAssertEqual(chapters.first?.url, "https://example.com/1")
     }
 }
+
+/// 章节链接模板：/book/chapter/{{$.id}}.html
+final class ChapterURLTemplateTests: XCTestCase {
+    func testTemplateChapterURL() {
+        let source = LegadoSource(
+            bookSourceUrl: "https://book.example.com", bookSourceName: "模板源",
+            ruleToc: ["chapterList": "$.[*]", "chapterName": "$.title",
+                      "chapterUrl": "/book/chapter/{{$.id}}.html"])
+        let raw = #"[{"title":"第一章","id":42}]"#
+        let chapters = LegadoEngine().parseTOC(
+            raw: raw, source: source, collector: IssueCollector())
+        XCTAssertEqual(chapters.first?.url,
+                       "https://book.example.com/book/chapter/42.html")
+    }
+}

@@ -203,6 +203,23 @@ struct RuleEngine {
             rule = String(rule.dropFirst(6))
             return jsonPath(rule, field: field, in: context).map(stringify)
         }
+        // 模板式规则：/book/chapter/{{$.id}}.html —— 内嵌 {{$.字段}} 替换后作字面值
+        if rule.contains("{{") {
+            var text = rule
+            let pattern = "\\{\\{(\\$[^}]*)\\}\\}"
+            if let regex = try? NSRegularExpression(pattern: pattern) {
+                let matches = regex.matches(
+                    in: text, range: NSRange(text.startIndex..., in: text))
+                for match in matches.reversed() {
+                    guard let whole = Range(match.range, in: text),
+                          let inner = Range(match.range(at: 1), in: text) else { continue }
+                    let value = jsonPath(String(text[inner]), field: field, in: context)
+                        .first.map(stringify) ?? ""
+                    text.replaceSubrange(whole, with: value)
+                }
+            }
+            if !text.contains("{{") { return [text] }
+        }
         if rule.hasPrefix("@css:") {
             return cssStrings(rule: String(rule.dropFirst(5)), field: field, in: context)
         }
