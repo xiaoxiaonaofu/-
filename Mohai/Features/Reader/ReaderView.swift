@@ -271,6 +271,12 @@ struct ReaderView: View {
             .gesture(
                 DragGesture(minimumDistance: 24)
                     .onChanged { value in
+                        if !isDragging {
+                            withAnimation(.spring(response: 0.32,
+                                                  dampingFraction: 0.75)) {
+                                isDragging = true
+                            }
+                        }
                         // 只跟手向左拖（下一页覆盖上来）；右拖回上一页给阻尼
                         dragOffset = value.translation.width < 0
                             ? value.translation.width
@@ -1090,6 +1096,7 @@ struct PageModeSegmented: View {
     var isDark: Bool
     @State private var dragCenterX: CGFloat?
     @State private var stretch: CGFloat = 1
+    @State private var isDragging = false
 
     private let items = [("仿真", "curl"), ("覆盖", "cover"), ("滚动", "scroll")]
     private var selectedIndex: Int {
@@ -1117,22 +1124,12 @@ struct PageModeSegmented: View {
                     }
                 }
                 .padding(.horizontal, 3)
-                // 挖掉胶囊底下的文字，避免上下折射拉出字影；
-                // 胶囊内文字由上层清晰层显示
-                .mask(alignment: .topLeading) {
-                    ZStack(alignment: .topLeading) {
-                        Rectangle().frame(width: trackW, height: 36)
-                        Capsule(style: .continuous)
-                            .frame(width: segW - 10, height: 26)
-                            .offset(x: centerX - (segW - 10) / 2, y: 5)
-                            .blendMode(.destinationOut)
-                    }
-                    .compositingGroup()
-                }
                 // 胶囊压在文字上方，左右边缘折射底下文字；
                 // 上下折射会拉变形字形，再盖一层清晰文字，
                 // 只在胶囊中心带显示，遮住上下变形
                 pill(width: segW)
+                    .scaleEffect(x: stretch * (isDragging ? 1.12 : 1),
+                                 y: isDragging ? 1.45 : 1, anchor: .center)
                     .scaleEffect(x: stretch,
                                  y: max(0.9, 2 - stretch), anchor: .center)
                     .offset(x: centerX - segW / 2, y: 3)
@@ -1159,6 +1156,12 @@ struct PageModeSegmented: View {
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { value in
+                        if !isDragging {
+                            withAnimation(.spring(response: 0.32,
+                                                  dampingFraction: 0.75)) {
+                                isDragging = true
+                            }
+                        }
                         let x = min(max(value.location.x, 3 + segW / 2),
                                     trackW - 3 - segW / 2)
                         stretch = 1 + min(0.2, abs(value.velocity.width) / 4500)
@@ -1178,6 +1181,7 @@ struct PageModeSegmented: View {
                                               dampingFraction: 0.7)) {
                             dragCenterX = nil
                             stretch = 1
+                            isDragging = false
                         }
                     })
         }
@@ -1186,7 +1190,15 @@ struct PageModeSegmented: View {
 
     @ViewBuilder
     private func pill(width: CGFloat) -> some View {
-        if #available(iOS 26.0, *) {
+        if !isDragging {
+            Capsule(style: .continuous)
+                .fill(Color.white.opacity(isDark ? 0.20 : 0.72))
+                .overlay(Capsule(style: .continuous)
+                    .strokeBorder(Color.white.opacity(isDark ? 0.28 : 0.65),
+                                  lineWidth: 0.5))
+                .shadow(color: .black.opacity(0.10), radius: 3, y: 1)
+                .frame(width: width, height: 30)
+        } else if #available(iOS 26.0, *) {
             GlassEffectContainer(spacing: 0) {
                 Color.clear
                     .frame(width: width, height: 30)
