@@ -17,7 +17,9 @@ struct ReaderView: View {
     @AppStorage("fontSize") private var fontSize = 19.0
     @AppStorage("lineSpacing") private var lineSpacing = 1.65
     @AppStorage("reader.paragraphSpacing") private var paragraphSpacing = 4.0
-    @AppStorage("reader.indentChars") private var indentChars = 2.0
+    @AppStorage("readerIndentChars") private var indentChars = 2.0
+    @AppStorage("textAlignment") private var textAlignment = "justify"
+    @AppStorage("tapMode") private var tapMode = "zones"   // zones / full
     @AppStorage("fontWeight") private var fontWeight = 0.3
     @AppStorage("customFontName") private var customFontName = ""
     @AppStorage("pageMode") private var pageMode = "cover"   // curl / cover / scroll
@@ -63,7 +65,7 @@ struct ReaderView: View {
     private var typography: ReaderTypography {
         ReaderTypography(fontSize: fontSize, lineSpacing: lineSpacing,
                          paragraphSpacing: paragraphSpacing,
-                         indentChars: indentChars,
+                         indentChars: indentChars, alignment: textAlignment,
                          fontWeight: fontWeight, customFontName: customFontName)
     }
     private var chapter: Chapter? {
@@ -122,14 +124,13 @@ struct ReaderView: View {
         GeometryReader { geometry in
             ZStack(alignment: .bottom) {
                 theme.background.ignoresSafeArea()
-                readerContent(size: geometry.size)
-                // 顶部边缘点击呼出工具栏
+                readerContent(size: geometry.size,
+                              insets: geometry.safeAreaInsets)
+                // 顶部边缘点击呼出菜单（全屏点击模式下靠它出菜单）
                 VStack {
-                    Color.clear.frame(height: 44)
+                    Color.clear.frame(height: 56)
                         .contentShape(Rectangle())
-                        .onTapGesture {
-                            withAnimation(Motion.standard) { showMenu = true }
-                        }
+                        .onTapGesture { showMenu = true }
                     Spacer()
                 }
                 if showMenu {
@@ -137,19 +138,25 @@ struct ReaderView: View {
                         .padding(.horizontal, 16)
                         .padding(.bottom, 18)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
+                        .animation(Motion.standard, value: showMenu)
                 }
                 if let toast {
                     GlassToast(message: toast)
                         .padding(.bottom, 96)
                 }
             }
-            .onChange(of: geometry.size) { _, size in repaginate(size: size) }
+            .onChange(of: geometry.size) { _, size in
+                guard abs(size.width - lastSize.width) > 2
+                        || abs(size.height - lastSize.height) > 2 else { return }
+                repaginate(size: size)
+            }
             .onAppear { repaginate(size: geometry.size) }
         }
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar(showMenu ? .visible : .hidden, for: .navigationBar)
+        .toolbar(.hidden, for: .navigationBar)
+        .toolbarBackground(.hidden, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
-        .statusBarHidden(!showMenu)
+        .statusBarHidden(true)
         .sheet(isPresented: $showTOC) { tocSheet }
         .sheet(isPresented: $showSettings) { settingsSheet }
         .alert("写批注", isPresented: Binding(
@@ -194,7 +201,7 @@ struct ReaderView: View {
     // MARK: 三种翻页（共用页模型，切换不丢进度）
 
     @ViewBuilder
-    private func readerContent(size: CGSize) -> some View {
+    private func readerContent(size: CGSize, insets: EdgeInsets) -> some View {
         if contentState != .ready {
             contentStateView
         } else {
@@ -206,7 +213,10 @@ struct ReaderView: View {
                          onEdgeTap: handleEdgeTap,
                          onReachEnd: { crossChapter(forward: true) },
                          onReachStart: { crossChapter(forward: false) },
-                         onMeasure: handleMeasure)
+                         onMeasure: handleMeasure,
+                         contentInsets: insets,
+                         tapMode: tapMode)
+                .ignoresSafeArea()
         case "scroll":
             ReaderTextView(
                 attributedText: typography.attributedText(
@@ -216,11 +226,8 @@ struct ReaderView: View {
                 onSelection: handleSelection,
                 onScrollProgress: { scrollProgress = $0 },
                 onScrollMetrics: handleScrollMetrics,
-                onEdgeTap: { zone in
-                    if zone == 0 {
-                        withAnimation(Motion.standard) { showMenu.toggle() }
-                    }
-                },
+                onEdgeTap: handleEdgeTap,
+                tapMode: tapMode,
                 initialScrollProgress: scrollInitial)
                 .id(chapterIndex)
                 .padding(.horizontal, 22)
@@ -230,14 +237,18 @@ struct ReaderView: View {
                 if pages.indices.contains(pageIndex + 1) {
                     ReaderPageView(attributedText: pages[pageIndex + 1],
                                    background: theme.background,
-                                   onMeasure: handleMeasure)
+                                   onMeasure: handleMeasure,
+                                   contentInsets: insets,
+                                   tapMode: tapMode)
                 }
                 if pages.indices.contains(pageIndex) {
                     ReaderPageView(attributedText: pages[pageIndex],
                                    background: theme.background,
                                    onSelection: handleSelection,
                                    onEdgeTap: handleEdgeTap,
-                                   onMeasure: handleMeasure)
+                                   onMeasure: handleMeasure,
+                                   contentInsets: insets,
+                                   tapMode: tapMode)
                         .offset(x: dragOffset)
                         .shadow(color: .black.opacity(0.25), radius: 12, x: -6)
                 }
@@ -359,14 +370,17 @@ struct ReaderView: View {
     }
 
     private func handleEdgeTap(_ zone: Int) {
+        if pageMode == "scroll" {
+            showMenu.toggle()
+            if !showMenu { menuTab = nil }
+            return
+        }
         switch zone {
-        case -1: withAnimation(Motion.standard) { turnPage(-1) }
-        case 1: withAnimation(Motion.standard) { turnPage(1) }
+        case -1: turnPage(-1)
+        case 1: turnPage(1)
         default:
-            withAnimation(Motion.standard) {
-                showMenu.toggle()
-                if !showMenu { menuTab = nil }
-            }
+            showMenu.toggle()
+            if !showMenu { menuTab = nil }
         }
     }
 
@@ -421,7 +435,7 @@ struct ReaderView: View {
     // MARK: 分页与预加载
 
     private func cacheKey(size: CGSize) -> String {
-        "\(chapterIndex)|\(bodyText.count)|\(Int(measuredTextSize.width))x\(Int(measuredTextSize.height))|\(Int(size.width))x\(Int(size.height))|\(fontSize)|\(lineSpacing)|\(paragraphSpacing)|\(indentChars)|\(fontWeight)|\(customFontName)|\(themeId)|\(chineseMode)|\(highlights.count)|\(replaceRules.count)"
+        "\(chapterIndex)|\(bodyText.count)|\(Int(measuredTextSize.width))x\(Int(measuredTextSize.height))|\(Int(size.width))x\(Int(size.height))|\(fontSize)|\(lineSpacing)|\(paragraphSpacing)|\(indentChars)|\(textAlignment)|\(fontWeight)|\(customFontName)|\(themeId)|\(chineseMode)|\(highlights.count)|\(replaceRules.count)"
     }
 
     private func repaginate(size: CGSize, keepProgress: Bool = false) {
@@ -575,18 +589,58 @@ struct ReaderView: View {
     // MARK: 玻璃菜单（胶囊 ⇄ 横条形变）
 
     private var glassMenu: some View {
-        VStack(spacing: 10) {
-            if let menuTab {
-                expandedPanel(menuTab)
-                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+        Group {
+            if #available(iOS 26.0, *) {
+                GlassEffectContainer(spacing: 12) {
+                    VStack(spacing: 10) {
+                        if let menuTab {
+                            expandedPanel(menuTab)
+                                .glassEffect(
+                                    .regular.tint(Color(hex: book.accentHex)
+                                        .opacity(0.24)),
+                                    in: RoundedRectangle(cornerRadius: 24,
+                                                         style: .continuous))
+                                .glassEffectID("reader-panel",
+                                               in: glassNamespace)
+                                .glassEffectTransition(.matchedGeometry)
+                                .transition(.opacity.combined(
+                                    with: .scale(scale: 0.96, anchor: .bottom)))
+                        }
+                        menuBarContent
+                            .padding(6)
+                            .frame(maxWidth: menuTab == nil ? 292 : .infinity)
+                            .glassEffect(
+                                .regular.tint(Color(hex: book.accentHex)
+                                    .opacity(0.25)).interactive(),
+                                in: RoundedRectangle(cornerRadius: 32,
+                                                     style: .continuous))
+                            .glassEffectID("reader-menu", in: glassNamespace)
+                            .glassEffectTransition(.matchedGeometry)
+                    }
+                }
+            } else {
+                VStack(spacing: 10) {
+                    if let menuTab {
+                        expandedPanel(menuTab)
+                            .glassSurface(cornerRadius: 24,
+                                          tint: Color(hex: book.accentHex)
+                                              .opacity(0.24))
+                    }
+                    menuBarContent
+                        .padding(6)
+                        .frame(maxWidth: menuTab == nil ? 292 : .infinity)
+                        .glassSurface(cornerRadius: 32,
+                                      tint: Color(hex: book.accentHex)
+                                          .opacity(0.25))
+                }
             }
-            menuBar
         }
         .animation(Motion.standard, value: menuTab)
     }
 
-    private var menuBar: some View {
-        let bar = GlassCapsule(spacing: 6) {
+    /// 菜单条纯内容（不含容器），玻璃由 glassMenu 统一提供以便形变融合。
+    private var menuBarContent: some View {
+        HStack(spacing: 6) {
             menuButton("list.bullet", label: "目录", tab: nil) { showTOC = true }
             menuButton("sun.max", label: "亮度", tab: "brightness") {
                 menuTab = menuTab == "brightness" ? nil : "brightness"
@@ -598,22 +652,6 @@ struct ReaderView: View {
                 menuTab = menuTab == "page" ? nil : "page"
             }
         }
-        .padding(6)
-        .frame(maxWidth: menuTab == nil ? 292 : .infinity)
-        .shadow(color: .black.opacity(0.18), radius: 16, y: 8)
-
-        // iOS 26：glassEffectID + glassEffectTransition 让胶囊形变成横条
-        if #available(iOS 26.0, *) {
-            return AnyView(
-                bar.glassEffect(
-                    .regular.tint(Color(hex: book.accentHex).opacity(0.25)).interactive(),
-                    in: RoundedRectangle(cornerRadius: 32, style: .continuous))
-                    .glassEffectID("reader-menu", in: glassNamespace)
-                    .glassEffectTransition(.matchedGeometry))
-        }
-        return AnyView(bar.glassSurface(
-            cornerRadius: 32, tint: Color(hex: book.accentHex).opacity(0.25),
-            interactive: true))
     }
 
     private func menuButton(_ icon: String, label: String, tab: String?,
@@ -723,7 +761,6 @@ struct ReaderView: View {
                 .font(.caption.weight(.medium))
         }
         .padding(16)
-        .glassSurface(cornerRadius: 24, interactive: false)
     }
 
     // MARK: 目录（卷分组 / 搜索 / 百分比跳转）
@@ -816,13 +853,15 @@ struct ReaderView: View {
     private var settingsSheet: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                // 实时预览
-                Text("　　墨海翻波，字里行间都是江湖。The quick brown fox。")
-                    .font(.system(size: fontSize, design: .serif))
-                    .lineSpacing(fontSize * (lineSpacing - 1))
-                    .foregroundStyle(theme.foreground)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(16)
+                // 实时预览：与正文同一份排版（缩进/对齐/段距/字体同步）
+                ReaderTextView(
+                    attributedText: typography.attributedText(
+                        title: "",
+                        body: "墨海翻波，字里行间都是江湖。The quick brown fox jumps over the lazy dog。\n第二段接着读，段距与缩进都跟着设置走。",
+                        foreground: UIColor(theme.foreground)))
+                    .frame(height: 104)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
                     .background(theme.background)
                 Picker("设置", selection: $settingsTab) {
                     Text("排版").tag("排版")
@@ -884,6 +923,16 @@ struct ReaderView: View {
                             .pickerStyle(.inline)
                             .labelsHidden()
                         }
+                        Section("点击区域") {
+                            Picker("点击区域", selection: $tapMode) {
+                                Text("三区：左上一页 / 中菜单 / 右下一页").tag("zones")
+                                Text("全屏点击下一页").tag("full")
+                            }
+                            .pickerStyle(.inline)
+                            .labelsHidden()
+                            Text("全屏模式：单击任意处下一页，点屏幕顶部呼出菜单，向左滑回上一页")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                     default:
                         Section("字号与行距") {
                             HStack {
@@ -907,15 +956,59 @@ struct ReaderView: View {
                                 Slider(value: $fontWeight, in: 0...1, step: 0.05)
                             }
                         }
-                        Section("字体") {
-                            HStack {
-                                Text(customFontName.isEmpty ? "系统衬线" : customFontName)
-                                    .lineLimit(1)
-                                Spacer()
-                                Button("导入字体") { showFontImporter = true }
-                                if !customFontName.isEmpty {
-                                    Button("恢复默认") { customFontName = "" }
+                        Section("段首与对齐") {
+                            HStack(spacing: 8) {
+                                Text("段首缩进")
+                                ForEach([("无", 0.0), ("1 字", 1.0),
+                                         ("2 字", 2.0)], id: \.1) { item in
+                                    Button(item.0) { indentChars = item.1 }
+                                        .font(.caption.weight(
+                                            indentChars == item.1
+                                                ? .semibold : .regular))
+                                        .foregroundStyle(indentChars == item.1
+                                                         ? Color.accentColor
+                                                         : Color.secondary)
+                                        .frame(maxWidth: .infinity,
+                                               minHeight: 30)
+                                        .contentShape(Rectangle())
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 8,
+                                                             style: .continuous)
+                                                .stroke(indentChars == item.1
+                                                        ? Color.accentColor
+                                                        : Color.primary
+                                                            .opacity(0.15),
+                                                        lineWidth: 1))
+                                        .buttonStyle(.plain)
                                 }
+                            }
+                            Picker("对齐", selection: $textAlignment) {
+                                Text("两端对齐").tag("justify")
+                                Text("左对齐").tag("left")
+                            }
+                            .pickerStyle(.segmented)
+                        }
+                        Section("字体") {
+                            Picker("字体", selection: $customFontName) {
+                                Text("系统衬线（宋体风）").tag("")
+                                Text("系统黑体").tag("sans")
+                                Text("苹方").tag("PingFangSC-Regular")
+                                Text("楷体").tag("KaitiSC-Regular")
+                                ForEach(importedFontNames, id: \.self) { name in
+                                    Text(name).tag(name)
+                                }
+                            }
+                            Button("导入字体") { showFontImporter = true }
+                        }
+                        Section {
+                            Button("恢复默认排版") {
+                                fontSize = 19
+                                lineSpacing = 1.65
+                                paragraphSpacing = 4
+                                indentChars = 2
+                                fontWeight = 0.3
+                                customFontName = ""
+                                textAlignment = "justify"
                             }
                         }
                         Section("繁简转换") {
@@ -938,6 +1031,28 @@ struct ReaderView: View {
         }
         .presentationDetents([.height(360), .medium, .large])
         .presentationDragIndicator(.visible)
+    }
+
+    /// 已导入字体的 PostScript 名（Documents/Fonts 里收集）。
+    private var importedFontNames: [String] {
+        let directory = FileManager.default.urls(
+            for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Fonts", isDirectory: true)
+        let files = (try? FileManager.default.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: nil)) ?? []
+        var names: [String] = []
+        for file in files {
+            guard let descriptors = CTFontManagerCreateFontDescriptorsFromURL(
+                file as CFURL) as? [CTFontDescriptor] else { continue }
+            for descriptor in descriptors {
+                if let name = CTFontDescriptorCopyAttribute(
+                    descriptor, kCTFontNameAttribute) as? String,
+                   !names.contains(name) {
+                    names.append(name)
+                }
+            }
+        }
+        return names
     }
 
     /// 启动时重新注册已导入字体（注册是进程级的，重启后要再注册）。

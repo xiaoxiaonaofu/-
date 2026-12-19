@@ -6,14 +6,19 @@ struct ReaderTypography: Equatable {
     var lineSpacing: CGFloat = 1.65         // 行距倍数
     var paragraphSpacing: CGFloat = 4
     var indentChars: Double = 2             // 0 不缩进，1/2 缩进字符数
+    var alignment: String = "justify"       // justify 两端对齐 / left 左对齐
     var fontWeight: CGFloat = 0.3           // 0~1 字重微调
     var customFontName: String = ""
 
     var font: UIFont {
-        if !customFontName.isEmpty, let custom = UIFont(name: customFontName, size: fontSize) {
+        let weight = UIFont.Weight(rawValue: -0.4 + fontWeight)  // -0.4 ~ 0.6
+        if customFontName == "sans" {
+            return UIFont.systemFont(ofSize: fontSize, weight: weight)
+        }
+        if !customFontName.isEmpty,
+           let custom = UIFont(name: customFontName, size: fontSize) {
             return custom
         }
-        let weight = UIFont.Weight(rawValue: -0.4 + fontWeight)  // -0.4 ~ 0.6
         let base = UIFont.systemFont(ofSize: fontSize, weight: weight)
         if let serif = base.fontDescriptor.withDesign(.serif) {
             return UIFont(descriptor: serif, size: fontSize)
@@ -37,7 +42,7 @@ struct ReaderTypography: Equatable {
         paragraph.headIndent = 0
         paragraph.lineHeightMultiple = lineSpacing
         paragraph.paragraphSpacing = paragraphSpacing
-        paragraph.alignment = .justified
+        paragraph.alignment = alignment == "left" ? .left : .justified
 
         let result = NSMutableAttributedString()
         if !title.isEmpty {

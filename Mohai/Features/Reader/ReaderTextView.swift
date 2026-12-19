@@ -24,6 +24,7 @@ struct ReaderTextView: UIViewRepresentable {
     var onScrollProgress: ((Double) -> Void)? = nil
     var onScrollMetrics: ((ReaderScrollMetrics) -> Void)? = nil
     var onEdgeTap: ((Int) -> Void)? = nil   // -1 左 / 0 中 / 1 右，不拦截长按选中
+    var tapMode: String = "zones"           // zones 三区 / full 全屏下一页
     var initialScrollProgress: Double = 0
 
     func makeUIView(context: Context) -> UITextView {
@@ -49,6 +50,7 @@ struct ReaderTextView: UIViewRepresentable {
         context.coordinator.onScrollProgress = onScrollProgress
         context.coordinator.onScrollMetrics = onScrollMetrics
         context.coordinator.onEdgeTap = onEdgeTap
+        context.coordinator.tapMode = tapMode
         let tap = UITapGestureRecognizer(
             target: context.coordinator,
             action: #selector(Coordinator.handleTap(_:)))
@@ -80,6 +82,7 @@ struct ReaderTextView: UIViewRepresentable {
         context.coordinator.onScrollProgress = onScrollProgress
         context.coordinator.onScrollMetrics = onScrollMetrics
         context.coordinator.onEdgeTap = onEdgeTap
+        context.coordinator.tapMode = tapMode
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -90,9 +93,11 @@ struct ReaderTextView: UIViewRepresentable {
         var onScrollProgress: ((Double) -> Void)?
         var onScrollMetrics: ((ReaderScrollMetrics) -> Void)?
         var onEdgeTap: ((Int) -> Void)?
+        var tapMode: String = "zones"
 
         @objc func handleTap(_ gesture: UITapGestureRecognizer) {
             guard let view = gesture.view else { return }
+            if tapMode == "full" { onEdgeTap?(1); return }
             let x = gesture.location(in: view).x
             let third = view.bounds.width / 3
             onEdgeTap?(x < third ? -1 : (x > third * 2 ? 1 : 0))
@@ -144,6 +149,8 @@ struct CurlPageView: UIViewControllerRepresentable {
     var onReachEnd: (() -> Void)? = nil     // 末页再往后翻
     var onReachStart: (() -> Void)? = nil   // 首页再往前翻
     var onMeasure: ((CGSize) -> Void)? = nil
+    var contentInsets: EdgeInsets = EdgeInsets()
+    var tapMode: String = "zones"
 
     func makeUIViewController(context: Context) -> UIPageViewController {
         let controller = UIPageViewController(
@@ -151,6 +158,7 @@ struct CurlPageView: UIViewControllerRepresentable {
             navigationOrientation: .horizontal,
             options: [.spineLocation: UIPageViewController.SpineLocation.min.rawValue])
         controller.view.backgroundColor = .clear
+        controller.view.clipsToBounds = true
         controller.dataSource = context.coordinator
         controller.delegate = context.coordinator
         context.coordinator.parent = self
@@ -162,21 +170,40 @@ struct CurlPageView: UIViewControllerRepresentable {
         pan.cancelsTouchesInView = false
         pan.delegate = context.coordinator
         controller.view.addGestureRecognizer(pan)
-        if let first = context.coordinator.pageController(at: pageIndex) {
-            controller.setViewControllers([first], direction: .forward, animated: false)
-        }
+        // 必须始终有子控制器：pages 为空时给占位页，否则 UIKit 抛
+        // "No view controllers" 崩溃。
+        let first = context.coordinator.pageController(at: pageIndex)
+            ?? context.coordinator.placeholderController()
+        controller.setViewControllers([first], direction: .forward, animated: false)
+        context.coordinator.lastPages = pages
         return controller
     }
 
     func updateUIViewController(_ controller: UIPageViewController, context: Context) {
         context.coordinator.parent = self
+        let coordinator = context.coordinator
+        let current = controller.viewControllers?.first
+            as? ReaderPageHostingController
+        if pages != coordinator.lastPages {
+            // pages 变了但 pageIndex 没变：无动画刷新当前页，避免旧页残留
+            coordinator.lastPages = pages
+            if current?.pageIndex == pageIndex,
+               let target = coordinator.pageController(at: pageIndex) {
+                controller.setViewControllers([target], direction: .forward,
+                                              animated: false)
+                return
+            }
+        }
         // 外部跳页（目录/百分比）时同步到当前页
-        if let current = controller.viewControllers?.first as? ReaderPageHostingController,
-           current.pageIndex != pageIndex,
-           let target = context.coordinator.pageController(at: pageIndex) {
+        if let current, current.pageIndex != pageIndex,
+           let target = coordinator.pageController(at: pageIndex) {
             let direction: UIPageViewController.NavigationDirection =
                 pageIndex > current.pageIndex ? .forward : .reverse
             controller.setViewControllers([target], direction: direction, animated: true)
+        } else if current == nil,
+                  let target = coordinator.pageController(at: pageIndex) {
+            controller.setViewControllers([target], direction: .forward,
+                                          animated: false)
         }
     }
 
@@ -186,6 +213,7 @@ struct CurlPageView: UIViewControllerRepresentable {
                              UIPageViewControllerDelegate,
                              UIGestureRecognizerDelegate {
         var parent: CurlPageView?
+        var lastPages: [NSAttributedString] = []
         private var pendingReachEnd = false
         private var pendingReachStart = false
         private var panTranslationX: CGFloat = 0
@@ -212,10 +240,28 @@ struct CurlPageView: UIViewControllerRepresentable {
                 background: parent.background,
                 onSelection: parent.onSelection,
                 onEdgeTap: parent.onEdgeTap,
-                onMeasure: parent.onMeasure)
+                onMeasure: parent.onMeasure,
+                contentInsets: parent.contentInsets,
+                tapMode: parent.tapMode)
             let host = ReaderPageHostingController(rootView: view)
             host.pageIndex = index
             host.view.backgroundColor = .clear
+            host.view.insetsLayoutMarginsFromSafeArea = false
+            host.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            return host
+        }
+
+        /// pages 为空时的占位页，保证 UIPageViewController 始终有子控制器。
+        func placeholderController() -> ReaderPageHostingController {
+            let view = ReaderPageView(
+                attributedText: NSAttributedString(string: ""),
+                background: parent?.background ?? .clear,
+                contentInsets: parent?.contentInsets ?? EdgeInsets(),
+                tapMode: parent?.tapMode ?? "zones")
+            let host = ReaderPageHostingController(rootView: view)
+            host.pageIndex = 0
+            host.view.backgroundColor = .clear
+            host.view.insetsLayoutMarginsFromSafeArea = false
             host.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             return host
         }
@@ -279,29 +325,33 @@ final class ReaderPageHostingController: UIHostingController<ReaderPageView> {
 /// 单页视图：三种翻页模式共用。
 /// 必须用 GeometryReader 给出确定尺寸再 frame 锁死：UITextView 在
 /// UIHostingController 里测量时拿到不受限宽度，会按自然宽度撑开被裁。
+/// 全屏铺满（含灵动岛区域）让翻页特效覆盖整屏，文字按 contentInsets
+/// 回到安全区内。
 struct ReaderPageView: View {
     let attributedText: NSAttributedString
     var background: Color
     var onSelection: ((ReaderSelectionAction, String) -> Void)? = nil
     var onEdgeTap: ((Int) -> Void)? = nil
-    /// 实测文字框尺寸（已扣 padding），供分页器对齐真实渲染框。
+    /// 实测文字框尺寸（已扣 padding 与安全区），供分页器对齐真实渲染框。
     var onMeasure: ((CGSize) -> Void)? = nil
+    var contentInsets: EdgeInsets = EdgeInsets()
+    var tapMode: String = "zones"
 
     var body: some View {
         GeometryReader { geo in
-            let w = max(80, geo.size.width - 44)
-            let h = max(80, geo.size.height - 56)
+            let w = max(80, geo.size.width - contentInsets.leading
+                        - contentInsets.trailing - 44)
+            let h = max(80, geo.size.height - contentInsets.top
+                        - contentInsets.bottom - 56)
             ZStack(alignment: .topLeading) {
                 background.ignoresSafeArea()
                 ReaderTextView(attributedText: attributedText,
                                onSelection: onSelection,
-                               onEdgeTap: onEdgeTap)
+                               onEdgeTap: onEdgeTap, tapMode: tapMode)
                     .frame(width: w, height: h, alignment: .topLeading)
                     .clipped()
-                    .padding(.horizontal, 22)
-                    .padding(.vertical, 28)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity,
-                           alignment: .topLeading)
+                    .offset(x: contentInsets.leading + 22,
+                            y: contentInsets.top + 28)
                     .onAppear { onMeasure?(CGSize(width: w, height: h)) }
                     .onChange(of: w) { _, _ in
                         onMeasure?(CGSize(width: w, height: h))
@@ -311,5 +361,6 @@ struct ReaderPageView: View {
                     }
             }
         }
+        .ignoresSafeArea()
     }
 }
