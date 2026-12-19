@@ -89,8 +89,8 @@ enum DataMigration {
 
         // 书源：rawJSON 原样保存，导入导出不丢字段
         let existingSources = Dictionary(
-            uniqueKeysWithValues: ((try? context.fetch(
-                FetchDescriptor<BookSource>())) ?? []).map { ($0.id, $0) })
+            ((try? context.fetch(FetchDescriptor<BookSource>())) ?? [])
+                .map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         for (index, dict) in preview.sources.enumerated() {
             guard let url = dict["bookSourceUrl"] as? String, !url.isEmpty,
                   let name = dict["bookSourceName"] as? String, !name.isEmpty
@@ -132,8 +132,8 @@ enum DataMigration {
 
         // 书架
         let existingBooks = Dictionary(
-            uniqueKeysWithValues: ((try? context.fetch(
-                FetchDescriptor<Book>())) ?? []).map { ($0.id, $0) })
+            ((try? context.fetch(FetchDescriptor<Book>())) ?? [])
+                .map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var bookIdByTitle: [String: String] = [:]
         for (index, dict) in preview.books.enumerated() {
             guard let title = (dict["name"] as? String)
@@ -262,7 +262,8 @@ enum DataMigration {
         }
         let dayFormatter = DateFormatter()
         dayFormatter.dateFormat = "yyyy-MM-dd"
-        let titleById = Dictionary(uniqueKeysWithValues: books.map { ($0.id, $0.title) })
+        let titleById = Dictionary(books.map { ($0.id, $0.title) },
+                                   uniquingKeysWith: { first, _ in first })
         let recordObjects: [[String: Any]] = records.map {
             [
                 "bookName": titleById[$0.bookId] ?? $0.bookId,

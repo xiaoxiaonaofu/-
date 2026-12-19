@@ -19,6 +19,16 @@ struct SearchDetailView: View {
     @Environment(\.modelContext) private var context
     @Query private var shelfBooks: [Book]
 
+    init(result: SearchResult, rawSources: [String: String]) {
+        self.result = result
+        self.rawSources = rawSources
+        let sourceIds = result.sources.map(\.sourceId)
+        let bookURLs = result.sources.map(\.bookURL)
+        _shelfBooks = Query(filter: #Predicate<Book> {
+            sourceIds.contains($0.sourceId) && bookURLs.contains($0.bookURL)
+        })
+    }
+
     /// 当前选中的来源（默认第一个）。
     private var currentRef: SourceRef? { selectedRef ?? result.sources.first }
     /// 已在书架的同书（任一来源的 id 命中）。

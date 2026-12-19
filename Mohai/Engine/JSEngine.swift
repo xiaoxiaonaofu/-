@@ -85,20 +85,43 @@ enum CookieStore {
 /// 注入 java.* 桥接与 result / baseUrl / book / chapter / source。
 /// 不支持的 java.* 经 Proxy 抛错，捕获后记 issue 并返回 nil，绝不崩溃。
 final class JSEngine {
-    private let context = JSContext()!
-    private let collector: IssueCollector
+    /// 按 bookSourceUrl 缓存 JSContext + jsLib 已执行状态，最多 20 个源。
+    private static let contextCache: NSCache<NSString, JSContext> = {
+        let cache = NSCache<NSString, JSContext>()
+        cache.countLimit = 20
+        return cache
+    }()
+    private let context: JSContext
+    private var collector: IssueCollector
+    private var ajaxHandler: (String) -> String
     private var lastException: String?
 
     /// ajaxHandler: 同步取 URL 内容（Legado 的 java.ajax 是同步语义）。
     init(source: LegadoSource, collector: IssueCollector,
          ajaxHandler: @escaping (String) -> String) {
         self.collector = collector
+        self.ajaxHandler = ajaxHandler
+        if let cached = Self.contextCache.object(
+            forKey: source.bookSourceUrl as NSString) {
+            // 复用已跑过 jsLib 的上下文，只更新桥接指向
+            self.context = cached
+            context.exceptionHandler = { [weak self] _, exception in
+                self?.lastException = exception?.toString()
+            }
+            let ajax: @convention(block) (String) -> String = { [weak self] url in
+                self?.ajaxHandler(url) ?? ""
+            }
+            context.setObject(ajax, forKeyedSubscript: "__ajax" as NSString)
+            context.evaluateScript("java.ajax = __ajax;")
+            return
+        }
+        self.context = JSContext()!
         context.exceptionHandler = { [weak self] _, exception in
             self?.lastException = exception?.toString()
         }
 
-        let ajax: @convention(block) (String) -> String = { url in
-            ajaxHandler(url)
+        let ajax: @convention(block) (String) -> String = { [weak self] url in
+            self?.ajaxHandler(url) ?? ""
         }
         let ajaxAll: @convention(block) ([String]) -> [String] = { urls in
             // 并发取，保序返回
@@ -173,6 +196,8 @@ final class JSEngine {
             _ = run(script: jsLib, result: "", field: "jsLib",
                     book: [:], chapter: [:], isPreload: true)
         }
+        Self.contextCache.setObject(context,
+                                    forKey: source.bookSourceUrl as NSString)
     }
 
     /// Java 的 yyyy-MM-dd HH:mm:ss 与 iOS 基本一致，个别符号转换。

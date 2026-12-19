@@ -63,10 +63,13 @@ struct WebDAVFile: Identifiable {
 }
 
 enum WebDAVError: Error, LocalizedError {
-    case badAddress, http(Int, String)
+    case badAddress, insecureAddress, http(Int, String)
     var errorDescription: String? {
         switch self {
         case .badAddress: return "WebDAV 地址不对，检查一下"
+        case .insecureAddress:
+            return "WebDAV 地址必须用 https，明文 http 会泄露账号密码；"
+                + "只有本机/局域网地址才允许 http（仍有被同网段窃听的风险）"
         case .http(let code, let what): return "WebDAV \(what) 失败：HTTP \(code)"
         }
     }
@@ -75,12 +78,26 @@ enum WebDAVError: Error, LocalizedError {
 struct WebDAVClient {
     var config: WebDAVConfig
 
+    func makeRequestForTest() throws -> URLRequest {
+        try request(method: "GET")
+    }
+
     private func request(method: String, path: String = "",
                          body: Data? = nil) throws -> URLRequest {
         var base = config.address.trimmingCharacters(in: .whitespaces)
         if !base.hasSuffix("/") { base += "/" }
         guard let url = URL(string: base + path) else {
             throw WebDAVError.badAddress
+        }
+        if url.scheme?.lowercased() != "https" {
+            let host = url.host?.lowercased() ?? ""
+            let isLocal = host == "localhost" || host.hasSuffix(".local")
+                || host.hasPrefix("192.168.") || host.hasPrefix("10.")
+                || host.hasPrefix("172.16.") || host.hasPrefix("172.17.")
+                || host.hasPrefix("172.18.") || host.hasPrefix("172.19.")
+                || host.hasPrefix("172.2") || host.hasPrefix("172.30.")
+                || host.hasPrefix("172.31.") || host == "127.0.0.1"
+            guard isLocal else { throw WebDAVError.insecureAddress }
         }
         var request = URLRequest(url: url)
         request.httpMethod = method

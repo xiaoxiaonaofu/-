@@ -9,12 +9,13 @@ enum ZipArchive {
     }
 
     enum ZipError: Error, LocalizedError {
-        case notZip, unsupportedMethod(Int), corrupt(String)
+        case notZip, unsupportedMethod(Int), corrupt(String), tooLarge(String)
         var errorDescription: String? {
             switch self {
             case .notZip: return "不是有效的 ZIP 文件"
             case .unsupportedMethod(let m): return "ZIP 压缩方式 \(m) 不支持"
             case .corrupt(let why): return "ZIP 损坏：\(why)"
+            case .tooLarge(let why): return "ZIP 超出安全上限：\(why)"
             }
         }
     }
@@ -22,6 +23,9 @@ enum ZipArchive {
     // MARK: 读
 
     static func read(_ data: Data) throws -> [Entry] {
+        guard data.count <= 100 * 1024 * 1024 else {
+            throw ZipError.tooLarge("文件超过 100MB")
+        }
         let bytes = [UInt8](data)
         // 找 End of Central Directory（从尾部向前扫签名 0x06054b50）
         guard bytes.count >= 22 else { throw ZipError.notZip }
@@ -41,7 +45,11 @@ enum ZipArchive {
                 | Int(bytes[offset + 2]) << 16 | Int(bytes[offset + 3]) << 24
         }
         let count = u16(eocd + 10)
+        guard count <= 2000 else {
+            throw ZipError.tooLarge("条目超过 2000 个")
+        }
         var offset = u32(eocd + 16)
+        var totalSize = 0
         var entries: [Entry] = []
         for _ in 0..<count {
             guard offset + 46 <= bytes.count,
@@ -81,6 +89,13 @@ enum ZipArchive {
                 content = Data(inflated)
             default:
                 throw ZipError.unsupportedMethod(method)
+            }
+            guard content.count <= 50 * 1024 * 1024 else {
+                throw ZipError.tooLarge("\(name) 解压超过 50MB")
+            }
+            totalSize += content.count
+            guard totalSize <= 200 * 1024 * 1024 else {
+                throw ZipError.tooLarge("解压总量超过 200MB")
             }
             entries.append(Entry(name: name, data: content))
         }

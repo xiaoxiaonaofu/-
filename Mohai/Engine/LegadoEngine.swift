@@ -345,8 +345,9 @@ struct LegadoEngine: SourceEngineProtocol {
     func explore(source: LegadoSource, url: String, page: Int) async throws -> [SearchResult] {
         let fetched = try await fetch(template: url, source: source, page: page)
         let rules = source.ruleExplore ?? source.ruleSearch ?? [:]
-        var copy = source
-        copy.ruleSearch = rules
+        var mutableCopy = source
+        mutableCopy.ruleSearch = rules
+        let copy = mutableCopy
         return await parseOffCooperative(source: copy) {
             parseSearch(raw: fetched.raw, source: copy, keyword: "",
                         page: page, collector: IssueCollector(),

@@ -74,6 +74,54 @@ final class CloudSync {
         var pulled = 0
         var conflicts: [Conflict] = []
         var cloudAvailable = false
+        var errorMessage: String?
+    }
+
+    /// iCloud Drive 同步目录（每本一个 json，正文不入云）。
+    /// 无 iCloud 容器时退回 KV 存储。
+    private var syncDirectory: URL? {
+        guard let base = FileManager.default.url(
+            forUbiquityContainerIdentifier: nil) else { return nil }
+        let dir = base.appendingPathComponent("Documents/MohaiSync",
+                                              isDirectory: true)
+        try? FileManager.default.createDirectory(
+            at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private func fileName(for bookId: String) -> String {
+        bookId.addingPercentEncoding(
+            withAllowedCharacters: .alphanumerics) ?? bookId
+    }
+
+    private func remotePayloads() -> [BookPayload] {
+        if let dir = syncDirectory,
+           let files = try? FileManager.default.contentsOfDirectory(
+               at: dir, includingPropertiesForKeys: nil) {
+            return files.filter { $0.pathExtension == "json" }
+                .compactMap { url in
+                    (try? Data(contentsOf: url)).flatMap {
+                        try? JSONDecoder().decode(BookPayload.self, from: $0)
+                    }
+                }
+        }
+        return store.dictionaryRepresentation.compactMap { key, value in
+            guard key.hasPrefix("book."), let data = value as? Data
+            else { return nil }
+            return try? JSONDecoder().decode(BookPayload.self, from: data)
+        }
+    }
+
+    @discardableResult
+    private func writeRemote(_ payload: BookPayload) -> Bool {
+        guard let data = try? JSONEncoder().encode(payload) else { return false }
+        if let dir = syncDirectory {
+            let url = dir.appendingPathComponent(
+                fileName(for: payload.id) + ".json")
+            return (try? data.write(to: url, options: .atomic)) != nil
+        }
+        store.set(data, forKey: "book." + payload.id)
+        return store.synchronize()
     }
 
     private let store = NSUbiquitousKeyValueStore.default
@@ -99,16 +147,13 @@ final class CloudSync {
     func sync(context: ModelContext) -> Result {
         var result = Result(cloudAvailable: cloudAvailable)
         let books = (try? context.fetch(FetchDescriptor<Book>())) ?? []
-        var localById = Dictionary(uniqueKeysWithValues: books.map { ($0.id, $0) })
+        var localById = Dictionary(books.map { ($0.id, $0) },
+                                   uniquingKeysWith: { first, _ in first })
         let lastSync = lastSyncAt ?? .distantPast
         var newConflicts: [Conflict] = []
 
-        // 拉：远端每本书
-        for (key, value) in store.dictionaryRepresentation
-        where key.hasPrefix("book.") {
-            guard let data = value as? Data,
-                  let remote = try? JSONDecoder().decode(BookPayload.self, from: data)
-            else { continue }
+        // 拉：远端每本书（iCloud Drive 每本一个 json；无容器时 KV）
+        for remote in remotePayloads() {
             if let local = localById[remote.id] {
                 let bothAdvanced = local.lastReadAt > lastSync
                     && remote.lastReadAt > lastSync
@@ -158,14 +203,17 @@ final class CloudSync {
         for book in localById.values {
             let stamp = book.lastReadAt.timeIntervalSince1970
             if fingerprints[book.id] == stamp { continue }
-            if let data = try? JSONEncoder().encode(BookPayload(book: book)) {
-                store.set(data, forKey: "book." + book.id)
+            if writeRemote(BookPayload(book: book)) {
                 fingerprints[book.id] = stamp
                 result.pushed += 1
+            } else {
+                result.errorMessage = "iCloud 写入失败，进度未同步"
             }
         }
         defaults.set(fingerprints, forKey: "cloudSync.fingerprints")
-        store.synchronize()
+        if syncDirectory == nil, !store.synchronize() {
+            result.errorMessage = "iCloud 同步失败（synchronize 返回 false）"
+        }
 
         if !newConflicts.isEmpty {
             var all = conflicts
@@ -193,8 +241,7 @@ final class CloudSync {
             predicate: #Predicate { $0.id == bookId })
         guard let book = try? context.fetch(descriptor).first else { return }
         if keepRemote,
-           let data = store.data(forKey: "book." + bookId),
-           let remote = try? JSONDecoder().decode(BookPayload.self, from: data) {
+           let remote = remotePayloads().first(where: { $0.id == bookId }) {
             remote.apply(to: book)
         } else {
             book.chapterIndex = conflict.localChapter
@@ -220,6 +267,10 @@ final class CloudSync {
     func markDeleted(bookId: String) {
         store.set(Date.now, forKey: "del." + bookId)
         store.removeObject(forKey: "book." + bookId)
-        store.synchronize()
+        if let dir = syncDirectory {
+            try? FileManager.default.removeItem(
+                at: dir.appendingPathComponent(fileName(for: bookId) + ".json"))
+        }
+        _ = store.synchronize()
     }
 }

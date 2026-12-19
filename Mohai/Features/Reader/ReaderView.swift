@@ -33,6 +33,7 @@ struct ReaderView: View {
     @State private var pageIndex = 0
     @State private var pages: [NSAttributedString] = []
     @State private var pageCache: [String: [NSAttributedString]] = [:]
+    @State private var pageCacheOrder: [String] = []   // LRU，最多 3 章
     @State private var showMenu = false
     @State private var menuTab: String?          // brightness / font / page，展开横条
     @State private var showTOC = false
@@ -503,6 +504,8 @@ struct ReaderView: View {
         let fraction = progress
         let key = cacheKey(size: size)
         if let cached = pageCache[key] {
+            pageCacheOrder.removeAll { $0 == key }
+            pageCacheOrder.append(key)
             pages = cached
         } else {
             let pageSize = (measuredTextSize.width > 80
@@ -536,7 +539,11 @@ struct ReaderView: View {
                 }
             }
             pageCache[key] = pages
-            if pageCache.count > 12 { pageCache.removeAll(); pageCache[key] = pages }
+            pageCacheOrder.removeAll { $0 == key }
+            pageCacheOrder.append(key)
+            while pageCacheOrder.count > 3 {
+                pageCache[pageCacheOrder.removeFirst()] = nil
+            }
         }
         pageIndex = keepProgress
             ? min(max(0, Int(fraction * Double(pages.count))), max(0, pages.count - 1))

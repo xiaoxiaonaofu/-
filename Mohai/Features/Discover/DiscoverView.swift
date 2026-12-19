@@ -18,7 +18,8 @@ struct DiscoverView: View {
             : results
     }
     private var rawSourceMap: [String: String] {
-        Dictionary(uniqueKeysWithValues: enabledSources.map { ($0.id, $0.rawJSON) })
+        Dictionary(enabledSources.map { ($0.id, $0.rawJSON) },
+                   uniquingKeysWith: { first, _ in first })
     }
 
     private var theme: ReadingTheme { ReadingTheme.named(themeId) }

@@ -492,3 +492,25 @@ final class RelativeBaseTests: XCTestCase {
         XCTAssertEqual(results[0].sources.count, 2)
     }
 }
+
+/// C 轮：ZIP 上限 / WebDAV https。
+final class StabilityTests: XCTestCase {
+    func testZipEntryLimit() throws {
+        let entries = (0..<2001).map {
+            ZipArchive.Entry(name: "f\($0).json", data: Data("{}".utf8))
+        }
+        XCTAssertThrowsError(try ZipArchive.read(ZipArchive.write(entries)))
+    }
+
+    func testWebDAVRequiresHTTPS() {
+        var config = WebDAVConfig()
+        config.address = "http://dav.example.com/dav/"
+        config.username = "u"
+        let client = WebDAVClient(config: config)
+        XCTAssertThrowsError(try client.makeRequestForTest())
+        config.address = "http://192.168.1.10:5005/dav/"
+        XCTAssertNoThrow(try WebDAVClient(config: config).makeRequestForTest())
+        config.address = "https://dav.example.com/dav/"
+        XCTAssertNoThrow(try WebDAVClient(config: config).makeRequestForTest())
+    }
+}
