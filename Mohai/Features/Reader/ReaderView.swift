@@ -26,7 +26,9 @@ struct ReaderView: View {
     @AppStorage("fontWeight") private var fontWeight = 0.3
     @AppStorage("customFontName") private var customFontName = ""
     @AppStorage("pageMode") private var pageMode = "cover"
-    @AppStorage("showReaderHUD") private var showReaderHUD = true   // curl / cover / scroll
+    @AppStorage("showReaderHUD") private var showReaderHUD = true
+    @AppStorage("hudTopOffset") private var hudTopOffset = 6.0
+    @AppStorage("hudBottomOffset") private var hudBottomOffset = 0.0   // curl / cover / scroll
     @AppStorage("chineseMode") private var chineseMode = "off"
     @AppStorage("readerBrightness") private var brightness = -1.0
 
@@ -53,6 +55,16 @@ struct ReaderView: View {
     @State private var scrollInitial: Double         // 滚动模式初始位置
     @State private var lastChapterChange = Date.distantPast  // 滚动跨章防抖
     @State private var measuredTextSize: CGSize = .zero  // 实测文字框尺寸（已扣 padding）
+    @State private var processedBody = ""
+    @State private var scrollAttributed = NSAttributedString()
+    @State private var paginateToken = 0
+    @State private var saveTask: Task<Void, Never>?
+    private static let paginateQueue = DispatchQueue(
+        label: "mohai.paginate", qos: .userInitiated)
+    final class PageBox: @unchecked Sendable {
+        let pages: [NSAttributedString]
+        init(_ p: [NSAttributedString]) { pages = p }
+    }
     @Namespace private var glassNamespace
 
     init(book: Book) {
@@ -104,7 +116,7 @@ struct ReaderView: View {
         chapter?.title ?? "第 \(chapterIndex + 1) 章"
     }
     /// 正文：净化规则 + 繁简转换后渲染。
-    private var bodyText: String {
+    private func computeBodyText() -> String {
         var text = (chapter?.content.isEmpty == false)
             ? chapter!.content
             : (isSampleBook ? SampleText.chapter(chapterIndex) : "")
@@ -187,6 +199,10 @@ struct ReaderView: View {
                         .gesture(DragGesture(minimumDistance: 10)
                             .onEnded { _ in closeMenu() })
                     glassMenu
+                        .animation(.spring(response: 0.38,
+                                           dampingFraction: 0.82),
+                                   value: showMenu)
+                        .animation(Motion.standard, value: menuTab)
                         .padding(.horizontal, 16)
                         .padding(.bottom, 18)
                         .transition(.asymmetric(
@@ -202,9 +218,6 @@ struct ReaderView: View {
                         .padding(.bottom, 96)
                 }
             }
-            .animation(.spring(response: 0.38, dampingFraction: 0.82),
-                       value: showMenu)
-            .animation(Motion.standard, value: menuTab)
             .onChange(of: geometry.size) { _, size in
                 let widthChanged = abs(size.width - lastSize.width) > 2
                 let heightJumped = abs(size.height - lastSize.height) > 100
@@ -238,15 +251,22 @@ struct ReaderView: View {
                 saveProgress()
             }
         }
-        .onChange(of: pageIndex) { _, newValue in
-            if newValue % 5 == 0 { saveProgress() }
-        }
+        .onChange(of: pageIndex) { _, _ in scheduleSaveProgress() }
         .onChange(of: pageMode) { _, _ in
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
         }
-        .onChange(of: typography) { _, _ in repaginate(size: lastSize, keepProgress: true) }
-        .onChange(of: themeId) { _, _ in repaginate(size: lastSize, keepProgress: true) }
-        .onChange(of: chineseMode) { _, _ in repaginate(size: lastSize, keepProgress: true) }
+        .onChange(of: typography) { _, _ in
+            refreshProcessedBody()
+            repaginate(size: lastSize, keepProgress: true)
+        }
+        .onChange(of: themeId) { _, _ in
+            refreshProcessedBody()
+            repaginate(size: lastSize, keepProgress: true)
+        }
+        .onChange(of: chineseMode) { _, _ in
+            refreshProcessedBody()
+            repaginate(size: lastSize, keepProgress: true)
+        }
         .onChange(of: chapterIndex) { _, _ in
             pageIndex = 0
             scrollProgress = scrollInitial
@@ -254,11 +274,13 @@ struct ReaderView: View {
             loadError = nil
             lastChapterChange = .now
             saveProgress()
+            refreshProcessedBody()
             repaginate(size: lastSize)
             loadCurrentChapter()
             preloadNextChapters()
         }
         .onAppear {
+            refreshProcessedBody()
             Self.registerImportedFonts()
             originalBrightness = UIScreen.main.brightness
             if brightness >= 0 { UIScreen.main.brightness = brightness }
@@ -285,6 +307,21 @@ struct ReaderView: View {
 
     @State private var lastSize: CGSize = .zero
     @State private var baseInsets = EdgeInsets(top: 59, leading: 0, bottom: 34, trailing: 0)
+
+    private func refreshProcessedBody() {
+        processedBody = computeBodyText()
+        scrollAttributed = typography.attributedText(
+            title: chapterTitle, body: processedBody,
+            foreground: UIColor(theme.foreground), highlights: highlights)
+    }
+
+    private func scheduleSaveProgress() {
+        saveTask?.cancel()
+        saveTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(400))
+            if !Task.isCancelled { saveProgress() }
+        }
+    }
 
     /// 保存进度：pages 为空不写 offset，避免旧章比例串到新章。
     private func saveProgress() {
@@ -322,16 +359,16 @@ struct ReaderView: View {
                 .ignoresSafeArea()
         case "scroll":
             ReaderTextView(
-                attributedText: typography.attributedText(
-                    title: chapterTitle, body: bodyText,
-                    foreground: UIColor(theme.foreground), highlights: highlights),
+                attributedText: scrollAttributed,
                 scrollable: true,
                 onSelection: handleSelection,
                 onScrollProgress: { scrollProgress = $0 },
                 onScrollMetrics: handleScrollMetrics,
                 onEdgeTap: handleEdgeTap,
                 tapMode: tapMode,
-                initialScrollProgress: scrollInitial)
+                initialScrollProgress: scrollInitial,
+                revision: chapterIndex ^ processedBody.count
+                    ^ Int(fontSize * 10) ^ themeId.hashValue)
                 .id(chapterIndex)
                 .padding(.horizontal, 22)
                 .padding(.top, rawInsets.top + 20)
@@ -465,6 +502,7 @@ struct ReaderView: View {
                 chapter.isCached = true
                 try? context.save()
                 if chapterIndex == targetIndex {
+                    refreshProcessedBody()
                     repaginate(size: lastSize)
                 }
             } catch {
@@ -609,7 +647,7 @@ struct ReaderView: View {
     // MARK: 分页与预加载
 
     private func cacheKey(size: CGSize) -> String {
-        "\(chapterIndex)|\(bodyText.count)|\(Int(measuredTextSize.width))x\(Int(measuredTextSize.height))|\(Int(size.width))x\(Int(size.height))|\(fontSize)|\(lineSpacing)|\(paragraphSpacing)|\(indentChars)|\(textAlignment)|\(fontWeight)|\(customFontName)|\(themeId)|\(chineseMode)|\(highlights.count)|\(replaceRules.count)"
+        "\(chapterIndex)|\(processedBody.count)|\(Int(measuredTextSize.width))x\(Int(measuredTextSize.height))|\(Int(size.width))x\(Int(size.height))|\(fontSize)|\(lineSpacing)|\(paragraphSpacing)|\(indentChars)|\(textAlignment)|\(fontWeight)|\(customFontName)|\(themeId)|\(chineseMode)|\(highlights.count)|\(replaceRules.count)"
     }
 
     private func repaginate(size: CGSize, keepProgress: Bool = false) {
@@ -620,58 +658,55 @@ struct ReaderView: View {
         if let cached = pageCache[key] {
             pageCacheOrder.removeAll { $0 == key }
             pageCacheOrder.append(key)
-            pages = cached
-        } else {
-            let pageSize = (measuredTextSize.width > 80
-                            && measuredTextSize.height > 80)
-                ? measuredTextSize
-                : CGSize(width: max(80, size.width - 44),
-                         height: max(80, size.height - 56))
-            pages = ReaderPaginator.paginate(
-                title: chapterTitle, body: bodyText, size: pageSize,
-                typography: typography, foreground: UIColor(theme.foreground))
-            // 高亮底色叠加（分页后逐页加，避免分页时重复算）
-            if !highlights.isEmpty {
-                pages = pages.map { page in
-                    let mutable = NSMutableAttributedString(attributedString: page)
-                    let full = mutable.string as NSString
-                    for text in highlights {
-                        var range = NSRange(location: 0, length: full.length)
-                        while true {
-                            let found = full.range(of: text, range: range)
-                            if found.location == NSNotFound { break }
-                            mutable.addAttribute(
-                                .backgroundColor,
-                                value: UIColor.systemYellow.withAlphaComponent(0.45),
-                                range: found)
-                            let next = found.location + found.length
-                            if next >= full.length { break }
-                            range = NSRange(location: next, length: full.length - next)
-                        }
-                    }
-                    return mutable
+            applyPages(cached, fraction: fraction, keepProgress: keepProgress)
+            return
+        }
+        let pageSize = (measuredTextSize.width > 80
+                        && measuredTextSize.height > 80)
+            ? measuredTextSize
+            : CGSize(width: max(80, size.width - 44),
+                     height: max(80, size.height - 56))
+        paginateToken += 1
+        let token = paginateToken
+        let title = chapterTitle
+        let body = processedBody
+        let typo = typography
+        let foreground = UIColor(theme.foreground)
+        let marks = highlights
+        Self.paginateQueue.async {
+            let box = PageBox(ReaderPaginator.paginate(
+                title: title, body: body, size: pageSize,
+                typography: typo, foreground: foreground,
+                highlights: marks))
+            DispatchQueue.main.async {
+                guard token == paginateToken else { return }
+                pageCache[key] = box.pages
+                pageCacheOrder.removeAll { $0 == key }
+                pageCacheOrder.append(key)
+                while pageCacheOrder.count > 3 {
+                    pageCache[pageCacheOrder.removeFirst()] = nil
                 }
-            }
-            pageCache[key] = pages
-            pageCacheOrder.removeAll { $0 == key }
-            pageCacheOrder.append(key)
-            while pageCacheOrder.count > 3 {
-                pageCache[pageCacheOrder.removeFirst()] = nil
+                applyPages(box.pages, fraction: fraction,
+                           keepProgress: keepProgress)
             }
         }
+    }
+
+    private func applyPages(_ newPages: [NSAttributedString],
+                            fraction: Double, keepProgress: Bool) {
+        pages = newPages
         pageIndex = keepProgress
-            ? min(max(0, Int(fraction * Double(pages.count))), max(0, pages.count - 1))
+            ? min(max(0, Int(fraction * Double(pages.count))),
+                  max(0, pages.count - 1))
             : min(pageIndex, max(0, pages.count - 1))
-        // 首次进入按 chapterOffset 恢复，只执行一次
-        if !restoredProgress, !pages.isEmpty, !bodyText.isEmpty {
+        if !restoredProgress, !pages.isEmpty, !processedBody.isEmpty {
             restoredProgress = true
             pageIndex = min(Int(book.chapterOffset * Double(pages.count)),
                             pages.count - 1)
             pageIndex = max(0, pageIndex)
             scrollProgress = book.chapterOffset
         }
-        // 跨章后退落上一章末页（正文加载完成后再落）
-        if landOnLastPage, !pages.isEmpty, !bodyText.isEmpty {
+        if landOnLastPage, !pages.isEmpty, !processedBody.isEmpty {
             landOnLastPage = false
             pageIndex = pages.count - 1
         }
@@ -1092,9 +1127,34 @@ struct ReaderView: View {
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     default:
-                        Section("阅读状态栏") {
+                        Section("状态条位置") {
                             Toggle("阅读状态栏（章节 / 页码 / 时间 / 电量）",
                                    isOn: $showReaderHUD)
+                            HStack {
+                                Text("顶部")
+                                Slider(value: $hudTopOffset,
+                                       in: -10...60, step: 1)
+                                    .disabled(!showReaderHUD)
+                                Text("\(Int(hudTopOffset))")
+                                    .monospacedDigit().frame(width: 36)
+                            }
+                            HStack {
+                                Text("底部")
+                                Slider(value: $hudBottomOffset,
+                                       in: 0...80, step: 1)
+                                    .disabled(!showReaderHUD)
+                                Text("\(Int(hudBottomOffset))")
+                                    .monospacedDigit().frame(width: 36)
+                            }
+                            HUDPlacementPreview(top: hudTopOffset,
+                                                bottom: hudBottomOffset)
+                            Text("顶部数值越大，章节行越靠下；底部数值越大，时间电量越靠上。")
+                                .font(.caption).foregroundStyle(.secondary)
+                            Button("恢复默认位置") {
+                                hudTopOffset = 6
+                                hudBottomOffset = 0
+                            }
+                            .disabled(!showReaderHUD)
                         }
                         Section("字号与行距") {
                             HStack {
@@ -1414,5 +1474,26 @@ struct ExitEdgeView: UIViewRepresentable {
             guard let view = g.view else { return false }
             return touch.location(in: view).x < 24
         }
+    }
+}
+
+struct HUDPlacementPreview: View {
+    let top: Double
+    let bottom: Double
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(.secondary.opacity(0.4), lineWidth: 1)
+            VStack {
+                Capsule().fill(.secondary.opacity(0.5))
+                    .frame(height: 5).padding(.horizontal, 24)
+                    .offset(y: 8 + top * 0.5)
+                Spacer()
+                Capsule().fill(.secondary.opacity(0.5))
+                    .frame(height: 5).padding(.horizontal, 24)
+                    .offset(y: -8 - bottom * 0.5)
+            }
+        }
+        .frame(height: 90)
     }
 }

@@ -13,20 +13,38 @@ struct DiscoverView: View {
     @AppStorage("sortBySourceCount") private var sortBySourceCount = false
 
     @State private var sortedResults: [SearchResult] = []
+    @State private var weakResults: [SearchResult] = []
+    @State private var filteredCount = 0
+    @State private var suspicious: [(name: String, count: Int, raw: String)] = []
+    @State private var diagnosisSource: BookSource?
     private var displayedResults: [SearchResult] { sortedResults }
     private func refreshSorted() {
         let kw = keyword
-        sortedResults = sortBySourceCount
-            ? results.sorted { $0.sources.count > $1.sources.count }
-            : results.sorted {
-                let l = LegadoEngine.relevance($0, keyword: kw)
-                let r = LegadoEngine.relevance($1, keyword: kw)
-                if l != r { return l > r }
-                if $0.sources.count != $1.sources.count {
-                    return $0.sources.count > $1.sources.count
+        let snapshot = results
+        let byCount = sortBySourceCount
+        Task.detached(priority: .userInitiated) {
+            let sorted = byCount
+                ? snapshot.sorted { $0.sources.count > $1.sources.count }
+                : snapshot.sorted {
+                    let l = LegadoEngine.relevance($0, keyword: kw)
+                    let r = LegadoEngine.relevance($1, keyword: kw)
+                    if l != r { return l > r }
+                    if $0.sources.count != $1.sources.count {
+                        return $0.sources.count > $1.sources.count
+                    }
+                    return $0.title.count < $1.title.count
                 }
-                return $0.title.count < $1.title.count
+            let weak = sorted.filter {
+                LegadoEngine.relevance($0, keyword: kw) < 600
             }
+            let strong = sorted.filter {
+                LegadoEngine.relevance($0, keyword: kw) >= 600
+            }
+            await MainActor.run {
+                sortedResults = byCount ? sorted : strong
+                weakResults = byCount ? [] : weak
+            }
+        }
     }
     private var rawSourceMap: [String: String] {
         Dictionary(enabledSources.map { ($0.id, $0.rawJSON) },
@@ -53,6 +71,22 @@ struct DiscoverView: View {
                                     .font(.subheadline)
                             }
                         }
+                        if filteredCount > 0 {
+                            Button {
+                                if let first = suspicious.first {
+                                    diagnosisSource = BookSource(
+                                        id: first.name, name: first.name,
+                                        rawJSON: first.raw)
+                                }
+                            } label: {
+                                Text(suspicious.isEmpty
+                                     ? "已过滤 \(filteredCount) 条无关结果"
+                                     : "已过滤 \(filteredCount) 条无关结果（\(suspicious.count) 个书源的搜索地址可能有问题，点此诊断）")
+                                    .font(.caption).foregroundStyle(.secondary)
+                                    .multilineTextAlignment(.leading)
+                            }
+                            .buttonStyle(.plain)
+                        }
                         if !results.isEmpty {
                             Text("搜索结果").font(.headline)
                             ForEach(displayedResults) { result in
@@ -63,6 +97,18 @@ struct DiscoverView: View {
                                     resultRow(result)
                                 }
                                 .buttonStyle(.plain)
+                            }
+                            if !weakResults.isEmpty {
+                                DisclosureGroup("更多可能相关的结果（\(weakResults.count)）") {
+                                    ForEach(weakResults) { result in
+                                        NavigationLink {
+                                            SearchDetailView(
+                                                result: result,
+                                                rawSources: rawSourceMap)
+                                        } label: { resultRow(result) }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
                             }
                         } else if !isSearching {
                             Text("按书源浏览").font(.headline)
@@ -101,6 +147,7 @@ struct DiscoverView: View {
                         }
                     }
                     .padding(20)
+                    .transaction { $0.animation = nil }
                 }
                 if let errorMessage {
                     GlassToast(message: errorMessage) {
@@ -108,6 +155,11 @@ struct DiscoverView: View {
                     }
                     .padding(.bottom, 16)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
+            .sheet(item: $diagnosisSource) { source in
+                NavigationStack {
+                    SourceDebugView(source: source, prefillKeyword: keyword)
                 }
             }
             .background(NavigationPopFix())
@@ -143,6 +195,9 @@ struct DiscoverView: View {
                     keyword = ""
                     results = []
                     sortedResults = []
+                    weakResults = []
+                    filteredCount = 0
+                    suspicious = []
                 } label: {
                     Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary)
                 }
@@ -196,6 +251,9 @@ struct DiscoverView: View {
         errorMessage = nil
         results = []
         sortedResults = []
+        weakResults = []
+        filteredCount = 0
+        suspicious = []
 
         let rawSources = enabledSources.map(\.rawJSON)
         guard !rawSources.isEmpty else {
@@ -222,7 +280,20 @@ struct DiscoverView: View {
                 concurrency: limit, timeout: 20
             ) { batch in
                 await MainActor.run {
-                    pending.append(contentsOf: batch)
+                    let relevant = batch.filter {
+                        LegadoEngine.isRelevant($0, keyword: key)
+                    }
+                    let dropped = batch.count - relevant.count
+                    if dropped > 0 {
+                        filteredCount += dropped
+                        if batch.count >= 5 && relevant.isEmpty,
+                           let first = batch.first {
+                            suspicious.append((
+                                name: first.sourceName, count: batch.count,
+                                raw: rawSourceMap[first.sourceId] ?? "{}"))
+                        }
+                    }
+                    pending.append(contentsOf: relevant)
                     guard Date().timeIntervalSince(lastFlush) >= 0.15
                     else { return }
                     lastFlush = Date()

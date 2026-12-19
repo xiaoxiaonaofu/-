@@ -10,27 +10,43 @@ struct ReaderTypography: Equatable {
     var fontWeight: CGFloat = 0.3           // 0~1 字重微调
     var customFontName: String = ""
 
-    var font: UIFont {
-        let weight = UIFont.Weight(rawValue: -0.4 + fontWeight)  // -0.4 ~ 0.6
-        if customFontName == "sans" {
-            return UIFont.systemFont(ofSize: fontSize, weight: weight)
-        }
-        if !customFontName.isEmpty,
-           let custom = UIFont(name: customFontName, size: fontSize) {
-            return custom
-        }
-        let base = UIFont.systemFont(ofSize: fontSize, weight: weight)
-        if let serif = base.fontDescriptor.withDesign(.serif) {
-            return UIFont(descriptor: serif, size: fontSize)
-        }
-        return base
-    }
+    let font: UIFont
+    let titleFont: UIFont
 
-    var titleFont: UIFont {
-        UIFont.systemFont(ofSize: fontSize + 6, weight: .bold)
+    init(fontSize: CGFloat = 19, lineSpacing: CGFloat = 1.65,
+         paragraphSpacing: CGFloat = 4, indentChars: Double = 2,
+         alignment: String = "justify", fontWeight: CGFloat = 0.3,
+         customFontName: String = "") {
+        self.fontSize = fontSize
+        self.lineSpacing = lineSpacing
+        self.paragraphSpacing = paragraphSpacing
+        self.indentChars = indentChars
+        self.alignment = alignment
+        self.fontWeight = fontWeight
+        self.customFontName = customFontName
+        let weight = UIFont.Weight(rawValue: -0.4 + fontWeight)
+        if customFontName == "sans" {
+            font = UIFont.systemFont(ofSize: fontSize, weight: weight)
+        } else if !customFontName.isEmpty,
+                  let custom = UIFont(name: customFontName, size: fontSize) {
+            font = custom
+        } else {
+            let base = UIFont.systemFont(ofSize: fontSize, weight: weight)
+            font = base.fontDescriptor.withDesign(.serif)
+                .map { UIFont(descriptor: $0, size: fontSize) } ?? base
+        }
+        titleFont = UIFont.systemFont(ofSize: fontSize + 6, weight: .bold)
             .fontDescriptor.withDesign(.serif)
             .map { UIFont(descriptor: $0, size: fontSize + 6) }
             ?? UIFont.systemFont(ofSize: fontSize + 6, weight: .bold)
+    }
+
+    static func == (l: ReaderTypography, r: ReaderTypography) -> Bool {
+        l.fontSize == r.fontSize && l.lineSpacing == r.lineSpacing
+            && l.paragraphSpacing == r.paragraphSpacing
+            && l.indentChars == r.indentChars && l.alignment == r.alignment
+            && l.fontWeight == r.fontWeight
+            && l.customFontName == r.customFontName
     }
 
     /// 正文属性串：首行缩进 2 字符、行距倍数、段距、两端对齐、高亮。
@@ -102,10 +118,12 @@ enum ParagraphText {
 enum ReaderPaginator {
     static func paginate(title: String, body: String, size: CGSize,
                          typography: ReaderTypography,
-                         foreground: UIColor) -> [NSAttributedString] {
+                         foreground: UIColor,
+                         highlights: [String] = []) -> [NSAttributedString] {
         guard size.width > 40, size.height > 40 else { return [] }
         let attributed = typography.attributedText(
-            title: title, body: body, foreground: foreground)
+            title: title, body: body, foreground: foreground,
+            highlights: highlights)
         let storage = NSTextStorage(attributedString: attributed)
         let layout = NSLayoutManager()
         storage.addLayoutManager(layout)

@@ -82,6 +82,14 @@ struct LegadoEngine: SourceEngineProtocol {
             headers["Referer"] = source.bookSourceUrl
         }
         for (k, v) in headers { request.setValue(v, forHTTPHeaderField: k) }
+        // 关键词必须真的进了请求，否则会把首页推荐当搜索结果
+        let inURL = url.absoluteString.contains(encodedKey)
+            || url.absoluteString.contains(keyword)
+        let bodyText = request.httpBody.flatMap {
+            String(data: $0, encoding: .utf8) } ?? ""
+        let inBody = bodyText.contains(encodedKey)
+            || bodyText.contains(keyword)
+        guard keyword.isEmpty || inURL || inBody else { return nil }
         // 登录页拿到的 Cookie 持久化后自动带上
         if request.value(forHTTPHeaderField: "Cookie") == nil,
            let cookie = CookieStore.cookieHeader(for: source.bookSourceUrl) {
@@ -95,6 +103,11 @@ struct LegadoEngine: SourceEngineProtocol {
         guard let request = makeRequest(template: template, source: source,
                                         keyword: keyword, page: page),
               let url = request.url else {
+            if !keyword.isEmpty {
+                throw SourceEngineError.parse(
+                    field: "searchUrl",
+                    reason: "搜索地址没有关键词占位符，该源会返回首页推荐列表")
+            }
             throw SourceEngineError.parse(field: "url", reason: "地址无法解析：\(template)")
         }
         let data: Data
@@ -521,6 +534,14 @@ struct LegadoEngine: SourceEngineProtocol {
 
     /// 把一条结果合并进列表：同书（归一化书名+作者）合并来源，
     /// 详情页可展示全部来源；新书追加。返回更新后的列表。
+    static func isRelevant(_ r: SearchResult, keyword: String) -> Bool {
+        let k = keyword.trimmingCharacters(in: .whitespaces)
+        guard !k.isEmpty else { return true }
+        if r.title.contains(k) || r.author.contains(k) { return true }
+        let common = Set(r.title).intersection(Set(k)).count
+        return Double(common) / Double(max(k.count, 1)) >= 0.5
+    }
+
     static func relevance(_ r: SearchResult, keyword: String) -> Int {
         let k = keyword.trimmingCharacters(in: .whitespaces).lowercased()
         let t = r.title.lowercased()
@@ -529,9 +550,8 @@ struct LegadoEngine: SourceEngineProtocol {
         if t == k { score += 1000 }
         else if t.hasPrefix(k) { score += 800 }
         else if t.contains(k) { score += 600 }
-        score += Int(Double(k.count) / Double(max(t.count, 1)) * 200)
+        else { score += Int(Double(k.count) / Double(max(t.count, 1)) * 100) }
         if a == k { score += 400 } else if a.contains(k) { score += 200 }
-        score += min(r.sources.count, 20) * 5
         return score
     }
 

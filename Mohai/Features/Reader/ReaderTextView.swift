@@ -29,6 +29,7 @@ struct ReaderTextView: UIViewRepresentable {
     /// 分页模式横拖（位移，是否结束）：UITextView 会吞 SwiftUI 手势，
     /// 必须用 UIKit pan 才能跟手。
     var onPageDrag: ((CGFloat, Bool) -> Void)? = nil
+    var revision: Int = 0
 
     func makeUIView(context: Context) -> UITextView {
         let view = UITextView()
@@ -85,7 +86,8 @@ struct ReaderTextView: UIViewRepresentable {
                 width: view.bounds.width, height: .greatestFiniteMagnitude)
             view.contentOffset = .zero
         }
-        if view.attributedText != attributedText {
+        if context.coordinator.lastRevision != revision {
+            context.coordinator.lastRevision = revision
             let offset = view.contentOffset
             view.attributedText = attributedText
             if scrollable { view.contentOffset = offset }
@@ -108,6 +110,7 @@ struct ReaderTextView: UIViewRepresentable {
         var onEdgeTap: ((Int) -> Void)?
         var tapMode: String = "zones"
         var onPageDrag: ((CGFloat, Bool) -> Void)?
+        var lastRevision: Int = Int.min
 
         @objc func handlePagePan(_ gesture: UIPanGestureRecognizer) {
             guard let view = gesture.view else { return }
@@ -385,7 +388,9 @@ struct ReaderPageView: View {
                 ReaderTextView(attributedText: attributedText,
                                onSelection: onSelection,
                                onEdgeTap: onEdgeTap, tapMode: tapMode,
-                               onPageDrag: onPageDrag)
+                               onPageDrag: onPageDrag,
+                               revision: attributedText.length
+                                   ^ attributedText.string.hashValue)
                     .frame(width: w, height: h, alignment: .topLeading)
                     .clipped()
                     .offset(x: contentInsets.leading + 22,

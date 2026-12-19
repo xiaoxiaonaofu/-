@@ -49,6 +49,14 @@ struct ReaderHUD: View {
     var visible: Bool = true
 
     @StateObject private var battery = BatteryMonitor()
+    @AppStorage("hudTopOffset") private var topOffset = 6.0
+    @AppStorage("hudBottomOffset") private var bottomOffset = 0.0
+    private var topBand: CGFloat {
+        let window = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows).first { $0.isKeyWindow }
+        return window?.safeAreaInsets.top ?? 59
+    }
     private static let clock: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
@@ -86,7 +94,8 @@ struct ReaderHUD: View {
                 .frame(maxWidth: .infinity, alignment: .trailing)
             }
             .padding(.horizontal, 20)
-            .padding(.top, 2)
+            .frame(height: max(topBand, 44), alignment: .center)
+            .offset(y: topOffset)
             .ignoresSafeArea(edges: .top)
             Spacer()
             HStack(alignment: .bottom) {
@@ -101,7 +110,7 @@ struct ReaderHUD: View {
                     .font(mainFont)
             }
             .padding(.horizontal, 20)
-            .padding(.bottom, 6)
+            .padding(.bottom, 6 + bottomOffset)
         }
         .tracking(0.3)
         .monospacedDigit()
