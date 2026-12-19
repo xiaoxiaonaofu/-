@@ -1,0 +1,124 @@
+import UIKit
+
+/// 阅读排版参数（设置面板实时改，分页随之重算）。
+struct ReaderTypography: Equatable {
+    var fontSize: CGFloat = 19
+    var lineSpacing: CGFloat = 1.7          // 行距倍数
+    var paragraphSpacing: CGFloat = 10
+    var fontWeight: CGFloat = 0.3           // 0~1 字重微调
+    var customFontName: String = ""
+
+    var font: UIFont {
+        if !customFontName.isEmpty, let custom = UIFont(name: customFontName, size: fontSize) {
+            return custom
+        }
+        let weight = UIFont.Weight(rawValue: -0.4 + fontWeight)  // -0.4 ~ 0.6
+        let base = UIFont.systemFont(ofSize: fontSize, weight: weight)
+        if let serif = base.fontDescriptor.withDesign(.serif) {
+            return UIFont(descriptor: serif, size: fontSize)
+        }
+        return base
+    }
+
+    var titleFont: UIFont {
+        UIFont.systemFont(ofSize: fontSize + 6, weight: .bold)
+            .fontDescriptor.withDesign(.serif)
+            .map { UIFont(descriptor: $0, size: fontSize + 6) }
+            ?? UIFont.systemFont(ofSize: fontSize + 6, weight: .bold)
+    }
+
+    /// 正文属性串：首行缩进 2 字符、行距倍数、段距、两端对齐、高亮。
+    func attributedText(title: String, body: String,
+                        foreground: UIColor,
+                        highlights: [String] = []) -> NSAttributedString {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.firstLineHeadIndent = fontSize * 2
+        paragraph.lineHeightMultiple = lineSpacing
+        paragraph.paragraphSpacing = paragraphSpacing
+        paragraph.alignment = .justified
+
+        let result = NSMutableAttributedString()
+        if !title.isEmpty {
+            let titleStyle = NSMutableParagraphStyle()
+            titleStyle.paragraphSpacing = paragraphSpacing * 2
+            result.append(NSAttributedString(string: title + "\n", attributes: [
+                .font: titleFont, .foregroundColor: foreground,
+                .paragraphStyle: titleStyle,
+            ]))
+        }
+        result.append(NSAttributedString(string: body, attributes: [
+            .font: font, .foregroundColor: foreground,
+            .paragraphStyle: paragraph,
+        ]))
+        // 高亮划线：选中文本的全部出现处加底色
+        let full = result.string as NSString
+        for text in highlights where !text.isEmpty {
+            var searchRange = NSRange(location: 0, length: full.length)
+            while true {
+                let found = full.range(of: text, range: searchRange)
+                if found.location == NSNotFound { break }
+                result.addAttribute(.backgroundColor,
+                                    value: UIColor.systemYellow.withAlphaComponent(0.45),
+                                    range: found)
+                let next = found.location + found.length
+                if next >= full.length { break }
+                searchRange = NSRange(location: next, length: full.length - next)
+            }
+        }
+        return result
+    }
+}
+
+/// TextKit 真分页：按实际排版切页，2 万字一章也是毫秒级。
+/// 三种翻页模式共用同一份页模型，切换不丢进度。
+enum ReaderPaginator {
+    static func paginate(title: String, body: String, size: CGSize,
+                         typography: ReaderTypography,
+                         foreground: UIColor) -> [NSAttributedString] {
+        guard size.width > 40, size.height > 40 else { return [] }
+        let attributed = typography.attributedText(
+            title: title, body: body, foreground: foreground)
+        let storage = NSTextStorage(attributedString: attributed)
+        let layout = NSLayoutManager()
+        storage.addLayoutManager(layout)
+
+        var pages: [NSAttributedString] = []
+        var glyphIndex = 0
+        let totalGlyphs = layout.numberOfGlyphs
+        while glyphIndex < totalGlyphs {
+            let container = NSTextContainer(size: size)
+            container.lineFragmentPadding = 0
+            layout.addTextContainer(container)
+            let glyphRange = layout.glyphRange(for: container)
+            if glyphRange.length == 0 {
+                // 极端情况（单字放不下）兜底，避免死循环
+                let charRange = layout.characterRange(
+                    forGlyphRange: NSRange(location: glyphIndex, length: 1),
+                    actualGlyphRange: nil)
+                pages.append(attributed.attributedSubstring(from: charRange))
+                glyphIndex += 1
+                continue
+            }
+            let charRange = layout.characterRange(forGlyphRange: glyphRange,
+                                                  actualGlyphRange: nil)
+            pages.append(attributed.attributedSubstring(from: charRange))
+            glyphIndex = glyphRange.location + glyphRange.length
+        }
+        return pages.isEmpty ? [attributed] : pages
+    }
+}
+
+/// 繁简转换（ICU 转写，系统自带）。
+enum ChineseConverter {
+    static func convert(_ text: String, mode: String) -> String {
+        let transform: String
+        switch mode {
+        case "simplified": transform = "Hant-Hans"
+        case "traditional": transform = "Hans-Hant"
+        default: return text
+        }
+        let mutable = NSMutableString(string: text)
+        CFStringTransform(mutable, nil, transform as CFString, false)
+        return mutable as String
+    }
+}

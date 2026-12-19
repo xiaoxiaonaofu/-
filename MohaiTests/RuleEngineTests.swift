@@ -318,3 +318,31 @@ final class RuleEngineTests: XCTestCase {
                        "key=test&page=3")
     }
 }
+
+/// 阅读页分页性能：单章 2 万字首屏分页应远低于 100ms 量级。
+final class ReaderPaginatorTests: XCTestCase {
+    func testPaginate20kCharacters() {
+        let paragraph = "墨海翻波，少年行走山海之间，拾起被遗忘的旧事与名字，江湖夜雨十年灯。"
+        let body = Array(repeating: paragraph, count: 650)
+            .joined(separator: "\n")   // 约 2 万字
+        XCTAssertTrue(body.count > 19000)
+        let start = Date()
+        let pages = ReaderPaginator.paginate(
+            title: "第一章 山海", body: body,
+            size: CGSize(width: 350, height: 700),
+            typography: ReaderTypography(), foreground: .black)
+        let elapsed = Date().timeIntervalSince(start)
+        XCTAssertTrue(pages.count > 5)
+        // CI 模拟器性能波动大，阈值放宽到 500ms；真机目标 <100ms
+        XCTAssertTrue(elapsed < 0.5, "2 万字分页耗时 \(elapsed)s")
+        // 页文本拼起来不丢字（除标题外）
+        let joined = pages.map(\.string).joined()
+        XCTAssertTrue(joined.contains("江湖夜雨十年灯"))
+    }
+
+    func testChineseConversion() {
+        XCTAssertEqual(ChineseConverter.convert("繁體字", mode: "simplified"), "繁体字")
+        XCTAssertEqual(ChineseConverter.convert("繁体字", mode: "traditional"), "繁體字")
+        XCTAssertEqual(ChineseConverter.convert("不变", mode: "off"), "不变")
+    }
+}

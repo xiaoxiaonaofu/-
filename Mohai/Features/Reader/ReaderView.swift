@@ -1,211 +1,728 @@
 import SwiftUI
 import SwiftData
+import UIKit
+import UniformTypeIdentifiers
+import CoreText
 
-/// 阅读页：正文在下，底部浮动玻璃胶囊菜单（目录/亮度/字号/翻页）。
+/// 阅读页：仿真/覆盖/滚动三种翻页共用页模型，玻璃胶囊菜单，
+/// 底部抽屉设置，沉浸模式。只打磨阅读页，不动其他模块。
 struct ReaderView: View {
     let book: Book
     @Environment(\.modelContext) private var context
     @Query private var chapters: [Chapter]
+    @Query private var notes: [Note]
+    @Query private var replaceRules: [ReplaceRule]
+
     @AppStorage("themeId") private var themeId = "xuanzhi"
     @AppStorage("fontSize") private var fontSize = 19.0
     @AppStorage("lineSpacing") private var lineSpacing = 1.7
+    @AppStorage("paragraphSpacing") private var paragraphSpacing = 10.0
+    @AppStorage("fontWeight") private var fontWeight = 0.3
+    @AppStorage("customFontName") private var customFontName = ""
+    @AppStorage("pageMode") private var pageMode = "cover"   // curl / cover / scroll
+    @AppStorage("chineseMode") private var chineseMode = "off"
+    @AppStorage("readerBrightness") private var brightness = -1.0
+
     @State private var chapterIndex: Int
-    @State private var showMenu = true
+    @State private var pageIndex = 0
+    @State private var pages: [NSAttributedString] = []
+    @State private var pageCache: [String: [NSAttributedString]] = [:]
+    @State private var showMenu = false
+    @State private var menuTab: String?          // brightness / font / page，展开横条
     @State private var showTOC = false
     @State private var showSettings = false
+    @State private var dragOffset: CGFloat = 0
+    @State private var scrollProgress = 0.0
+    @State private var annotateText: String?
+    @State private var annotationDraft = ""
+    @State private var toast: String?
+    @State private var originalBrightness: CGFloat = UIScreen.main.brightness
     @Namespace private var glassNamespace
 
     init(book: Book) {
         self.book = book
-        _chapterIndex = State(initialValue: min(book.chapterIndex, 5))
+        _chapterIndex = State(initialValue: max(0, book.chapterIndex))
         let bookId = book.id
         _chapters = Query(
             filter: #Predicate<Chapter> { $0.bookId == bookId },
-            sort: \Chapter.index
-        )
+            sort: \Chapter.index)
+        _notes = Query(filter: #Predicate<Note> { $0.bookId == bookId })
+        _replaceRules = Query(filter: #Predicate<ReplaceRule> { $0.enabled })
     }
 
     private var theme: ReadingTheme { ReadingTheme.named(themeId) }
+    private var typography: ReaderTypography {
+        ReaderTypography(fontSize: fontSize, lineSpacing: lineSpacing,
+                         paragraphSpacing: paragraphSpacing,
+                         fontWeight: fontWeight, customFontName: customFontName)
+    }
     private var chapter: Chapter? {
         chapters.first { $0.index == chapterIndex } ?? chapters.first
     }
+    private var chapterTitle: String {
+        chapter?.title ?? "第 \(chapterIndex + 1) 章"
+    }
+    /// 正文：净化规则 + 繁简转换后渲染。
     private var bodyText: String {
-        if let chapter, !chapter.content.isEmpty { return chapter.content }
-        return SampleText.chapter(chapterIndex)
+        var text = (chapter?.content.isEmpty == false)
+            ? chapter!.content : SampleText.chapter(chapterIndex)
+        for rule in replaceRules where rule.bookId.isEmpty || rule.bookId == book.id {
+            if rule.isRegex {
+                text = text.replacingOccurrences(
+                    of: rule.pattern, with: rule.replacement,
+                    options: .regularExpression)
+            } else {
+                text = text.replacingOccurrences(of: rule.pattern, with: rule.replacement)
+            }
+        }
+        return ChineseConverter.convert(text, mode: chineseMode)
+    }
+    private var highlights: [String] {
+        notes.filter { $0.chapterIndex == chapterIndex }.map(\.selectedText)
+    }
+    private var progress: Double {
+        guard !pages.isEmpty else { return 0 }
+        return pageMode == "scroll"
+            ? scrollProgress
+            : Double(pageIndex + 1) / Double(pages.count)
     }
 
     var body: some View {
-        ZStack(alignment: .bottom) {
-            theme.background.ignoresSafeArea()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    Text(chapter?.title ?? "第 \(chapterIndex + 1) 章")
-                        .font(.system(size: 24, weight: .bold, design: .serif))
-                        .foregroundStyle(theme.foreground)
-                        .padding(.top, 12)
-                    ForEach(Array(bodyText.split(separator: "\n").enumerated()),
-                            id: \.offset) { _, paragraph in
-                        Text("　　" + paragraph)   // 首行缩进 2 字符
-                            .font(.system(size: fontSize, design: .serif))
-                            .foregroundStyle(theme.foreground)
-                            .lineSpacing(fontSize * (lineSpacing - 1))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    HStack {
-                        Button("上一章") { turnPage(-1) }
-                            .disabled(chapterIndex <= 0)
-                        Spacer()
-                        Button("下一章") { turnPage(1) }
-                    }
-                    .font(.subheadline.weight(.medium))
-                    .padding(.vertical, 24)
+        GeometryReader { geometry in
+            ZStack(alignment: .bottom) {
+                theme.background.ignoresSafeArea()
+                readerContent(size: geometry.size)
+                // 顶部边缘点击呼出工具栏
+                VStack {
+                    Color.clear.frame(height: 44)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            withAnimation(Motion.standard) { showMenu = true }
+                        }
+                    Spacer()
                 }
-                .padding(.horizontal, 22)
-                .padding(.bottom, 90)
+                if showMenu {
+                    glassMenu
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 18)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+                if let toast {
+                    GlassToast(message: toast)
+                        .padding(.bottom, 96)
+                }
             }
-            .onTapGesture {
-                withAnimation(Motion.standard) { showMenu.toggle() }
-            }
-
-            if showMenu {
-                glassMenu
-                    .padding(.bottom, 18)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
+            .onChange(of: geometry.size) { _, size in repaginate(size: size) }
+            .onAppear { repaginate(size: geometry.size) }
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(showMenu ? .visible : .hidden, for: .navigationBar)
+        .toolbar(.hidden, for: .tabBar)
+        .statusBarHidden(!showMenu)
         .sheet(isPresented: $showTOC) { tocSheet }
         .sheet(isPresented: $showSettings) { settingsSheet }
+        .alert("写批注", isPresented: Binding(
+            get: { annotateText != nil },
+            set: { if !$0 { annotateText = nil } })) {
+            TextField("批注内容", text: $annotationDraft)
+            Button("保存") { saveAnnotation() }
+            Button("取消", role: .cancel) { annotateText = nil }
+        }
+        .onChange(of: typography) { _, _ in repaginate(size: lastSize, keepProgress: true) }
+        .onChange(of: themeId) { _, _ in repaginate(size: lastSize, keepProgress: true) }
+        .onChange(of: chineseMode) { _, _ in repaginate(size: lastSize, keepProgress: true) }
+        .onChange(of: chapterIndex) { _, _ in
+            pageIndex = 0
+            scrollProgress = 0
+            repaginate(size: lastSize)
+            preloadNextChapters()
+        }
+        .onAppear {
+            originalBrightness = UIScreen.main.brightness
+            if brightness >= 0 { UIScreen.main.brightness = brightness }
+            preloadNextChapters()
+        }
         .onDisappear {
+            UIScreen.main.brightness = originalBrightness
             book.chapterIndex = chapterIndex
+            book.chapterOffset = progress
             book.lastReadAt = .now
             try? context.save()
         }
     }
 
-    /// 底部浮动玻璃胶囊：GlassEffectContainer 让相邻玻璃形状融合（iOS 26+）。
-    private var glassMenu: some View {
-        GlassCapsule(spacing: 6) {
-            menuButton("list.bullet", label: "目录") { showTOC = true }
-            menuButton("sun.max", label: "亮度") { showSettings = true }
-            menuButton("textformat.size", label: "字号") { showSettings = true }
-            menuButton("book.pages", label: "翻页") { turnPage(1) }
+    @State private var lastSize: CGSize = .zero
+
+    // MARK: 三种翻页（共用页模型，切换不丢进度）
+
+    @ViewBuilder
+    private func readerContent(size: CGSize) -> some View {
+        switch pageMode {
+        case "curl":
+            CurlPageView(pages: pages, pageIndex: $pageIndex,
+                         background: theme.background,
+                         onSelection: handleSelection,
+                         onEdgeTap: handleEdgeTap)
+                .ignoresSafeArea()
+        case "scroll":
+            ReaderTextView(
+                attributedText: typography.attributedText(
+                    title: chapterTitle, body: bodyText,
+                    foreground: UIColor(theme.foreground), highlights: highlights),
+                scrollable: true,
+                onSelection: handleSelection,
+                onScrollProgress: { scrollProgress = $0 },
+                onEdgeTap: { zone in
+                    if zone == 0 {
+                        withAnimation(Motion.standard) { showMenu.toggle() }
+                    }
+                },
+                initialScrollProgress: scrollProgress)
+                .padding(.horizontal, 22)
+                .padding(.vertical, 28)
+        default:   // cover 覆盖翻页：横向位移 + 阴影
+            ZStack {
+                if pages.indices.contains(pageIndex + 1) {
+                    ReaderPageView(attributedText: pages[pageIndex + 1],
+                                   background: theme.background)
+                }
+                if pages.indices.contains(pageIndex) {
+                    ReaderPageView(attributedText: pages[pageIndex],
+                                   background: theme.background,
+                                   onSelection: handleSelection,
+                                   onEdgeTap: handleEdgeTap)
+                        .offset(x: dragOffset)
+                        .shadow(color: .black.opacity(0.25), radius: 12, x: -6)
+                }
+            }
+            .gesture(
+                DragGesture(minimumDistance: 24)
+                    .onChanged { value in
+                        // 只跟手向左拖（下一页覆盖上来）；右拖回上一页给阻尼
+                        dragOffset = value.translation.width < 0
+                            ? value.translation.width
+                            : value.translation.width * 0.3
+                    }
+                    .onEnded { value in
+                        let threshold: CGFloat = 70
+                        withAnimation(Motion.standard) {
+                            if value.translation.width < -threshold {
+                                turnPage(1)
+                            } else if value.translation.width > threshold {
+                                turnPage(-1)
+                            }
+                            dragOffset = 0
+                        }
+                    })
         }
-        .padding(6)
-        .glassSurface(cornerRadius: 32, tint: Color(hex: book.accentHex).opacity(0.25),
-                      interactive: true)
-        .shadow(color: .black.opacity(0.18), radius: 16, y: 8)
     }
 
-    private func menuButton(_ icon: String, label: String,
+    private func handleEdgeTap(_ zone: Int) {
+        switch zone {
+        case -1: withAnimation(Motion.standard) { turnPage(-1) }
+        case 1: withAnimation(Motion.standard) { turnPage(1) }
+        default:
+            withAnimation(Motion.standard) {
+                showMenu.toggle()
+                if !showMenu { menuTab = nil }
+            }
+        }
+    }
+
+    private func turnPage(_ delta: Int) {
+        let next = pageIndex + delta
+        if pages.indices.contains(next) {
+            pageIndex = next
+        } else if delta > 0 {
+            chapterIndex += 1
+        } else if delta < 0, chapterIndex > 0 {
+            chapterIndex -= 1
+            // 回到上一章末页在 repaginate 后处理
+            DispatchQueue.main.async { pageIndex = max(0, pages.count - 1) }
+        }
+    }
+
+    // MARK: 分页与预加载
+
+    private func cacheKey(size: CGSize) -> String {
+        "\(chapterIndex)|\(Int(size.width))x\(Int(size.height))|\(fontSize)|\(lineSpacing)|\(paragraphSpacing)|\(fontWeight)|\(customFontName)|\(themeId)|\(chineseMode)|\(highlights.count)|\(replaceRules.count)"
+    }
+
+    private func repaginate(size: CGSize, keepProgress: Bool = false) {
+        guard size.width > 0 else { return }
+        lastSize = size
+        let fraction = progress
+        let key = cacheKey(size: size)
+        if let cached = pageCache[key] {
+            pages = cached
+        } else {
+            let pageSize = CGSize(width: size.width - 44,
+                                  height: size.height - 56)
+            pages = ReaderPaginator.paginate(
+                title: chapterTitle, body: bodyText, size: pageSize,
+                typography: typography, foreground: UIColor(theme.foreground))
+            // 高亮底色叠加（分页后逐页加，避免分页时重复算）
+            if !highlights.isEmpty {
+                pages = pages.map { page in
+                    let mutable = NSMutableAttributedString(attributedString: page)
+                    let full = mutable.string as NSString
+                    for text in highlights {
+                        var range = NSRange(location: 0, length: full.length)
+                        while true {
+                            let found = full.range(of: text, range: range)
+                            if found.location == NSNotFound { break }
+                            mutable.addAttribute(
+                                .backgroundColor,
+                                value: UIColor.systemYellow.withAlphaComponent(0.45),
+                                range: found)
+                            let next = found.location + found.length
+                            if next >= full.length { break }
+                            range = NSRange(location: next, length: full.length - next)
+                        }
+                    }
+                    return mutable
+                }
+            }
+            pageCache[key] = pages
+            if pageCache.count > 12 { pageCache.removeAll(); pageCache[key] = pages }
+        }
+        pageIndex = keepProgress
+            ? min(max(0, Int(fraction * Double(pages.count))), max(0, pages.count - 1))
+            : min(pageIndex, max(0, pages.count - 1))
+    }
+
+    /// 预加载后 3 章：有 URL 且未缓存的先取正文，再后台分页。
+    private func preloadNextChapters() {
+        let upcoming = chapters.filter {
+            $0.index > chapterIndex && $0.index <= chapterIndex + 3
+        }
+        guard !upcoming.isEmpty else { return }
+        let size = lastSize
+        let typo = typography
+        let foreground = UIColor(theme.foreground)
+        Task { @MainActor in
+            for chapter in upcoming where chapter.content.isEmpty && !chapter.url.isEmpty {
+                if let source = await loadLegadoSource() {
+                    let info = ChapterInfo(index: chapter.index, title: chapter.title,
+                                           url: chapter.url,
+                                           volumeTitle: chapter.volumeTitle)
+                    if let text = try? await LegadoEngine()
+                        .chapterContent(source: source, chapter: info),
+                       !text.isEmpty {
+                        chapter.content = text
+                        chapter.isCached = true
+                    }
+                }
+            }
+            try? context.save()
+            // 后台分页预热
+            let texts = upcoming.map { ($0.index, $0.title, $0.content) }
+            Task.detached(priority: .background) {
+                for (_, title, content) in texts where !content.isEmpty {
+                    _ = ReaderPaginator.paginate(
+                        title: title, body: content,
+                        size: CGSize(width: size.width - 44, height: size.height - 56),
+                        typography: typo, foreground: foreground)
+                }
+            }
+        }
+    }
+
+    private func loadLegadoSource() async -> LegadoSource? {
+        let sourceId = book.sourceId
+        let descriptor = FetchDescriptor<BookSource>(
+            predicate: #Predicate { $0.id == sourceId })
+        guard let stored = try? context.fetch(descriptor).first else { return nil }
+        return try? JSONDecoder().decode(LegadoSource.self,
+                                         from: Data(stored.rawJSON.utf8))
+    }
+
+    // MARK: 选中动作
+
+    private func handleSelection(_ action: ReaderSelectionAction, _ text: String) {
+        switch action {
+        case .highlight:
+            context.insert(Note(bookId: book.id, chapterIndex: chapterIndex,
+                                selectedText: text, note: ""))
+            try? context.save()
+            repaginate(size: lastSize, keepProgress: true)
+            showToast("已高亮划线")
+        case .annotate:
+            annotationDraft = ""
+            annotateText = text
+        case .purify:
+            let rule = ReplaceRule(
+                name: "净化：\(text.prefix(12))",
+                pattern: NSRegularExpression.escapedPattern(for: text),
+                replacement: "", isRegex: true, bookId: book.id)
+            context.insert(rule)
+            try? context.save()
+            repaginate(size: lastSize, keepProgress: true)
+            showToast("已生成净化规则，这段文字以后自动去掉")
+        }
+    }
+
+    private func saveAnnotation() {
+        guard let text = annotateText else { return }
+        context.insert(Note(bookId: book.id, chapterIndex: chapterIndex,
+                            selectedText: text, note: annotationDraft))
+        try? context.save()
+        annotateText = nil
+        repaginate(size: lastSize, keepProgress: true)
+        showToast("批注已保存")
+    }
+
+    private func showToast(_ message: String) {
+        withAnimation(Motion.standard) { toast = message }
+        Task {
+            try? await Task.sleep(for: .seconds(2.5))
+            withAnimation(Motion.standard) { toast = nil }
+        }
+    }
+
+    // MARK: 玻璃菜单（胶囊 ⇄ 横条形变）
+
+    private var glassMenu: some View {
+        VStack(spacing: 10) {
+            if let menuTab {
+                expandedPanel(menuTab)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
+            menuBar
+        }
+        .animation(Motion.standard, value: menuTab)
+    }
+
+    private var menuBar: some View {
+        let bar = GlassCapsule(spacing: 6) {
+            menuButton("list.bullet", label: "目录", tab: nil) { showTOC = true }
+            menuButton("sun.max", label: "亮度", tab: "brightness") {
+                menuTab = menuTab == "brightness" ? nil : "brightness"
+            }
+            menuButton("textformat.size", label: "字号", tab: "font") {
+                menuTab = menuTab == "font" ? nil : "font"
+            }
+            menuButton("book.pages", label: "翻页", tab: "page") {
+                menuTab = menuTab == "page" ? nil : "page"
+            }
+        }
+        .padding(6)
+        .frame(maxWidth: menuTab == nil ? 292 : .infinity)
+        .shadow(color: .black.opacity(0.18), radius: 16, y: 8)
+
+        // iOS 26：glassEffectID + glassEffectTransition 让胶囊形变成横条
+        if #available(iOS 26.0, *) {
+            return AnyView(
+                bar.glassEffect(
+                    .regular.tint(Color(hex: book.accentHex).opacity(0.25)).interactive(),
+                    in: RoundedRectangle(cornerRadius: 32, style: .continuous))
+                    .glassEffectID("reader-menu", in: glassNamespace)
+                    .glassEffectTransition(.matchedGeometry))
+        }
+        return AnyView(bar.glassSurface(
+            cornerRadius: 32, tint: Color(hex: book.accentHex).opacity(0.25),
+            interactive: true))
+    }
+
+    private func menuButton(_ icon: String, label: String, tab: String?,
                             action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(spacing: 2) {
                 Image(systemName: icon).font(.system(size: 19))
                 Text(label).font(.caption2)
             }
-            .frame(width: 62, height: 50)
+            .frame(maxWidth: .infinity)
+            .frame(height: 50)
             .contentShape(Rectangle())
+            .foregroundStyle(menuTab == tab && tab != nil
+                             ? Color(hex: book.accentHex) : theme.foreground)
         }
         .buttonStyle(.plain)
-        .foregroundStyle(theme.foreground)
         .accessibilityLabel(label)
     }
 
-    private func turnPage(_ delta: Int) {
-        withAnimation(Motion.standard) {
-            chapterIndex = max(0, chapterIndex + delta)
+    @ViewBuilder
+    private func expandedPanel(_ tab: String) -> some View {
+        VStack(spacing: 12) {
+            switch tab {
+            case "brightness":
+                HStack(spacing: 12) {
+                    Image(systemName: "sun.min")
+                    Slider(value: Binding(
+                        get: { brightness < 0 ? Double(UIScreen.main.brightness) : brightness },
+                        set: {
+                            brightness = $0
+                            UIScreen.main.brightness = $0
+                        }), in: 0.05...1)
+                    Image(systemName: "sun.max.fill")
+                }
+            case "font":
+                HStack(spacing: 12) {
+                    Text("A").font(.caption)
+                    Slider(value: $fontSize, in: 14...30, step: 0.5)
+                    Text("A").font(.title3)
+                    Text("\(Int(fontSize))").font(.caption).monospacedDigit()
+                        .frame(width: 28)
+                }
+                HStack(spacing: 12) {
+                    Text("行距").font(.caption)
+                    Slider(value: $lineSpacing, in: 1.3...2.2, step: 0.05)
+                    Text(String(format: "%.2f", lineSpacing))
+                        .font(.caption).monospacedDigit().frame(width: 36)
+                }
+            default:
+                Picker("翻页方式", selection: $pageMode) {
+                    Text("仿真").tag("curl")
+                    Text("覆盖").tag("cover")
+                    Text("滚动").tag("scroll")
+                }
+                .pickerStyle(.segmented)
+            }
+            Button("更多设置") { showSettings = true }
+                .font(.caption.weight(.medium))
         }
+        .padding(16)
+        .glassSurface(cornerRadius: 24, interactive: true)
     }
+
+    // MARK: 目录（卷分组 / 搜索 / 百分比跳转）
+
+    @State private var tocSearch = ""
+    @State private var jumpPercent = 0.0
 
     private var tocSheet: some View {
         NavigationStack {
-            List {
-                ForEach(chapters) { chapter in
-                    Button {
-                        chapterIndex = chapter.index
-                        showTOC = false
-                    } label: {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                if !chapter.volumeTitle.isEmpty {
-                                    Text(chapter.volumeTitle)
-                                        .font(.caption).foregroundStyle(.secondary)
+            VStack(spacing: 0) {
+                HStack(spacing: 12) {
+                    Text("跳转").font(.caption)
+                    Slider(value: $jumpPercent, in: 0...1) { editing in
+                        if !editing, !chapters.isEmpty {
+                            let target = Int(jumpPercent * Double(chapters.count - 1))
+                            chapterIndex = chapters[target].index
+                            showTOC = false
+                        }
+                    }
+                    Text("\(Int(jumpPercent * 100))%")
+                        .font(.caption).monospacedDigit().frame(width: 40)
+                }
+                .padding(.horizontal, 16).padding(.vertical, 10)
+                List {
+                    ForEach(volumeGroups, id: \.volume) { group in
+                        Section(group.volume.isEmpty ? "正文" : group.volume) {
+                            ForEach(group.chapters) { chapter in
+                                Button {
+                                    chapterIndex = chapter.index
+                                    showTOC = false
+                                } label: {
+                                    HStack {
+                                        Text(chapter.title)
+                                            .foregroundStyle(
+                                                chapter.index == chapterIndex
+                                                    ? Color(hex: book.accentHex)
+                                                    : .primary)
+                                            .fontWeight(chapter.index == chapterIndex
+                                                        ? .semibold : .regular)
+                                        Spacer()
+                                        if chapter.index == chapterIndex {
+                                            Image(systemName: "book.fill")
+                                                .font(.caption)
+                                                .foregroundStyle(Color(hex: book.accentHex))
+                                        } else if chapter.isCached {
+                                            Image(systemName: "arrow.down.circle.fill")
+                                                .font(.caption).foregroundStyle(.green)
+                                        }
+                                    }
                                 }
-                                Text(chapter.title)
-                                    .foregroundStyle(chapter.index == chapterIndex
-                                                     ? Color(hex: book.accentHex) : .primary)
-                            }
-                            Spacer()
-                            if chapter.isCached {
-                                Image(systemName: "arrow.down.circle.fill")
-                                    .font(.caption).foregroundStyle(.green)
                             }
                         }
                     }
+                    if chapters.isEmpty {
+                        Text("目录将在引擎接入后从书源加载")
+                            .foregroundStyle(.secondary)
+                    }
                 }
-                if chapters.isEmpty {
-                    Text("目录将在引擎接入后从书源加载")
-                        .foregroundStyle(.secondary)
-                }
+                .searchable(text: $tocSearch, prompt: "搜索章节")
             }
             .navigationTitle("目录")
             .navigationBarTitleDisplayMode(.inline)
+            .onAppear {
+                jumpPercent = chapters.isEmpty ? 0
+                    : Double(chapterIndex) / Double(max(1, chapters.count - 1))
+            }
         }
         .presentationDetents([.medium, .large])
     }
 
+    private var volumeGroups: [(volume: String, chapters: [Chapter])] {
+        let filtered = tocSearch.isEmpty ? chapters
+            : chapters.filter { $0.title.localizedCaseInsensitiveContains(tocSearch) }
+        var groups: [(String, [Chapter])] = []
+        for chapter in filtered {
+            if groups.last?.0 == chapter.volumeTitle {
+                groups[groups.count - 1].1.append(chapter)
+            } else {
+                groups.append((chapter.volumeTitle, [chapter]))
+            }
+        }
+        return groups.map { (volume: $0.0, chapters: $0.1) }
+    }
+
+    // MARK: 设置抽屉（排版 / 主题 / 翻页，实时生效）
+
+    @State private var settingsTab = "排版"
+    @State private var showFontImporter = false
+
     private var settingsSheet: some View {
         NavigationStack {
-            Form {
-                Section("字号") {
-                    Slider(value: $fontSize, in: 14...28, step: 1) {
-                        Text("字号")
-                    } minimumValueLabel: {
-                        Text("A").font(.caption)
-                    } maximumValueLabel: {
-                        Text("A").font(.title3)
-                    }
+            VStack(spacing: 0) {
+                // 实时预览
+                Text("　　墨海翻波，字里行间都是江湖。The quick brown fox。")
+                    .font(.system(size: fontSize, design: .serif))
+                    .lineSpacing(fontSize * (lineSpacing - 1))
+                    .foregroundStyle(theme.foreground)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(16)
+                    .background(theme.background)
+                Picker("设置", selection: $settingsTab) {
+                    Text("排版").tag("排版")
+                    Text("主题").tag("主题")
+                    Text("翻页").tag("翻页")
                 }
-                Section("行距") {
-                    Slider(value: $lineSpacing, in: 1.4...2.0, step: 0.1)
-                }
-                Section("主题") {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 12)],
-                              spacing: 12) {
-                        ForEach(ReadingTheme.all) { item in
-                            Button {
-                                withAnimation(Motion.standard) { themeId = item.id }
-                            } label: {
-                                VStack(spacing: 6) {
-                                    RoundedRectangle(cornerRadius: 12)
-                                        .fill(item.background)
-                                        .frame(height: 52)
-                                        .overlay {
-                                            Text("墨")
-                                                .font(.system(size: 22, design: .serif))
-                                                .foregroundStyle(item.foreground)
-                                        }
-                                        .overlay(
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 16).padding(.vertical, 10)
+                Form {
+                    switch settingsTab {
+                    case "主题":
+                        Section("主题") {
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 12)],
+                                      spacing: 12) {
+                                ForEach(ReadingTheme.all) { item in
+                                    Button {
+                                        withAnimation(Motion.standard) { themeId = item.id }
+                                    } label: {
+                                        VStack(spacing: 6) {
                                             RoundedRectangle(cornerRadius: 12)
-                                                .strokeBorder(themeId == item.id
-                                                              ? Color.accentColor : .secondary.opacity(0.3),
-                                                              lineWidth: themeId == item.id ? 2 : 1)
-                                        )
-                                    Text(item.name).font(.caption)
-                                        .foregroundStyle(.primary)
+                                                .fill(item.background)
+                                                .frame(height: 52)
+                                                .overlay {
+                                                    Text("墨")
+                                                        .font(.system(size: 22, design: .serif))
+                                                        .foregroundStyle(item.foreground)
+                                                }
+                                                .overlay(
+                                                    RoundedRectangle(cornerRadius: 12)
+                                                        .strokeBorder(
+                                                            themeId == item.id
+                                                                ? Color.accentColor
+                                                                : .secondary.opacity(0.3),
+                                                            lineWidth: themeId == item.id ? 2 : 1))
+                                            Text(item.name).font(.caption)
+                                                .foregroundStyle(.primary)
+                                        }
+                                    }
+                                    .buttonStyle(.plain)
                                 }
                             }
-                            .buttonStyle(.plain)
+                            .padding(.vertical, 4)
+                        }
+                        Section("亮度") {
+                            Slider(value: Binding(
+                                get: { brightness < 0 ? Double(UIScreen.main.brightness) : brightness },
+                                set: {
+                                    brightness = $0
+                                    UIScreen.main.brightness = $0
+                                }), in: 0.05...1)
+                        }
+                    case "翻页":
+                        Section("翻页方式") {
+                            Picker("翻页方式", selection: $pageMode) {
+                                Label("仿真翻页", systemImage: "book.pages").tag("curl")
+                                Label("覆盖翻页", systemImage: "rectangle.on.rectangle").tag("cover")
+                                Label("上下滚动", systemImage: "arrow.up.and.down").tag("scroll")
+                            }
+                            .pickerStyle(.inline)
+                            .labelsHidden()
+                        }
+                    default:
+                        Section("字号与行距") {
+                            HStack {
+                                Text("字号")
+                                Slider(value: $fontSize, in: 14...30, step: 0.5)
+                                Text("\(Int(fontSize))").monospacedDigit().frame(width: 30)
+                            }
+                            HStack {
+                                Text("行距")
+                                Slider(value: $lineSpacing, in: 1.3...2.2, step: 0.05)
+                                Text(String(format: "%.2f", lineSpacing))
+                                    .monospacedDigit().frame(width: 40)
+                            }
+                            HStack {
+                                Text("段距")
+                                Slider(value: $paragraphSpacing, in: 0...28, step: 1)
+                                Text("\(Int(paragraphSpacing))").monospacedDigit().frame(width: 30)
+                            }
+                            HStack {
+                                Text("字重")
+                                Slider(value: $fontWeight, in: 0...1, step: 0.05)
+                            }
+                        }
+                        Section("字体") {
+                            HStack {
+                                Text(customFontName.isEmpty ? "系统衬线" : customFontName)
+                                    .lineLimit(1)
+                                Spacer()
+                                Button("导入字体") { showFontImporter = true }
+                                if !customFontName.isEmpty {
+                                    Button("恢复默认") { customFontName = "" }
+                                }
+                            }
+                        }
+                        Section("繁简转换") {
+                            Picker("繁简转换", selection: $chineseMode) {
+                                Text("不转换").tag("off")
+                                Text("转简体").tag("simplified")
+                                Text("转繁体").tag("traditional")
+                            }
+                            .pickerStyle(.segmented)
                         }
                     }
-                    .padding(.vertical, 4)
                 }
             }
             .navigationTitle("阅读设置")
             .navigationBarTitleDisplayMode(.inline)
+            .fileImporter(isPresented: $showFontImporter,
+                          allowedContentTypes: [.font]) { result in
+                if case .success(let url) = result { importFont(url) }
+            }
         }
-        .presentationDetents([.medium])
+        .presentationDetents([.height(360), .medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+
+    /// 导入自定义字体：复制到 Documents/Fonts 并注册，记 PostScript 名。
+    private func importFont(_ url: URL) {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let directory = FileManager.default.urls(
+            for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Fonts", isDirectory: true)
+        try? FileManager.default.createDirectory(
+            at: directory, withIntermediateDirectories: true)
+        let destination = directory.appendingPathComponent(url.lastPathComponent)
+        try? FileManager.default.removeItem(at: destination)
+        guard (try? FileManager.default.copyItem(at: url, to: destination)) != nil else {
+            showToast("字体导入失败")
+            return
+        }
+        var error: Unmanaged<CFError>?
+        CTFontManagerRegisterFontsForURL(destination as CFURL, .process, &error)
+        if let descriptors = CTFontManagerCreateFontDescriptorsFromURL(destination as CFURL)
+            as? [UIFontDescriptor],
+           let name = descriptors.first?.postscriptName {
+            customFontName = name
+            showToast("已启用字体 \(name)")
+        } else {
+            showToast("字体已导入，但没读到字体名")
+        }
     }
 }
