@@ -15,6 +15,7 @@ struct SearchDetailView: View {
     @State private var activeSource: LegadoSource?
     @State private var selectedRef: SourceRef?
     @State private var addingToShelf = false
+    @State private var showReader = false
     @State private var toast: String?
     @Environment(\.modelContext) private var context
     @Query private var shelfBooks: [Book]
@@ -54,8 +55,8 @@ struct SearchDetailView: View {
                     Text("\(result.sources.count) 个来源")
                         .font(.caption).foregroundStyle(.secondary)
                     if let shelfBook {
-                        NavigationLink {
-                            ReaderView(book: shelfBook)
+                        Button {
+                            showReader = true
                         } label: {
                             Label("已加入，去阅读", systemImage: "book.pages")
                                 .frame(maxWidth: .infinity)
@@ -63,6 +64,9 @@ struct SearchDetailView: View {
                         }
                         .buttonStyle(.borderedProminent)
                         .padding(.top, 6)
+                        .fullScreenCover(isPresented: $showReader) {
+                            ReaderView(book: shelfBook)
+                        }
                     } else {
                         Button {
                             Task { await addToShelf() }

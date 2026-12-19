@@ -371,6 +371,7 @@ struct BookDetailView: View {
     let book: Book
     @AppStorage("themeId") private var themeId = "xuanzhi"
     @Namespace private var zoomNamespace
+    @State private var showReader = false
     private var theme: ReadingTheme { ReadingTheme.named(themeId) }
 
     var body: some View {
@@ -404,9 +405,8 @@ struct BookDetailView: View {
                 .glassSurface(cornerRadius: 28)
                 .padding(.horizontal, 20)
 
-                NavigationLink {
-                    ReaderView(book: book)
-                        .navigationTransition(.zoom(sourceID: book.id, in: zoomNamespace))
+                Button {
+                    showReader = true
                 } label: {
                     Label("继续阅读", systemImage: "book.pages")
                         .font(.headline)
@@ -416,6 +416,9 @@ struct BookDetailView: View {
                 .buttonStyle(.borderedProminent)
                 .tint(Color(hex: book.accentHex))
                 .padding(.horizontal, 20)
+                .fullScreenCover(isPresented: $showReader) {
+                    ReaderView(book: book)
+                }
             }
             .padding(.bottom, 32)
         }
