@@ -3,8 +3,9 @@ import UIKit
 /// 阅读排版参数（设置面板实时改，分页随之重算）。
 struct ReaderTypography: Equatable {
     var fontSize: CGFloat = 19
-    var lineSpacing: CGFloat = 1.7          // 行距倍数
-    var paragraphSpacing: CGFloat = 10
+    var lineSpacing: CGFloat = 1.65         // 行距倍数
+    var paragraphSpacing: CGFloat = 4
+    var indentChars: Double = 2             // 0 不缩进，1/2 缩进字符数
     var fontWeight: CGFloat = 0.3           // 0~1 字重微调
     var customFontName: String = ""
 
@@ -32,7 +33,8 @@ struct ReaderTypography: Equatable {
                         foreground: UIColor,
                         highlights: [String] = []) -> NSAttributedString {
         let paragraph = NSMutableParagraphStyle()
-        paragraph.firstLineHeadIndent = fontSize * 2
+        paragraph.firstLineHeadIndent = fontSize * indentChars
+        paragraph.headIndent = 0
         paragraph.lineHeightMultiple = lineSpacing
         paragraph.paragraphSpacing = paragraphSpacing
         paragraph.alignment = .justified
@@ -46,7 +48,9 @@ struct ReaderTypography: Equatable {
                 .paragraphStyle: titleStyle,
             ]))
         }
-        result.append(NSAttributedString(string: body, attributes: [
+        // 清洗放在这里：已缓存章节也生效，避免原文缩进与排版缩进叠加
+        let cleaned = ParagraphText.normalize(body)
+        result.append(NSAttributedString(string: cleaned, attributes: [
             .font: font, .foregroundColor: foreground,
             .paragraphStyle: paragraph,
         ]))
@@ -66,6 +70,25 @@ struct ReaderTypography: Equatable {
             }
         }
         return result
+    }
+}
+
+/// 正文清洗：统一换行、去掉每段开头的全角/半角空格与空行，
+/// 防止原文自带缩进和排版的首行缩进叠加成 4 字宽。
+enum ParagraphText {
+    static func normalize(_ raw: String) -> String {
+        let unified = raw.replacingOccurrences(of: "\r\n", with: "\n")
+                          .replacingOccurrences(of: "\r", with: "\n")
+        let lines: [String] = unified.components(separatedBy: "\n").compactMap { line in
+            var l = line
+            while let f = l.first,
+                  f == "\u{3000}" || f == "\u{00A0}" || f == " " || f == "\t" {
+                l.removeFirst()
+            }
+            let t = l.trimmingCharacters(in: .whitespacesAndNewlines)
+            return t.isEmpty ? nil : t
+        }
+        return lines.joined(separator: "\n")
     }
 }
 

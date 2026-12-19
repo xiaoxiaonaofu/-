@@ -15,8 +15,9 @@ struct ReaderView: View {
 
     @AppStorage("themeId") private var themeId = "xuanzhi"
     @AppStorage("fontSize") private var fontSize = 19.0
-    @AppStorage("lineSpacing") private var lineSpacing = 1.7
-    @AppStorage("paragraphSpacing") private var paragraphSpacing = 10.0
+    @AppStorage("lineSpacing") private var lineSpacing = 1.65
+    @AppStorage("reader.paragraphSpacing") private var paragraphSpacing = 4.0
+    @AppStorage("reader.indentChars") private var indentChars = 2.0
     @AppStorage("fontWeight") private var fontWeight = 0.3
     @AppStorage("customFontName") private var customFontName = ""
     @AppStorage("pageMode") private var pageMode = "cover"   // curl / cover / scroll
@@ -62,6 +63,7 @@ struct ReaderView: View {
     private var typography: ReaderTypography {
         ReaderTypography(fontSize: fontSize, lineSpacing: lineSpacing,
                          paragraphSpacing: paragraphSpacing,
+                         indentChars: indentChars,
                          fontWeight: fontWeight, customFontName: customFontName)
     }
     private var chapter: Chapter? {
@@ -419,7 +421,7 @@ struct ReaderView: View {
     // MARK: 分页与预加载
 
     private func cacheKey(size: CGSize) -> String {
-        "\(chapterIndex)|\(bodyText.count)|\(Int(measuredTextSize.width))x\(Int(measuredTextSize.height))|\(Int(size.width))x\(Int(size.height))|\(fontSize)|\(lineSpacing)|\(paragraphSpacing)|\(fontWeight)|\(customFontName)|\(themeId)|\(chineseMode)|\(highlights.count)|\(replaceRules.count)"
+        "\(chapterIndex)|\(bodyText.count)|\(Int(measuredTextSize.width))x\(Int(measuredTextSize.height))|\(Int(size.width))x\(Int(size.height))|\(fontSize)|\(lineSpacing)|\(paragraphSpacing)|\(indentChars)|\(fontWeight)|\(customFontName)|\(themeId)|\(chineseMode)|\(highlights.count)|\(replaceRules.count)"
     }
 
     private func repaginate(size: CGSize, keepProgress: Bool = false) {
@@ -660,19 +662,68 @@ struct ReaderView: View {
                     Text(String(format: "%.2f", lineSpacing))
                         .font(.caption).monospacedDigit().frame(width: 36)
                 }
-            default:
-                Picker("翻页方式", selection: $pageMode) {
-                    Text("仿真").tag("curl")
-                    Text("覆盖").tag("cover")
-                    Text("滚动").tag("scroll")
+                HStack(spacing: 8) {
+                    Text("缩进").font(.caption)
+                    ForEach([("无", 0.0), ("1 字", 1.0), ("2 字", 2.0)],
+                            id: \.1) { item in
+                        Button(item.0) { indentChars = item.1 }
+                            .font(.caption.weight(
+                                indentChars == item.1 ? .semibold : .regular))
+                            .foregroundStyle(indentChars == item.1
+                                             ? Color.accentColor : Color.secondary)
+                            .frame(maxWidth: .infinity, minHeight: 30)
+                            .contentShape(Rectangle())
+                            .background(
+                                RoundedRectangle(cornerRadius: 8,
+                                                 style: .continuous)
+                                    .stroke(indentChars == item.1
+                                            ? Color.accentColor
+                                            : Color.primary.opacity(0.15),
+                                            lineWidth: 1))
+                            .buttonStyle(.plain)
+                    }
                 }
-                .pickerStyle(.segmented)
+            default:
+                // 自绘分段按钮：系统 segmented 在玻璃容器里会被按压手势吞掉首次点击
+                HStack(spacing: 4) {
+                    ForEach([("仿真", "curl"), ("覆盖", "cover"),
+                             ("滚动", "scroll")], id: \.1) { item in
+                        Button {
+                            guard pageMode != item.1 else { return }
+                            withAnimation(.easeInOut(duration: 0.18)) {
+                                pageMode = item.1
+                            }
+                            UIImpactFeedbackGenerator(style: .light)
+                                .impactOccurred()
+                        } label: {
+                            Text(item.0)
+                                .font(.footnote.weight(
+                                    pageMode == item.1 ? .semibold : .regular))
+                                .foregroundStyle(pageMode == item.1
+                                                 ? Color.primary : Color.secondary)
+                                .frame(maxWidth: .infinity, minHeight: 36)
+                                .contentShape(Rectangle())
+                                .background(
+                                    RoundedRectangle(cornerRadius: 10,
+                                                     style: .continuous)
+                                        .fill(pageMode == item.1
+                                              ? Color.primary.opacity(0.10)
+                                              : Color.clear))
+                        }
+                        .buttonStyle(.plain)
+                        .contentShape(Rectangle())
+                    }
+                }
+                .padding(4)
+                .background(RoundedRectangle(cornerRadius: 14,
+                                             style: .continuous)
+                    .fill(Color.primary.opacity(0.06)))
             }
             Button("更多设置") { showSettings = true }
                 .font(.caption.weight(.medium))
         }
         .padding(16)
-        .glassSurface(cornerRadius: 24, interactive: true)
+        .glassSurface(cornerRadius: 24, interactive: false)
     }
 
     // MARK: 目录（卷分组 / 搜索 / 百分比跳转）
@@ -847,8 +898,8 @@ struct ReaderView: View {
                                     .monospacedDigit().frame(width: 40)
                             }
                             HStack {
-                                Text("段距")
-                                Slider(value: $paragraphSpacing, in: 0...28, step: 1)
+                                Text("段间距")
+                                Slider(value: $paragraphSpacing, in: 0...16, step: 1)
                                 Text("\(Int(paragraphSpacing))").monospacedDigit().frame(width: 30)
                             }
                             HStack {

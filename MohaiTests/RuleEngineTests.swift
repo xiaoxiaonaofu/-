@@ -429,3 +429,12 @@ final class ContentParagraphTests: XCTestCase {
         XCTAssertTrue(parsed.text.contains("开始\n"))
     }
 }
+
+/// 正文清洗：去原文缩进与空行，防叠加成 4 字宽。
+final class ParagraphTextTests: XCTestCase {
+    func testNormalize() {
+        let raw = "　　第一段。\r\n\r\n  第二段。\n\n\n\t第三段。"
+        XCTAssertEqual(ParagraphText.normalize(raw),
+                       "第一段。\n第二段。\n第三段。")
+    }
+}
