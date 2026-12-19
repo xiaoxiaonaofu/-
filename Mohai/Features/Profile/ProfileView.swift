@@ -62,7 +62,7 @@ struct ProfileView: View {
                     NavigationLink {
                         AboutView()
                     } label: {
-                        Label("关于墨海", systemImage: "info.circle")
+                        Label("关于小熊自制阅读器", systemImage: "info.circle")
                     }
                 }
             }
@@ -91,11 +91,11 @@ struct AboutView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                Text("墨海")
+                Text("小熊自制阅读器")
                     .font(.system(size: 40, weight: .bold, design: .serif))
                 Text("开源阅读（Legado）在 iOS 上的原生替代品。")
                     .foregroundStyle(.secondary)
-                Text("墨海不内置、不分发任何书源或书库。所有内容来自用户自行导入的第三方书源，版权归原作者所有。请在合法合规的前提下使用。")
+                Text("小熊自制阅读器不内置、不分发任何书源或书库。所有内容来自用户自行导入的第三方书源，版权归原作者所有。请在合法合规的前提下使用。")
                     .font(.body)
                 Text("数据全部保存在本地；备份与同步由用户自行配置 iCloud 或 WebDAV。")
                     .font(.body)
