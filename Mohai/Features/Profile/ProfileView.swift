@@ -41,6 +41,11 @@ struct ProfileView: View {
                     } label: {
                         Label("iCloud 同步", systemImage: "icloud")
                     }
+                    NavigationLink {
+                        MigrationView()
+                    } label: {
+                        Label("数据搬运", systemImage: "arrow.left.arrow.right")
+                    }
                     row("缓存管理", icon: "internaldrive", note: "下一版")
                 }
 

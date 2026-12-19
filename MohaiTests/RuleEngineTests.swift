@@ -376,3 +376,33 @@ final class ChapterURLTemplateTests: XCTestCase {
                        "https://book.example.com/book/chapter/42.html")
     }
 }
+
+/// ZIP 读写与 Legado 备份解析。
+final class MigrationTests: XCTestCase {
+    func testZipRoundTrip() throws {
+        let entries = [
+            ZipArchive.Entry(name: "bookshelf.json",
+                             data: Data(#"[{"name":"吞噬星空"}]"#.utf8)),
+            ZipArchive.Entry(name: "bookSource.json", data: Data("[]".utf8)),
+        ]
+        let read = try ZipArchive.read(ZipArchive.write(entries))
+        XCTAssertEqual(read.map(\.name), ["bookshelf.json", "bookSource.json"])
+        XCTAssertTrue(String(data: read[0].data, encoding: .utf8)!
+            .contains("吞噬星空"))
+    }
+
+    func testParseLegadoBackup() throws {
+        let zip = ZipArchive.write([
+            .init(name: "bookshelf.json", data: Data(
+                #"[{"name":"书一","author":"甲","bookUrl":"https://e.com/1","origin":"https://s.com","durChapterIndex":5}]"#.utf8)),
+            .init(name: "bookSource.json", data: Data(
+                #"[{"bookSourceUrl":"https://s.com","bookSourceName":"源"}]"#.utf8)),
+            .init(name: "readRecord.json", data: Data(
+                #"[{"bookName":"书一","date":"2026-12-19","readTime":600}]"#.utf8)),
+        ])
+        let preview = try DataMigration.parseBackup(zip)
+        XCTAssertEqual(preview.books.count, 1)
+        XCTAssertEqual(preview.sources.count, 1)
+        XCTAssertEqual(preview.records.count, 1)
+    }
+}
