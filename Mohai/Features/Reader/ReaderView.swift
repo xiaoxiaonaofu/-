@@ -1119,7 +1119,7 @@ struct PageModeSegmented: View {
                 pill(width: segW)
                     .scaleEffect(x: stretch,
                                  y: max(0.9, 2 - stretch), anchor: .center)
-                    .offset(x: centerX - segW / 2, y: 3)
+                    .offset(x: centerX - segW / 2, y: 2)
                     .allowsHitTesting(false)
             }
             .contentShape(Capsule(style: .continuous))
@@ -1156,8 +1156,8 @@ struct PageModeSegmented: View {
         if #available(iOS 26.0, *) {
             GlassEffectContainer(spacing: 0) {
                 Color.clear
-                    .frame(width: width, height: 30)
-                    .glassEffect(.clear.interactive(),
+                    .frame(width: width, height: 32)
+                    .glassEffect(.regular.interactive(),
                                  in: Capsule(style: .continuous))
                     .overlay(Capsule(style: .continuous)
                         .strokeBorder(Color.white.opacity(isDark ? 0.35 : 0.8),
