@@ -145,7 +145,7 @@ struct ReaderView: View {
             ZStack(alignment: .bottom) {
                 theme.background.ignoresSafeArea()
                 readerContent(size: geometry.size,
-                              insets: geometry.safeAreaInsets)
+                              insets: frozenInsets ?? geometry.safeAreaInsets)
                 if showReaderHUD {
                     ReaderHUD(chapterTitle: chapterTitle,
                               chapterNumber: chapterIndex + 1,
@@ -207,17 +207,30 @@ struct ReaderView: View {
             .animation(Motion.standard, value: menuTab)
             .onChange(of: geometry.size) { _, size in
                 guard abs(size.width - lastSize.width) > 2
-                        || abs(size.height - lastSize.height) > 2 else { return }
+                        || abs(size.height - lastSize.height) > 80
+                else { return }
                 repaginate(size: size)
             }
-            .onAppear { repaginate(size: geometry.size) }
+            .onAppear {
+                print("TOP INSET", geometry.safeAreaInsets.top)
+                if frozenInsets == nil {
+                    frozenInsets = geometry.safeAreaInsets
+                }
+                repaginate(size: geometry.size)
+            }
+            .onChange(of: showMenu) { _, open in
+                if open {
+                    print("TOP INSET", geometry.safeAreaInsets.top)
+                }
+            }
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .navigationBar)
         .navigationBarBackButtonHidden(true)
         .toolbarBackground(.hidden, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
-        .statusBarHidden(true)
+        .statusBarHidden(!showMenu)
+        .preferredColorScheme(theme.isDark ? .dark : .light)
         .sheet(isPresented: $showTOC) { tocSheet }
         .sheet(isPresented: $showSettings) { settingsSheet }
         .alert("写批注", isPresented: Binding(
@@ -272,6 +285,7 @@ struct ReaderView: View {
     }
 
     @State private var lastSize: CGSize = .zero
+    @State private var frozenInsets: EdgeInsets? = nil
 
     /// 保存进度：pages 为空不写 offset，避免旧章比例串到新章。
     private func saveProgress() {
