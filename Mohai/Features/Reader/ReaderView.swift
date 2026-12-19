@@ -302,13 +302,23 @@ struct ReaderView: View {
         default:   // cover 覆盖 / slide 平移：整页跟手滑动
             let isSlide = pageMode == "slide"
             ZStack {
-                if pages.indices.contains(pageIndex + 1) {
+                // 覆盖：左右一致，当前页滑走，目标页在底下露出
+                // 平移：目标页从侧边跟进来
+                if dragOffset <= 0, pages.indices.contains(pageIndex + 1) {
                     ReaderPageView(attributedText: pages[pageIndex + 1],
                                    background: theme.background,
                                    onMeasure: handleMeasure,
                                    contentInsets: insets,
                                    tapMode: tapMode)
                         .offset(x: isSlide ? size.width + dragOffset : 0)
+                }
+                if dragOffset > 0, pages.indices.contains(pageIndex - 1) {
+                    ReaderPageView(attributedText: pages[pageIndex - 1],
+                                   background: theme.background,
+                                   onMeasure: handleMeasure,
+                                   contentInsets: insets,
+                                   tapMode: tapMode)
+                        .offset(x: isSlide ? dragOffset - size.width : 0)
                 }
                 if pages.indices.contains(pageIndex) {
                     ReaderPageView(attributedText: pages[pageIndex],
@@ -324,16 +334,6 @@ struct ReaderView: View {
                                    })
                         .offset(x: dragOffset)
                         .shadow(color: .black.opacity(0.25), radius: 12, x: -6)
-                }
-                if pages.indices.contains(pageIndex - 1), dragOffset > 0 {
-                    ReaderPageView(attributedText: pages[pageIndex - 1],
-                                   background: theme.background,
-                                   onMeasure: handleMeasure,
-                                   contentInsets: insets,
-                                   tapMode: tapMode)
-                        .offset(x: isSlide ? dragOffset - size.width
-                                           : dragOffset - size.width)
-                        .shadow(color: .black.opacity(0.25), radius: 12, x: 6)
                 }
             }
         }
