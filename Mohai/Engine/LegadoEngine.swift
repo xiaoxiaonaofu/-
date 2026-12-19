@@ -234,7 +234,9 @@ struct LegadoEngine: SourceEngineProtocol {
         let items = engine.elements(rule: rules["chapterList"],
                                     field: "ruleToc.chapterList", in: context)
         return items.enumerated().compactMap { index, item in
-            guard let title = engine.firstString(rule: rules["chapterName"],
+            // chapterName 规则缺失时默认取元素文本（Legado 常见写法）
+            let nameRule = rules["chapterName"] ?? "text"
+            guard let title = engine.firstString(rule: nameRule,
                                                  field: "ruleToc.chapterName", in: item),
                   !title.isEmpty else { return nil }
             let isVolume = engine.firstString(rule: rules["isVolume"],
@@ -242,7 +244,7 @@ struct LegadoEngine: SourceEngineProtocol {
             return ChapterInfo(
                 index: index,
                 title: title,
-                url: engine.firstString(rule: rules["chapterUrl"],
+                url: engine.firstString(rule: rules["chapterUrl"] ?? "href",
                                         field: "ruleToc.chapterUrl", in: item) ?? "",
                 volumeTitle: (isVolume == "true" || isVolume == "1") ? title : ""
             )

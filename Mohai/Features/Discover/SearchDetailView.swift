@@ -98,23 +98,49 @@ struct SearchDetailView: View {
         errorMessage = nil
         defer { loadingSource = nil }
         let engine = LegadoEngine()
-        do {
-            // 先详情拿 tocUrl，再取目录；详情失败就直接用 bookURL 取目录
-            var tocURL = ref.bookURL
-            if let fetched = try? await engine.fetch(template: ref.bookURL, source: source) {
-                let info = engine.parseBookInfo(
-                    raw: fetched.raw, source: source,
-                    fallback: result, collector: IssueCollector())
-                tocURL = info.tocURL
-            }
-            chapters = try await engine.tableOfContents(source: source, bookURL: tocURL)
-            activeSource = source
-            if chapters.isEmpty {
-                errorMessage = "这个来源没解析出目录，换一个来源试试"
-            }
-        } catch {
-            errorMessage = "目录加载失败：\(error.localizedDescription)"
+        // 三级回退：详情页的 tocUrl → bookURL 本身 → 详情页响应直接当目录解析。
+        // 很多源 bookURL 就是目录页，或 tocUrl 解析不准，只试一个地址会全军覆没。
+        var candidates: [String] = []
+        var detailRaw: String?
+        if let fetched = try? await engine.fetch(template: ref.bookURL, source: source) {
+            detailRaw = fetched.raw
+            let info = engine.parseBookInfo(
+                raw: fetched.raw, source: source,
+                fallback: result, collector: IssueCollector())
+            if !info.tocURL.isEmpty { candidates.append(info.tocURL) }
         }
+        if !candidates.contains(ref.bookURL) { candidates.append(ref.bookURL) }
+
+        var lastError: String?
+        for url in candidates {
+            do {
+                let collector = IssueCollector()
+                let fetched = try await engine.fetch(template: url, source: source)
+                let parsed = engine.parseTOC(raw: fetched.raw, source: source,
+                                             collector: collector)
+                if !parsed.isEmpty {
+                    chapters = parsed
+                    activeSource = source
+                    return
+                }
+                lastError = collector.issues.first.map {
+                    "没解析出目录（\($0.field)：\($0.reason)）"
+                } ?? "没解析出目录"
+            } catch {
+                lastError = "目录加载失败：\(error.localizedDescription)"
+            }
+        }
+        if let detailRaw {
+            let parsed = engine.parseTOC(raw: detailRaw, source: source,
+                                         collector: IssueCollector())
+            if !parsed.isEmpty {
+                chapters = parsed
+                activeSource = source
+                return
+            }
+        }
+        chapters = []
+        errorMessage = (lastError ?? "没解析出目录") + "，换一个来源试试"
     }
 
     private func loadContent(_ chapter: ChapterInfo) async {
