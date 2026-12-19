@@ -1,0 +1,95 @@
+import SwiftUI
+
+/// 阅读主题：宣纸 / 墨夜 + 4 套护眼配色。
+struct ReadingTheme: Identifiable, Hashable, Sendable {
+    let id: String
+    let name: String
+    let background: Color
+    let foreground: Color
+    let isDark: Bool
+
+    static let all: [ReadingTheme] = [
+        ReadingTheme(id: "xuanzhi", name: "宣纸",
+                     background: Color(hex: 0xF7F3EA), foreground: Color(hex: 0x2B2622), isDark: false),
+        ReadingTheme(id: "moye", name: "墨夜",
+                     background: Color(hex: 0x121212), foreground: Color(hex: 0xC9C4BC), isDark: true),
+        ReadingTheme(id: "qingzhu", name: "青竹",
+                     background: Color(hex: 0xE8EFE6), foreground: Color(hex: 0x26332A), isDark: false),
+        ReadingTheme(id: "mifen", name: "米粉",
+                     background: Color(hex: 0xF6EBDD), foreground: Color(hex: 0x3A2E24), isDark: false),
+        ReadingTheme(id: "wulan", name: "雾蓝",
+                     background: Color(hex: 0xE6ECF2), foreground: Color(hex: 0x24313D), isDark: false),
+        ReadingTheme(id: "yeqing", name: "夜青",
+                     background: Color(hex: 0x10181C), foreground: Color(hex: 0xB9C6CC), isDark: true),
+    ]
+
+    static func named(_ id: String) -> ReadingTheme {
+        all.first { $0.id == id } ?? all[0]
+    }
+}
+
+extension Color {
+    init(hex: UInt32) {
+        self.init(
+            red: Double((hex >> 16) & 0xFF) / 255,
+            green: Double((hex >> 8) & 0xFF) / 255,
+            blue: Double(hex & 0xFF) / 255
+        )
+    }
+}
+
+enum Motion {
+    /// 全局动效：0.25~0.35s spring，禁止过度弹跳。
+    static let standard = Animation.spring(duration: 0.3, bounce: 0.12)
+    static let gentle = Animation.spring(duration: 0.35, bounce: 0.05)
+}
+
+/// Liquid Glass 兼容层：iOS 26+ 用真实 glassEffect，低版本用 ultraThinMaterial 兜底。
+/// 同一屏幕玻璃层不超过 2 层：内容在下，控件浮在上。
+struct GlassSurface: ViewModifier {
+    var cornerRadius: CGFloat = 20
+    var tint: Color? = nil
+    var interactive: Bool = false
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.glassEffect(
+                interactive
+                    ? .regular.tint(tint ?? .clear).interactive()
+                    : .regular.tint(tint ?? .clear),
+                in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            )
+        } else {
+            content
+                .background(.ultraThinMaterial,
+                            in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .strokeBorder(.white.opacity(0.25), lineWidth: 0.5)
+                )
+        }
+    }
+}
+
+extension View {
+    func glassSurface(cornerRadius: CGFloat = 20, tint: Color? = nil,
+                      interactive: Bool = false) -> some View {
+        modifier(GlassSurface(cornerRadius: cornerRadius, tint: tint, interactive: interactive))
+    }
+}
+
+/// 玻璃胶囊容器：iOS 26+ 用 GlassEffectContainer 让相邻玻璃形状融合，低版本普通 HStack。
+struct GlassCapsule<Content: View>: View {
+    var spacing: CGFloat = 6
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        if #available(iOS 26.0, *) {
+            GlassEffectContainer(spacing: spacing) {
+                HStack(spacing: spacing) { content() }
+            }
+        } else {
+            HStack(spacing: spacing) { content() }
+        }
+    }
+}

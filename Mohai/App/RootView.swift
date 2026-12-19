@@ -1,0 +1,26 @@
+import SwiftUI
+import SwiftData
+
+struct RootView: View {
+    @Environment(\.modelContext) private var context
+    @AppStorage("themeId") private var themeId = "xuanzhi"
+    @State private var selection = 0
+
+    var body: some View {
+        TabView(selection: $selection) {
+            BookshelfView()
+                .tabItem { Label("书架", systemImage: "books.vertical") }
+                .tag(0)
+            DiscoverView()
+                .tabItem { Label("发现", systemImage: "safari") }
+                .tag(1)
+            ProfileView()
+                .tabItem { Label("我的", systemImage: "person.crop.circle") }
+                .tag(2)
+        }
+        // 系统原生玻璃底栏；滚动收起在 iOS 26+ 由系统处理。
+        .tint(Color(hex: 0x2E5C6B))
+        .preferredColorScheme(ReadingTheme.named(themeId).isDark ? .dark : .light)
+        .task { SampleData.seedIfNeeded(context) }
+    }
+}
