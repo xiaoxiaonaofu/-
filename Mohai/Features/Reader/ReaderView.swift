@@ -1128,71 +1128,70 @@ struct ReaderView: View {
 }
 
 
-/// 翻页分段：最初版白胶囊按钮。点击慢的根源是面板玻璃
-/// interactive 吞首击，面板已设 interactive:false，
-/// 按钮再加整格 contentShape 保证一击切换。
+/// 翻页分段：最初版白胶囊，点按一击切换，也可拖动跟手。
 struct PageModeSegmented: View {
     @Binding var pageMode: String
     var isDark: Bool
+    @State private var dragCenterX: CGFloat?
 
     private let items = [("仿真", "curl"), ("覆盖", "cover"), ("滚动", "scroll")]
+    private var selectedIndex: Int {
+        items.firstIndex { $0.1 == pageMode } ?? 0
+    }
 
     var body: some View {
-        HStack(spacing: 2) {
-            ForEach(items, id: \.1) { item in
-                let selected = pageMode == item.1
-                Button {
-                    guard !selected else { return }
-                    withAnimation(.easeInOut(duration: 0.15)) {
-                        pageMode = item.1
+        GeometryReader { geo in
+            let trackW = geo.size.width
+            let segW = (trackW - 6) / 3
+            let centerX = dragCenterX
+                ?? (3 + segW * (CGFloat(selectedIndex) + 0.5))
+            ZStack(alignment: .topLeading) {
+                Capsule(style: .continuous)
+                    .fill(Color.black.opacity(isDark ? 0.22 : 0.055))
+                    .frame(width: trackW, height: 36)
+                Capsule(style: .continuous)
+                    .fill(Color.white.opacity(isDark ? 0.20 : 0.72))
+                    .overlay(Capsule(style: .continuous)
+                        .strokeBorder(Color.white.opacity(isDark ? 0.28 : 0.65),
+                                      lineWidth: 0.5))
+                    .shadow(color: .black.opacity(0.10), radius: 3, y: 1)
+                    .frame(width: segW, height: 30)
+                    .offset(x: centerX - segW / 2, y: 3)
+                HStack(spacing: 0) {
+                    ForEach(items, id: \.1) { item in
+                        Text(item.0)
+                            .font(.system(size: 13, weight:
+                                pageMode == item.1 ? .semibold : .regular))
+                            .foregroundStyle(pageMode == item.1
+                                             ? Color.primary : Color.secondary)
+                            .frame(width: segW, height: 36)
                     }
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                } label: {
-                    Text(item.0)
-                        .font(.system(size: 13, weight:
-                            selected ? .semibold : .regular))
-                        .foregroundStyle(selected
-                                         ? Color.primary : Color.secondary)
-                        .frame(maxWidth: .infinity, minHeight: 30)
-                        .contentShape(Rectangle())
-                        .background {
-                            if selected {
-                                Capsule(style: .continuous)
-                                    .fill(Color.white.opacity(
-                                        isDark ? 0.20 : 0.72))
-                                    .overlay(Capsule(style: .continuous)
-                                        .strokeBorder(Color.white.opacity(
-                                            isDark ? 0.28 : 0.65),
-                                            lineWidth: 0.5))
-                                    .shadow(color: .black.opacity(0.10),
-                                            radius: 3, y: 1)
-                            }
-                        }
                 }
-                .buttonStyle(.plain)
+                .padding(.horizontal, 3)
             }
+            .contentShape(Capsule(style: .continuous))
+            .gesture(DragGesture(minimumDistance: 0)
+                .onChanged { value in
+                    let x = min(max(value.location.x, 3 + segW / 2),
+                                trackW - 3 - segW / 2)
+                    withAnimation(.interactiveSpring(
+                        response: 0.18, dampingFraction: 0.88)) {
+                        dragCenterX = x
+                    }
+                    let index = min(2, max(0, Int((x - 3) / segW)))
+                    if pageMode != items[index].1 {
+                        pageMode = items[index].1
+                        UIImpactFeedbackGenerator(style: .light)
+                            .impactOccurred()
+                    }
+                }
+                .onEnded { _ in
+                    withAnimation(.spring(response: 0.36,
+                                          dampingFraction: 0.7)) {
+                        dragCenterX = nil
+                    }
+                })
         }
-        .padding(3)
-        .background(Capsule(style: .continuous)
-            .fill(Color.black.opacity(isDark ? 0.22 : 0.055)))
-    }
-}
-
-
-/// 关掉系统侧滑返回（阅读页内右滑是翻上一页，不是退出）。
-struct NavigationPopDisabler: UIViewControllerRepresentable {
-    func makeUIViewController(context: Context) -> UIViewController {
-        UIViewController()
-    }
-    func updateUIViewController(_ vc: UIViewController, context: Context) {
-        DispatchQueue.main.async {
-            vc.navigationController?.interactivePopGestureRecognizer?
-                .isEnabled = false
-        }
-    }
-    static func dismantleUIViewController(_ vc: UIViewController,
-                                          coordinator: ()) {
-        vc.navigationController?.interactivePopGestureRecognizer?
-            .isEnabled = true
+        .frame(height: 36)
     }
 }
