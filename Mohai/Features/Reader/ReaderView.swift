@@ -1117,6 +1117,18 @@ struct PageModeSegmented: View {
                     }
                 }
                 .padding(.horizontal, 3)
+                // 挖掉胶囊底下的文字，避免上下折射拉出字影；
+                // 胶囊内文字由上层清晰层显示
+                .mask(alignment: .topLeading) {
+                    ZStack(alignment: .topLeading) {
+                        Rectangle().frame(width: trackW, height: 36)
+                        Capsule(style: .continuous)
+                            .frame(width: segW - 10, height: 26)
+                            .offset(x: centerX - (segW - 10) / 2, y: 5)
+                            .blendMode(.destinationOut)
+                    }
+                    .compositingGroup()
+                }
                 // 胶囊压在文字上方，左右边缘折射底下文字；
                 // 上下折射会拉变形字形，再盖一层清晰文字，
                 // 只在胶囊中心带显示，遮住上下变形
