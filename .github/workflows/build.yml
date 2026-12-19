@@ -46,3 +46,13 @@ jobs:
           gh release create "$TAG" build/Mohai-unsigned.ipa \
             --title "墨海未签名 IPA #$TAG" \
             --notes "未签名 IPA，需用 AltStore / Sideloadly 以自己的 Apple ID 签名安装（免费账号 7 天有效）。"
+      - name: Save IPA to ipa branch (for direct fetch)
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan ipa-tmp
+          git rm -rf . >/dev/null 2>&1 || true
+          cp build/Mohai-unsigned.ipa ./Mohai-unsigned.ipa
+          git add -f Mohai-unsigned.ipa
+          git commit -m "IPA build ${{ github.run_number }}"
+          git push -f origin HEAD:ipa
