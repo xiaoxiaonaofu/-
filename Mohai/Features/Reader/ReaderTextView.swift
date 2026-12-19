@@ -368,11 +368,17 @@ struct ReaderPageView: View {
     var tapMode: String = "zones"
     var onPageDrag: ((CGFloat, Bool) -> Void)? = nil
 
+    private var hardwareTopInset: CGFloat {
+        (UIApplication.shared.connectedScenes.first as? UIWindowScene)?
+            .keyWindow?.safeAreaInsets.top ?? 0
+    }
+
     var body: some View {
         GeometryReader { geo in
+            let topInset = max(contentInsets.top, hardwareTopInset)
             let w = max(80, geo.size.width - contentInsets.leading
                         - contentInsets.trailing - 44)
-            let h = max(80, geo.size.height - contentInsets.top
+            let h = max(80, geo.size.height - topInset
                         - contentInsets.bottom - 56)
             ZStack(alignment: .topLeading) {
                 background.ignoresSafeArea()
@@ -383,7 +389,7 @@ struct ReaderPageView: View {
                     .frame(width: w, height: h, alignment: .topLeading)
                     .clipped()
                     .offset(x: contentInsets.leading + 22,
-                            y: contentInsets.top + 28)
+                            y: topInset + 28)
                     .onAppear { onMeasure?(CGSize(width: w, height: h)) }
                     .onChange(of: w) { _, _ in
                         onMeasure?(CGSize(width: w, height: h))

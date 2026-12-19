@@ -148,7 +148,22 @@ struct ReaderView: View {
                         .onTapGesture { closeMenu() }
                         .gesture(DragGesture(minimumDistance: 10)
                             .onEnded { _ in closeMenu() })
-                    glassMenu
+                    VStack(alignment: .trailing, spacing: 6) {
+                        TimelineView(.periodic(from: .now, by: 30)) { ctx in
+                            Text(ctx.date.formatted(date: .omitted,
+                                                    time: .shortened))
+                                .font(.system(size: 12, weight: .semibold)
+                                    .monospacedDigit())
+                                .foregroundStyle(theme.foreground.opacity(0.6))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .background(
+                                    Capsule(style: .continuous)
+                                        .fill(Color.black.opacity(
+                                            isDark ? 0.28 : 0.045)))
+                        }
+                        glassMenu
+                    }
                         .padding(.horizontal, 16)
                         .padding(.bottom, 18)
                         .transition(.asymmetric(
