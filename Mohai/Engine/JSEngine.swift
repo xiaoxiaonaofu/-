@@ -86,7 +86,7 @@ enum CookieStore {
 /// 不支持的 java.* 经 Proxy 抛错，捕获后记 issue 并返回 nil，绝不崩溃。
 final class JSEngine {
     /// 按 bookSourceUrl 缓存 JSContext + jsLib 已执行状态，最多 20 个源。
-    private static let contextCache: NSCache<NSString, JSContext> = {
+    private nonisolated(unsafe) static let contextCache: NSCache<NSString, JSContext> = {
         let cache = NSCache<NSString, JSContext>()
         cache.countLimit = 20
         return cache

@@ -2,7 +2,7 @@ import SwiftUI
 import SwiftData
 
 enum MohaiSchemaV1: VersionedSchema {
-    static var versionIdentifier = Schema.Version(1, 0, 0)
+    static let versionIdentifier = Schema.Version(1, 0, 0)
     static var models: [any PersistentModel.Type] {
         [BookSource.self, Book.self, Chapter.self, Bookmark.self,
          Note.self, ReplaceRule.self, ReadingSession.self]
