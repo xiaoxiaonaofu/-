@@ -4,6 +4,9 @@ on:
   push:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: macos-latest
@@ -35,3 +38,11 @@ jobs:
           name: Mohai-unsigned-ipa
           path: build/Mohai-unsigned.ipa
           retention-days: 14
+      - name: Publish IPA to Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="build-${{ github.run_number }}"
+          gh release create "$TAG" build/Mohai-unsigned.ipa \
+            --title "墨海未签名 IPA #$TAG" \
+            --notes "未签名 IPA，需用 AltStore / Sideloadly 以自己的 Apple ID 签名安装（免费账号 7 天有效）。"
