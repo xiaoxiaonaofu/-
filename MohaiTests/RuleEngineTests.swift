@@ -391,7 +391,7 @@ final class MigrationTests: XCTestCase {
             .contains("吞噬星空"))
     }
 
-    func testParseLegadoBackup() throws {
+    @MainActor func testParseLegadoBackup() throws {
         let zip = ZipArchive.write([
             .init(name: "bookshelf.json", data: Data(
                 #"[{"name":"书一","author":"甲","bookUrl":"https://e.com/1","origin":"https://s.com","durChapterIndex":5}]"#.utf8)),
