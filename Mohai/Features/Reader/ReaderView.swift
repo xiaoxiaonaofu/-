@@ -1089,133 +1089,52 @@ struct ReaderView: View {
 }
 
 
-/// 翻页分段：选中胶囊跟手拖动（连续移动，非一格一格跳），
-/// 胶囊本身是液态玻璃，松手弹性吸附到最近一档。
+/// 翻页分段：最初版白胶囊按钮。点击慢的根源是面板玻璃
+/// interactive 吞首击，面板已设 interactive:false，
+/// 按钮再加整格 contentShape 保证一击切换。
 struct PageModeSegmented: View {
     @Binding var pageMode: String
     var isDark: Bool
-    @State private var dragCenterX: CGFloat?
-    @State private var stretch: CGFloat = 1
-    @State private var isDragging = false
 
     private let items = [("仿真", "curl"), ("覆盖", "cover"), ("滚动", "scroll")]
-    private var selectedIndex: Int {
-        items.firstIndex { $0.1 == pageMode } ?? 0
-    }
 
     var body: some View {
-        GeometryReader { geo in
-            let trackW = geo.size.width
-            let segW = (trackW - 6) / 3
-            let centerX = dragCenterX
-                ?? (3 + segW * (CGFloat(selectedIndex) + 0.5))
-            ZStack(alignment: .topLeading) {
-                Capsule(style: .continuous)
-                    .fill(Color.black.opacity(isDark ? 0.22 : 0.055))
-                    .frame(width: trackW, height: 36)
-                HStack(spacing: 0) {
-                    ForEach(items, id: \.1) { item in
-                        Text(item.0)
-                            .font(.system(size: 13, weight:
-                                pageMode == item.1 ? .semibold : .regular))
-                            .foregroundStyle(pageMode == item.1
-                                             ? Color.primary : Color.secondary)
-                            .frame(width: segW, height: 36)
+        HStack(spacing: 2) {
+            ForEach(items, id: \.1) { item in
+                let selected = pageMode == item.1
+                Button {
+                    guard !selected else { return }
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        pageMode = item.1
                     }
-                }
-                .padding(.horizontal, 3)
-                // 胶囊压在文字上方，左右边缘折射底下文字；
-                // 上下折射会拉变形字形，再盖一层清晰文字，
-                // 只在胶囊中心带显示，遮住上下变形
-                pill(width: segW)
-                    .scaleEffect(x: stretch * (isDragging ? 1.12 : 1),
-                                 y: isDragging ? 1.45 : 1, anchor: .center)
-                    .scaleEffect(x: stretch,
-                                 y: max(0.9, 2 - stretch), anchor: .center)
-                    .offset(x: centerX - segW / 2, y: 3)
-                    .allowsHitTesting(false)
-                HStack(spacing: 0) {
-                    ForEach(items, id: \.1) { item in
-                        Text(item.0)
-                            .font(.system(size: 13, weight:
-                                pageMode == item.1 ? .semibold : .regular))
-                            .foregroundStyle(pageMode == item.1
-                                             ? Color.primary : Color.secondary)
-                            .frame(width: segW, height: 36)
-                    }
-                }
-                .padding(.horizontal, 3)
-                .mask(alignment: .topLeading) {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .frame(width: segW - 24, height: 24)
-                        .offset(x: centerX - (segW - 24) / 2, y: 6)
-                }
-                .allowsHitTesting(false)
-            }
-            .contentShape(Capsule(style: .continuous))
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { value in
-                        if !isDragging {
-                            withAnimation(.spring(response: 0.32,
-                                                  dampingFraction: 0.75)) {
-                                isDragging = true
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                } label: {
+                    Text(item.0)
+                        .font(.system(size: 13, weight:
+                            selected ? .semibold : .regular))
+                        .foregroundStyle(selected
+                                         ? Color.primary : Color.secondary)
+                        .frame(maxWidth: .infinity, minHeight: 30)
+                        .contentShape(Rectangle())
+                        .background {
+                            if selected {
+                                Capsule(style: .continuous)
+                                    .fill(Color.white.opacity(
+                                        isDark ? 0.20 : 0.72))
+                                    .overlay(Capsule(style: .continuous)
+                                        .strokeBorder(Color.white.opacity(
+                                            isDark ? 0.28 : 0.65),
+                                            lineWidth: 0.5))
+                                    .shadow(color: .black.opacity(0.10),
+                                            radius: 3, y: 1)
                             }
                         }
-                        let x = min(max(value.location.x, 3 + segW / 2),
-                                    trackW - 3 - segW / 2)
-                        stretch = 1 + min(0.2, abs(value.velocity.width) / 4500)
-                        withAnimation(.interactiveSpring(
-                            response: 0.18, dampingFraction: 0.88)) {
-                            dragCenterX = x
-                        }
-                        let index = min(2, max(0, Int((x - 3) / segW)))
-                        if pageMode != items[index].1 {
-                            pageMode = items[index].1
-                            UIImpactFeedbackGenerator(style: .light)
-                                .impactOccurred()
-                        }
-                    }
-                    .onEnded { _ in
-                        withAnimation(.spring(response: 0.36,
-                                              dampingFraction: 0.7)) {
-                            dragCenterX = nil
-                            stretch = 1
-                            isDragging = false
-                        }
-                    })
-        }
-        .frame(height: 36)
-    }
-
-    @ViewBuilder
-    private func pill(width: CGFloat) -> some View {
-        if !isDragging {
-            Capsule(style: .continuous)
-                .fill(Color.white.opacity(isDark ? 0.20 : 0.72))
-                .overlay(Capsule(style: .continuous)
-                    .strokeBorder(Color.white.opacity(isDark ? 0.28 : 0.65),
-                                  lineWidth: 0.5))
-                .shadow(color: .black.opacity(0.10), radius: 3, y: 1)
-                .frame(width: width, height: 30)
-        } else if #available(iOS 26.0, *) {
-            GlassEffectContainer(spacing: 0) {
-                Color.clear
-                    .frame(width: width, height: 30)
-                    .glassEffect(.clear.interactive(),
-                                 in: Capsule(style: .continuous))
-                    .overlay(Capsule(style: .continuous)
-                        .strokeBorder(Color.white.opacity(isDark ? 0.35 : 0.8),
-                                      lineWidth: 0.75))
+                }
+                .buttonStyle(.plain)
             }
-        } else {
-            Capsule(style: .continuous)
-                .fill(Color.white.opacity(isDark ? 0.20 : 0.72))
-                .overlay(Capsule(style: .continuous)
-                    .strokeBorder(Color.white.opacity(isDark ? 0.28 : 0.65),
-                                  lineWidth: 0.5))
-                .shadow(color: .black.opacity(0.10), radius: 3, y: 1)
-                .frame(width: width, height: 30)
         }
+        .padding(3)
+        .background(Capsule(style: .continuous)
+            .fill(Color.black.opacity(isDark ? 0.22 : 0.055)))
     }
 }
