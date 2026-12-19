@@ -1105,7 +1105,7 @@ struct PageModeSegmented: View {
             ZStack(alignment: .topLeading) {
                 Capsule(style: .continuous)
                     .fill(Color.black.opacity(isDark ? 0.22 : 0.055))
-                    .frame(width: trackW, height: 56)
+                    .frame(width: trackW, height: 36)
                 HStack(spacing: 0) {
                     ForEach(items, id: \.1) { item in
                         Text(item.0)
@@ -1113,16 +1113,35 @@ struct PageModeSegmented: View {
                                 pageMode == item.1 ? .semibold : .regular))
                             .foregroundStyle(pageMode == item.1
                                              ? Color.primary : Color.secondary)
-                            .frame(width: segW, height: 56)
+                            .frame(width: segW, height: 36)
                     }
                 }
                 .padding(.horizontal, 3)
-                // 胶囊压在文字上方，边缘才能折射到底下的文字
+                // 胶囊压在文字上方，左右边缘折射底下文字；
+                // 上下折射会拉变形字形，再盖一层清晰文字，
+                // 只在胶囊中心带显示，遮住上下变形
                 pill(width: segW)
                     .scaleEffect(x: stretch,
                                  y: max(0.9, 2 - stretch), anchor: .center)
                     .offset(x: centerX - segW / 2, y: 3)
                     .allowsHitTesting(false)
+                HStack(spacing: 0) {
+                    ForEach(items, id: \.1) { item in
+                        Text(item.0)
+                            .font(.system(size: 13, weight:
+                                pageMode == item.1 ? .semibold : .regular))
+                            .foregroundStyle(pageMode == item.1
+                                             ? Color.primary : Color.secondary)
+                            .frame(width: segW, height: 36)
+                    }
+                }
+                .padding(.horizontal, 3)
+                .mask(alignment: .topLeading) {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .frame(width: segW - 24, height: 24)
+                        .offset(x: centerX - (segW - 24) / 2, y: 6)
+                }
+                .allowsHitTesting(false)
             }
             .contentShape(Capsule(style: .continuous))
             .gesture(
@@ -1150,7 +1169,7 @@ struct PageModeSegmented: View {
                         }
                     })
         }
-        .frame(height: 56)
+        .frame(height: 36)
     }
 
     @ViewBuilder
@@ -1158,7 +1177,7 @@ struct PageModeSegmented: View {
         if #available(iOS 26.0, *) {
             GlassEffectContainer(spacing: 0) {
                 Color.clear
-                    .frame(width: width, height: 50)
+                    .frame(width: width, height: 30)
                     .glassEffect(.clear.interactive(),
                                  in: Capsule(style: .continuous))
                     .overlay(Capsule(style: .continuous)
