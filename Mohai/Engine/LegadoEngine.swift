@@ -43,6 +43,7 @@ struct LegadoEngine: SourceEngineProtocol {
                                             keyword: encodedKey, page: page)
         else { return nil }
         var request = URLRequest(url: url)
+        request.timeoutInterval = 15
         request.httpMethod = (options["method"] as? String)?.uppercased() ?? "GET"
         if let body = options["body"] as? String {
             request.httpBody = body

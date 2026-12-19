@@ -17,7 +17,7 @@ struct DiscoverView: View {
             ZStack(alignment: .bottom) {
                 theme.background.ignoresSafeArea()
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 20) {
+                    LazyVStack(alignment: .leading, spacing: 20) {
                         searchBar
                         if isSearching {
                             HStack(spacing: 10) {
@@ -33,7 +33,7 @@ struct DiscoverView: View {
                             }
                         } else if !isSearching {
                             Text("按书源浏览").font(.headline)
-                            ForEach(enabledSources) { source in
+                            ForEach(Array(enabledSources.prefix(100))) { source in
                                 HStack(spacing: 12) {
                                     Image(systemName: "globe")
                                         .foregroundStyle(Color(hex: 0x2E5C6B))
@@ -55,6 +55,10 @@ struct DiscoverView: View {
                                 }
                                 .padding(16)
                                 .glassSurface(cornerRadius: 20)
+                            }
+                            if enabledSources.count > 100 {
+                                Text("共 \(enabledSources.count) 个书源，这里只显示前 100 个，搜索时全部参与")
+                                    .font(.caption).foregroundStyle(.secondary)
                             }
                             if enabledSources.isEmpty {
                                 GlassEmptyState(icon: "safari", title: "还没有可用书源",
@@ -140,30 +144,36 @@ struct DiscoverView: View {
         results = []
         defer { isSearching = false }
 
-        let legadoSources: [LegadoSource] = enabledSources.compactMap {
-            try? JSONDecoder().decode(LegadoSource.self, from: Data($0.rawJSON.utf8))
-        }
-        guard !legadoSources.isEmpty else {
+        let rawSources = enabledSources.map(\.rawJSON)
+        guard !rawSources.isEmpty else {
             errorMessage = "还没有可用书源，先去导入一个"
             return
         }
         let engine = LegadoEngine()
         var failures = 0
-        await withTaskGroup(of: [SearchResult].self) { group in
-            for source in legadoSources {
-                group.addTask {
-                    (try? await engine.search(source: source, keyword: key, page: 1)) ?? []
+        // 并发上限 8：书源成百上千时不把网络和主线程打爆
+        for chunkStart in stride(from: 0, to: rawSources.count, by: 8) {
+            let chunk = Array(rawSources[chunkStart..<min(chunkStart + 8, rawSources.count)])
+            await withTaskGroup(of: [SearchResult].self) { group in
+                for raw in chunk {
+                    group.addTask {
+                        guard let source = try? JSONDecoder().decode(
+                            LegadoSource.self, from: Data(raw.utf8)) else { return [] }
+                        return (try? await engine.search(
+                            source: source, keyword: key, page: 1)) ?? []
+                    }
                 }
-            }
-            for await batch in group {
-                if batch.isEmpty { failures += 1 }
-                for item in batch {
-                    withAnimation(Motion.standard) { merge(item) }
+                for await batch in group {
+                    if batch.isEmpty { failures += 1 }
+                    for item in batch {
+                        withAnimation(Motion.standard) { merge(item) }
+                    }
                 }
             }
         }
+        let legadoCount = rawSources.count
         if results.isEmpty {
-            errorMessage = failures == legadoSources.count
+            errorMessage = failures == legadoCount
                 ? "所有书源都没搜到，检查书源或换个关键词"
                 : "没搜到相关书籍"
         }
