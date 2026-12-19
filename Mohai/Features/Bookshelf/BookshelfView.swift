@@ -163,6 +163,16 @@ struct BookshelfView: View {
         }
     }
 
+    private func enabledLegadoSources() -> [LegadoSource] {
+        let descriptor = FetchDescriptor<BookSource>(
+            predicate: #Predicate { $0.enabled })
+        let stored = (try? context.fetch(descriptor)) ?? []
+        return stored.compactMap {
+            try? JSONDecoder().decode(LegadoSource.self,
+                                      from: Data($0.rawJSON.utf8))
+        }
+    }
+
     // MARK: 缓存全本
 
     private func cacheWholeBook(_ book: Book) {

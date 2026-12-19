@@ -10,7 +10,7 @@ struct SourceSwitchSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var candidates: [SearchResult] = []
     @State private var searching = false
-    @State private var error: String?
+    @State private var errorMessage: String?
 
     var body: some View {
         NavigationStack {
@@ -21,8 +21,8 @@ struct SourceSwitchSheet: View {
                         Text("正在已启用书源里搜索《\(book.title)》…")
                     }
                 }
-                if let error {
-                    Label(error, systemImage: "exclamationmark.triangle")
+                if let errorMessage {
+                    Label(errorMessage, systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.orange)
                 }
                 ForEach(candidates) { candidate in
@@ -40,7 +40,7 @@ struct SourceSwitchSheet: View {
                         }
                     }
                 }
-                if !searching, candidates.isEmpty, error == nil {
+                if !searching, candidates.isEmpty, errorMessage == nil {
                     Text("没搜到同名书，换个时间再试或先启用更多书源")
                         .foregroundStyle(.secondary)
                 }
@@ -64,11 +64,11 @@ struct SourceSwitchSheet: View {
 
     private func searchCandidates() async {
         searching = true
-        error = nil
+        errorMessage = nil
         defer { searching = false }
         let sources = enabledLegadoSources()
         guard !sources.isEmpty else {
-            error = "没有已启用的书源，先去书源管理启用几个"
+            errorMessage = "没有已启用的书源，先去书源管理启用几个"
             return
         }
         let title = book.title
@@ -91,7 +91,7 @@ struct SourceSwitchSheet: View {
             }
         }
         if candidates.isEmpty {
-            error = failures > 0
+            errorMessage = failures > 0
                 ? "没搜到同名书（\(failures) 个源搜索失败），稍后再试"
                 : "没搜到同名书"
         }
@@ -102,14 +102,14 @@ struct SourceSwitchSheet: View {
         guard let source = sources.first(where: {
             $0.bookSourceUrl == candidate.sourceId
         }) else {
-            error = "找不到这个来源的原始数据"
+            errorMessage = "找不到这个来源的原始数据"
             return
         }
         do {
             let toc = try await LegadoEngine()
                 .tableOfContents(source: source, bookURL: candidate.bookURL)
             guard !toc.isEmpty else {
-                error = "这个来源没解析出目录，换一个试试"
+                errorMessage = "这个来源没解析出目录，换一个试试"
                 return
             }
             let oldRatio = book.totalChapters > 0
@@ -134,7 +134,7 @@ struct SourceSwitchSheet: View {
             dismiss()
             onSwitched?()
         } catch {
-            error = "换源失败：\(error.localizedDescription)"
+            errorMessage = "换源失败：\(error.localizedDescription)"
         }
     }
 }
