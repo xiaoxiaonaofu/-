@@ -23,7 +23,10 @@ jobs:
             -project Mohai.xcodeproj \
             -scheme Mohai \
             -destination "platform=iOS Simulator,name=$DEVICE" \
-            CODE_SIGNING_ALLOWED=NO 2>&1 | tee test.log | tail -50
+            CODE_SIGNING_ALLOWED=NO -resultBundlePath TestResults.xcresult > test.log 2>&1 || STATUS=$?
+          tail -50 test.log
+          xcrun xcresulttool get test-results summary --path TestResults.xcresult >> test.log 2>&1 || true
+          exit ${STATUS:-0}
       - name: Save failure log to ci-log branch
         if: failure()
         run: |
