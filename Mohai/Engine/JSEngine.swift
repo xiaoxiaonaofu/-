@@ -185,8 +185,11 @@ final class JSEngine {
     /// 执行脚本，返回 String。异常/不支持 API 时记 issue 并返回 nil。
     func run(script: String, result: String, field: String,
              book: [String: Any], chapter: [String: Any],
-             isPreload: Bool = false) -> String? {
+             isPreload: Bool = false, currentURL: String? = nil) -> String? {
         lastException = nil
+        if let currentURL {
+            context.setObject(currentURL, forKeyedSubscript: "baseUrl" as NSString)
+        }
         context.setObject(result, forKeyedSubscript: "result" as NSString)
         context.setObject(book as NSDictionary, forKeyedSubscript: "book" as NSString)
         context.setObject(chapter as NSDictionary, forKeyedSubscript: "chapter" as NSString)
@@ -218,7 +221,7 @@ final class JSEngine {
     }
     func run(script: String, result: String, field: String,
              book: [String: Any], chapter: [String: Any],
-             isPreload: Bool = false) -> String? {
+             isPreload: Bool = false, currentURL: String? = nil) -> String? {
         collector.add(field: field, reason: "当前平台无 JavaScriptCore，@js 规则未执行")
         return nil
     }

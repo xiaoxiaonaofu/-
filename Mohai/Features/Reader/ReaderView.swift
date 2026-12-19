@@ -10,6 +10,8 @@ struct ReaderView: View {
     let book: Book
     @Environment(\.modelContext) private var context
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dismiss) private var dismiss
     @Query private var chapters: [Chapter]
     @Query private var notes: [Note]
     @Query private var replaceRules: [ReplaceRule]
@@ -178,6 +180,14 @@ struct ReaderView: View {
             Button("保存") { saveAnnotation() }
             Button("取消", role: .cancel) { annotateText = nil }
         }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .inactive || phase == .background {
+                saveProgress()
+            }
+        }
+        .onChange(of: pageIndex) { _, newValue in
+            if newValue % 5 == 0 { saveProgress() }
+        }
         .onChange(of: pageMode) { _, _ in
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
         }
@@ -190,6 +200,7 @@ struct ReaderView: View {
             book.chapterOffset = 0
             loadError = nil
             lastChapterChange = .now
+            saveProgress()
             repaginate(size: lastSize)
             loadCurrentChapter()
             preloadNextChapters()
@@ -204,14 +215,35 @@ struct ReaderView: View {
         }
         .onDisappear {
             UIScreen.main.brightness = originalBrightness
-            book.chapterIndex = chapterIndex
-            if !pages.isEmpty { book.chapterOffset = progress }
-            book.lastReadAt = .now
-            try? context.save()
+            saveProgress()
+        }
+        // 非仿真模式右滑不退出：关系统返回手势，
+        // 只有左边缘右滑才退出阅读页
+        .background(NavigationPopDisabler())
+        .overlay(alignment: .leading) {
+            Color.clear.frame(width: 20)
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 30)
+                    .onEnded { value in
+                        if value.translation.width > 60,
+                           abs(value.translation.height) < 80 {
+                            dismiss()
+                        }
+                    })
         }
     }
 
     @State private var lastSize: CGSize = .zero
+
+    /// 保存进度：pages 为空不写 offset，避免旧章比例串到新章。
+    private func saveProgress() {
+        book.chapterIndex = chapterIndex
+        if !pages.isEmpty {
+            book.chapterOffset = min(1, max(0, progress))
+        }
+        book.lastReadAt = .now
+        try? context.save()
+    }
 
     // MARK: 三种翻页（共用页模型，切换不丢进度）
 
@@ -1136,5 +1168,24 @@ struct PageModeSegmented: View {
         .padding(3)
         .background(Capsule(style: .continuous)
             .fill(Color.black.opacity(isDark ? 0.22 : 0.055)))
+    }
+}
+
+
+/// 关掉系统侧滑返回（阅读页内右滑是翻上一页，不是退出）。
+struct NavigationPopDisabler: UIViewControllerRepresentable {
+    func makeUIViewController(context: Context) -> UIViewController {
+        UIViewController()
+    }
+    func updateUIViewController(_ vc: UIViewController, context: Context) {
+        DispatchQueue.main.async {
+            vc.navigationController?.interactivePopGestureRecognizer?
+                .isEnabled = false
+        }
+    }
+    static func dismantleUIViewController(_ vc: UIViewController,
+                                          coordinator: ()) {
+        vc.navigationController?.interactivePopGestureRecognizer?
+            .isEnabled = true
     }
 }

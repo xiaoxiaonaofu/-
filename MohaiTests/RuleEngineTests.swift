@@ -438,3 +438,57 @@ final class ParagraphTextTests: XCTestCase {
                        "第一段。\n第二段。\n第三段。")
     }
 }
+
+/// B 轮：相对链接基准 / 合并索引。
+final class RelativeBaseTests: XCTestCase {
+    func testRelativeLinksUsePageBase() throws {
+        let src = try JSONDecoder().decode(LegadoSource.self, from: Data(#"""
+        {"bookSourceUrl":"https://site.example.com","bookSourceName":"源",
+         "ruleBookInfo":{"tocUrl":"@css:a.toc@href"},
+         "ruleToc":{"chapterList":"@css:div.toc a",
+                    "chapterName":"@css:a@text","chapterUrl":"@css:a@href"},
+         "ruleContent":{"content":"@css:div#content@html",
+                        "nextContentUrl":"@css:a.next@href"}}
+        """#.utf8))
+        let engine = LegadoEngine()
+        let fallback = SearchResult(
+            sourceId: src.bookSourceUrl, sourceName: "源", title: "书",
+            author: "", coverURL: "", intro: "",
+            bookURL: "https://site.example.com/book/123/", sources: [])
+        let info = engine.parseBookInfo(
+            raw: "<a class=\"toc\" href=\"toc.html\">目录</a>",
+            source: src, fallback: fallback, collector: IssueCollector(),
+            baseURL: "https://site.example.com/book/123/")
+        XCTAssertEqual(info.tocURL,
+                       "https://site.example.com/book/123/toc.html")
+        let toc = engine.parseTOC(
+            raw: "<div class=\"toc\"><a href=\"1.html\">第一章</a></div>",
+            source: src, collector: IssueCollector(),
+            baseURL: "https://site.example.com/book/123/toc.html")
+        XCTAssertEqual(toc.first?.url,
+                       "https://site.example.com/book/123/1.html")
+        let content = engine.parseContent(
+            raw: "<div id=\"content\">正文</div><a class=\"next\" href=\"1_2.html\">下一页</a>",
+            source: src, collector: IssueCollector(),
+            baseURL: "https://site.example.com/book/123/1.html")
+        XCTAssertEqual(content.nextURL,
+                       "https://site.example.com/book/123/1_2.html")
+    }
+
+    func testMergeIndex() {
+        var results: [SearchResult] = []
+        var index: [String: Int] = [:]
+        func item(_ source: String) -> SearchResult {
+            SearchResult(sourceId: source, sourceName: source, title: "山海",
+                         author: "沈砚秋", coverURL: "", intro: "",
+                         bookURL: "https://\(source)/1",
+                         sources: [SourceRef(sourceId: source,
+                                             sourceName: source,
+                                             bookURL: "https://\(source)/1")])
+        }
+        LegadoEngine.merged(into: &results, index: &index, adding: item("a"))
+        LegadoEngine.merged(into: &results, index: &index, adding: item("b"))
+        XCTAssertEqual(results.count, 1)
+        XCTAssertEqual(results[0].sources.count, 2)
+    }
+}

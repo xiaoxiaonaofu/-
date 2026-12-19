@@ -196,17 +196,29 @@ struct DiscoverView: View {
                 }
             }.value
             let engine = LegadoEngine()
+            // O(1) 合并索引 + 150ms 节流刷新，2000 源不全量重排
+            var mergeIndex: [String: Int] = [:]
+            var pending: [SearchResult] = []
+            var lastFlush = Date.distantPast
             let failures = await engine.searchStreaming(
                 sources: legadoSources, keyword: key,
                 concurrency: limit, timeout: 15
             ) { batch in
                 await MainActor.run {
-                    withAnimation(Motion.standard) {
-                        for item in batch {
-                            results = LegadoEngine.merged(results, adding: item)
-                        }
+                    pending.append(contentsOf: batch)
+                    guard Date().timeIntervalSince(lastFlush) >= 0.15
+                    else { return }
+                    lastFlush = Date()
+                    for item in pending {
+                        LegadoEngine.merged(into: &results,
+                                            index: &mergeIndex, adding: item)
                     }
+                    pending = []
                 }
+            }
+            for item in pending {
+                LegadoEngine.merged(into: &results,
+                                    index: &mergeIndex, adding: item)
             }
             isSearching = false
             if results.isEmpty && !Task.isCancelled {

@@ -245,40 +245,59 @@ struct SourceImportView: View {
         }
     }
 
-    /// 解析并落库：兼容性检查在导入时完成，部分兼容的源会带报告。
+    /// 解析并落库：逐条解析，单条失败跳过计数，不整批失败；
+    /// rawJSON 存原始条目，未建模字段不丢。
     private func importData(_ data: Data) {
-        let decoder = JSONDecoder()
-        let list: [LegadoSource]
-        if let array = try? decoder.decode([LegadoSource].self, from: data) {
-            list = array
-        } else if let single = try? decoder.decode(LegadoSource.self, from: data) {
-            list = [single]
-        } else {
+        guard let object = try? JSONSerialization.jsonObject(with: data) else {
             errorMessage = "不是有效的 Legado 书源 JSON"
             return
         }
+        let items: [Any] = (object as? [Any]) ?? [object]
         var imported = 0
-        for item in list {
-            let issues = CompatibilityChecker.check(item)
-            let raw = (try? JSONEncoder().encode(item))
-                .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
-            let source = BookSource(
-                id: item.bookSourceUrl,
-                name: item.bookSourceName,
-                group: item.bookSourceGroup ?? "",
-                type: item.bookSourceType ?? 0,
-                enabled: item.enabled ?? true,
-                rawJSON: raw,
-                compatibility: issues.isEmpty ? "full" : "partial",
-                compatibilityReport: issues
+        var skipped = 0
+        var seen = Set<String>()
+        for item in items {
+            guard let itemData = try? JSONSerialization.data(withJSONObject: item),
+                  let source = try? JSONDecoder().decode(
+                      LegadoSource.self, from: itemData),
+                  !source.bookSourceUrl.isEmpty else {
+                skipped += 1
+                continue
+            }
+            if seen.contains(source.bookSourceUrl) { skipped += 1; continue }
+            seen.insert(source.bookSourceUrl)
+            let raw = String(data: itemData, encoding: .utf8) ?? "{}"
+            let issues = CompatibilityChecker.check(source)
+            if let existing = sources.first(where: {
+                $0.id == source.bookSourceUrl
+            }) {
+                existing.name = source.bookSourceName
+                existing.group = source.bookSourceGroup ?? ""
+                existing.type = source.bookSourceType ?? 0
+                existing.rawJSON = raw
+                existing.compatibility = issues.isEmpty ? "full" : "partial"
+                existing.compatibilityReport = issues
                     .map { "\($0.field)：\($0.reason)" }
                     .joined(separator: "\n")
-            )
-            context.insert(source)
+            } else {
+                context.insert(BookSource(
+                    id: source.bookSourceUrl,
+                    name: source.bookSourceName,
+                    group: source.bookSourceGroup ?? "",
+                    type: source.bookSourceType ?? 0,
+                    enabled: source.enabled ?? true,
+                    rawJSON: raw,
+                    compatibility: issues.isEmpty ? "full" : "partial",
+                    compatibilityReport: issues
+                        .map { "\($0.field)：\($0.reason)" }
+                        .joined(separator: "\n")))
+            }
             imported += 1
         }
         try? context.save()
-        onDone?("已导入 \(imported) 个书源")
+        onDone?(skipped > 0
+                ? "导入 \(imported) 条，跳过 \(skipped) 条"
+                : "已导入 \(imported) 个书源")
         dismiss()
     }
 }

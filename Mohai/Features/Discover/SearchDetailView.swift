@@ -23,8 +23,12 @@ struct SearchDetailView: View {
     private var currentRef: SourceRef? { selectedRef ?? result.sources.first }
     /// 已在书架的同书（任一来源的 id 命中）。
     private var shelfBook: Book? {
-        let ids = Set(result.sources.map { $0.sourceId + "|" + $0.bookURL })
-        return shelfBooks.first { ids.contains($0.id) }
+        // book.id 是纯主键（换源后不变），业务唯一性看 sourceId+bookURL
+        shelfBooks.first { book in
+            result.sources.contains {
+                $0.sourceId == book.sourceId && $0.bookURL == book.bookURL
+            }
+        }
     }
 
     var body: some View {
@@ -218,9 +222,12 @@ struct SearchDetailView: View {
             return
         }
         let toc = fetched.chapters
-        let bookId = ref.sourceId + "|" + ref.bookURL
+        let refSourceId = ref.sourceId
+        let refBookURL = ref.bookURL
         let descriptor = FetchDescriptor<Book>(
-            predicate: #Predicate { $0.id == bookId })
+            predicate: #Predicate {
+                $0.sourceId == refSourceId && $0.bookURL == refBookURL
+            })
         let book: Book
         if let existing = try? context.fetch(descriptor).first {
             book = existing
@@ -232,7 +239,8 @@ struct SearchDetailView: View {
             book.bookURL = ref.bookURL
             // chapterIndex 保留原值
         } else {
-            book = Book(id: bookId, title: result.title, author: result.author,
+            book = Book(id: ref.sourceId + "|" + ref.bookURL,
+                        title: result.title, author: result.author,
                         coverURL: result.coverURL, intro: result.intro,
                         sourceId: ref.sourceId, bookURL: ref.bookURL,
                         chapterIndex: 0)
@@ -240,7 +248,8 @@ struct SearchDetailView: View {
         }
         book.totalChapters = toc.count
         book.lastReadAt = .now
-        // 旧目录清掉，按新目录顺序重插
+        // 旧目录清掉，按新目录顺序重插（bookId 用书的主键）
+        let bookId = book.id
         let oldDescriptor = FetchDescriptor<Chapter>(
             predicate: #Predicate { $0.bookId == bookId })
         for old in (try? context.fetch(oldDescriptor)) ?? [] {

@@ -136,7 +136,7 @@ struct LegadoEngine: SourceEngineProtocol {
                 semaphore.signal()
             }.resume()
         }
-        _ = semaphore.wait(timeout: .now() + 15)
+        _ = semaphore.wait(timeout: .now() + 8)
         return box.value
     }
 
@@ -145,8 +145,10 @@ struct LegadoEngine: SourceEngineProtocol {
     func makeRuleEngine(source: LegadoSource, collector: IssueCollector,
                         variables: [String: String] = [:],
                         book: [String: Any] = [:],
-                        chapter: [String: Any] = [:]) -> RuleEngine {
-        var engine = RuleEngine(baseURL: source.bookSourceUrl,
+                        chapter: [String: Any] = [:],
+                        currentURL: String? = nil) -> RuleEngine {
+        let base = currentURL ?? source.bookSourceUrl
+        var engine = RuleEngine(baseURL: base,
                                 variables: variables, collector: collector)
         let needsJS = (source.jsLib?.isEmpty == false)
             || source.allRuleText.contains("@js")
@@ -158,7 +160,7 @@ struct LegadoEngine: SourceEngineProtocol {
             }
             engine.jsRunner = { script, result, field in
                 js.run(script: script, result: result, field: field,
-                       book: book, chapter: chapter)
+                       book: book, chapter: chapter, currentURL: base)
             }
         }
         return engine
@@ -168,11 +170,13 @@ struct LegadoEngine: SourceEngineProtocol {
 
     func parseSearch(raw: String, source: LegadoSource,
                      keyword: String, page: Int,
-                     collector: IssueCollector) -> [SearchResult] {
+                     collector: IssueCollector,
+                     baseURL: String? = nil) -> [SearchResult] {
         let rules = source.ruleSearch ?? [:]
         let engine = makeRuleEngine(
             source: source, collector: collector,
-            variables: ["key": keyword, "page": String(page)])
+            variables: ["key": keyword, "page": String(page)],
+            currentURL: baseURL)
         let context = RuleContext.from(raw)
         let items = engine.elements(rule: rules["bookList"],
                                     field: "ruleSearch.bookList", in: context)
@@ -183,7 +187,7 @@ struct LegadoEngine: SourceEngineProtocol {
             let bookURL = Self.absoluteURL(
                 engine.firstString(rule: rules["bookUrl"],
                                    field: "ruleSearch.bookUrl", in: item) ?? "",
-                source: source)
+                source: source, baseURL: baseURL)
             return SearchResult(
                 sourceId: source.bookSourceUrl,
                 sourceName: source.bookSourceName,
@@ -193,7 +197,7 @@ struct LegadoEngine: SourceEngineProtocol {
                 coverURL: Self.absoluteURL(
                     engine.firstString(rule: rules["coverUrl"],
                                        field: "ruleSearch.coverUrl", in: item) ?? "",
-                    source: source),
+                    source: source, baseURL: baseURL),
                 intro: engine.firstString(rule: rules["intro"],
                                           field: "ruleSearch.intro", in: item) ?? "",
                 bookURL: bookURL,
@@ -206,12 +210,14 @@ struct LegadoEngine: SourceEngineProtocol {
 
     func parseBookInfo(raw: String, source: LegadoSource,
                        fallback: SearchResult,
-                       collector: IssueCollector) -> (result: SearchResult, tocURL: String) {
+                       collector: IssueCollector,
+                       baseURL: String? = nil) -> (result: SearchResult, tocURL: String) {
         let rules = source.ruleBookInfo ?? [:]
         let engine = makeRuleEngine(
             source: source, collector: collector,
             book: ["name": fallback.title, "author": fallback.author,
-                   "bookUrl": fallback.bookURL])
+                   "bookUrl": fallback.bookURL],
+            currentURL: baseURL ?? fallback.bookURL)
         let context = RuleContext.from(raw)
         var result = fallback
         // 每个字段独立 try：取不到就保留搜索结果里的值
@@ -228,14 +234,16 @@ struct LegadoEngine: SourceEngineProtocol {
             engine.firstString(rule: rules["tocUrl"],
                                field: "ruleBookInfo.tocUrl", in: context)
                 ?? fallback.bookURL,
-            source: source)
+            source: source, baseURL: baseURL ?? fallback.bookURL)
         return (result, tocURL)
     }
 
     func parseTOC(raw: String, source: LegadoSource,
-                  collector: IssueCollector) -> [ChapterInfo] {
+                  collector: IssueCollector,
+                  baseURL: String? = nil) -> [ChapterInfo] {
         let rules = source.ruleToc ?? [:]
-        let engine = makeRuleEngine(source: source, collector: collector)
+        let engine = makeRuleEngine(source: source, collector: collector,
+                                    currentURL: baseURL)
         let context = RuleContext.from(raw)
         let items = engine.elements(rule: rules["chapterList"],
                                     field: "ruleToc.chapterList", in: context)
@@ -261,19 +269,20 @@ struct LegadoEngine: SourceEngineProtocol {
             return ChapterInfo(
                 index: index,
                 title: title,
-                url: Self.absoluteURL(chapterURL(engine: engine, rules: rules, item: item), source: source),
+                url: Self.absoluteURL(chapterURL(engine: engine, rules: rules, item: item), source: source, baseURL: baseURL),
                 volumeTitle: (isVolume == "true" || isVolume == "1") ? title : ""
             )
         }
     }
 
     /// 相对链接按 bookSourceUrl 补全（JSON 源的链接不走 HTML getter 的补全）。
-    static func absoluteURL(_ raw: String, source: LegadoSource) -> String {
+    static func absoluteURL(_ raw: String, source: LegadoSource,
+                            baseURL: String? = nil) -> String {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.isEmpty || text.hasPrefix("http://") || text.hasPrefix("https://") {
             return text
         }
-        return URLResolver.resolve(text, base: source.bookSourceUrl)?
+        return URLResolver.resolve(text, base: baseURL ?? source.bookSourceUrl)?
             .absoluteString ?? text
     }
 
@@ -291,9 +300,11 @@ struct LegadoEngine: SourceEngineProtocol {
     }
 
     func parseContent(raw: String, source: LegadoSource,
-                      collector: IssueCollector) -> (text: String, nextURL: String?) {
+                      collector: IssueCollector,
+                      baseURL: String? = nil) -> (text: String, nextURL: String?) {
         let rules = source.ruleContent ?? [:]
-        let engine = makeRuleEngine(source: source, collector: collector)
+        let engine = makeRuleEngine(source: source, collector: collector,
+                                    currentURL: baseURL)
         let context = RuleContext.from(raw)
         let parts = engine.strings(rule: rules["content"],
                                    field: "ruleContent.content", in: context)
@@ -311,7 +322,9 @@ struct LegadoEngine: SourceEngineProtocol {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let next = engine.firstString(rule: rules["nextContentUrl"],
                                       field: "ruleContent.nextContentUrl", in: context)
-        return (text, (next?.isEmpty == false) ? next : nil)
+        let nextURL = (next?.isEmpty == false)
+            ? Self.absoluteURL(next!, source: source, baseURL: baseURL) : nil
+        return (text, nextURL)
     }
 
     // MARK: 链路（协议实现）
@@ -322,8 +335,11 @@ struct LegadoEngine: SourceEngineProtocol {
         }
         let fetched = try await fetch(template: searchUrl, source: source,
                                       keyword: keyword, page: page)
-        return parseSearch(raw: fetched.raw, source: source, keyword: keyword,
-                           page: page, collector: IssueCollector())
+        return await parseOffCooperative(source: source) {
+            parseSearch(raw: fetched.raw, source: source, keyword: keyword,
+                        page: page, collector: IssueCollector(),
+                        baseURL: fetched.url)
+        }
     }
 
     func explore(source: LegadoSource, url: String, page: Int) async throws -> [SearchResult] {
@@ -331,19 +347,63 @@ struct LegadoEngine: SourceEngineProtocol {
         let rules = source.ruleExplore ?? source.ruleSearch ?? [:]
         var copy = source
         copy.ruleSearch = rules
-        return parseSearch(raw: fetched.raw, source: copy, keyword: "",
-                           page: page, collector: IssueCollector())
+        return await parseOffCooperative(source: copy) {
+            parseSearch(raw: fetched.raw, source: copy, keyword: "",
+                        page: page, collector: IssueCollector(),
+                        baseURL: fetched.url)
+        }
     }
 
     func bookInfo(source: LegadoSource, result: SearchResult) async throws -> SearchResult {
         let fetched = try await fetch(template: result.bookURL, source: source)
-        return parseBookInfo(raw: fetched.raw, source: source, fallback: result,
-                             collector: IssueCollector()).result
+        return await parseOffCooperative(source: source) {
+            parseBookInfo(raw: fetched.raw, source: source, fallback: result,
+                          collector: IssueCollector(),
+                          baseURL: fetched.url).result
+        }
     }
 
     func tableOfContents(source: LegadoSource, bookURL: String) async throws -> [ChapterInfo] {
         let fetched = try await fetch(template: bookURL, source: source)
-        return parseTOC(raw: fetched.raw, source: source, collector: IssueCollector())
+        // 详情页先解析 tocUrl（相对链接以详情页为 base），
+        // tocUrl 指向别处时再取目录页，章节链接以目录页为 base。
+        let fallback = SearchResult(sourceId: source.bookSourceUrl,
+                                    sourceName: source.bookSourceName,
+                                    title: "", author: "", coverURL: "",
+                                    intro: "", bookURL: fetched.url,
+                                    sources: [])
+        let tocURL = await parseOffCooperative(source: source) {
+            parseBookInfo(raw: fetched.raw, source: source, fallback: fallback,
+                          collector: IssueCollector(),
+                          baseURL: fetched.url).tocURL
+        }
+        if !tocURL.isEmpty, tocURL != fetched.url {
+            let tocFetch = try await fetch(template: tocURL, source: source)
+            let chapters = await parseOffCooperative(source: source) {
+                parseTOC(raw: tocFetch.raw, source: source,
+                         collector: IssueCollector(), baseURL: tocFetch.url)
+            }
+            if !chapters.isEmpty { return chapters }
+        }
+        return await parseOffCooperative(source: source) {
+            parseTOC(raw: fetched.raw, source: source,
+                     collector: IssueCollector(), baseURL: fetched.url)
+        }
+    }
+
+    /// B6：含 @js 的解析（JS + 同步 ajax）整体放每源串行队列，
+    /// 不占 Swift 并发协作线程；纯规则源直接同步解析。
+    func parseOffCooperative<T: Sendable>(source: LegadoSource,
+                                          _ work: @escaping @Sendable () -> T) async -> T {
+        let needsJS = (source.jsLib?.isEmpty == false)
+            || source.allRuleText.contains("@js")
+            || source.allRuleText.contains("<js>")
+            || source.allRuleText.contains("java.")
+        guard needsJS else { return work() }
+        let queue = DispatchQueue(label: "mohai.js.\(source.bookSourceUrl)")
+        return await withCheckedContinuation { continuation in
+            queue.async { continuation.resume(returning: work()) }
+        }
     }
 
     /// 正文 + nextContentUrl 最多翻 3 页合并。
@@ -353,8 +413,11 @@ struct LegadoEngine: SourceEngineProtocol {
         var followed = 0
         while let current = url, followed <= 3 {
             let fetched = try await fetch(template: current, source: source)
-            let parsed = parseContent(raw: fetched.raw, source: source,
-                                      collector: IssueCollector())
+            let parsed = await parseOffCooperative(source: source) {
+                parseContent(raw: fetched.raw, source: source,
+                             collector: IssueCollector(),
+                             baseURL: fetched.url)
+            }
             if !parsed.text.isEmpty { pages.append(parsed.text) }
             url = parsed.nextURL
             followed += 1
@@ -434,11 +497,21 @@ struct LegadoEngine: SourceEngineProtocol {
     /// 详情页可展示全部来源；新书追加。返回更新后的列表。
     static func merged(_ results: [SearchResult],
                        adding item: SearchResult) -> [SearchResult] {
-        var results = results
+        var copy = results
+        var index: [String: Int] = [:]
+        for (i, r) in copy.enumerated() {
+            index[mergeKey(title: r.title, author: r.author)] = i
+        }
+        merged(into: &copy, index: &index, adding: item)
+        return copy
+    }
+
+    /// O(1) 合并：mergeKey→下标索引由调用方维护。
+    static func merged(into results: inout [SearchResult],
+                       index: inout [String: Int],
+                       adding item: SearchResult) {
         let key = mergeKey(title: item.title, author: item.author)
-        if let index = results.firstIndex(where: {
-            mergeKey(title: $0.title, author: $0.author) == key
-        }) {
+        if let index = index[key] {
             var existing = results[index]
             for ref in item.sources where !existing.sources.contains(ref) {
                 existing.sources.append(ref)
@@ -452,9 +525,9 @@ struct LegadoEngine: SourceEngineProtocol {
             }
             results[index] = existing
         } else {
+            index[key] = results.count
             results.append(item)
         }
-        return results
     }
 
     func debug(source: LegadoSource, keyword: String) async -> [(step: String, raw: String)] {
@@ -483,7 +556,8 @@ struct LegadoEngine: SourceEngineProtocol {
             let searchFetch = try await fetch(template: searchUrl, source: source,
                                               keyword: keyword, page: 1)
             let results = parseSearch(raw: searchFetch.raw, source: source,
-                                      keyword: keyword, page: 1, collector: collector)
+                                      keyword: keyword, page: 1, collector: collector,
+                                      baseURL: searchFetch.url)
             steps.append(step("1 · 搜索列表", searchFetch, fields: [
                 ("结果数", "\(results.count)"),
                 ("第一条", results.first.map { "\($0.title) / \($0.author)" } ?? "无"),
@@ -493,7 +567,8 @@ struct LegadoEngine: SourceEngineProtocol {
 
             let infoFetch = try await fetch(template: first.bookURL, source: source)
             let info = parseBookInfo(raw: infoFetch.raw, source: source,
-                                     fallback: first, collector: collector)
+                                     fallback: first, collector: collector,
+                                     baseURL: infoFetch.url)
             steps.append(step("2 · 书籍详情", infoFetch, fields: [
                 ("书名", info.result.title),
                 ("tocUrl", info.tocURL),
@@ -501,7 +576,7 @@ struct LegadoEngine: SourceEngineProtocol {
 
             let tocFetch = try await fetch(template: info.tocURL, source: source)
             let chapters = parseTOC(raw: tocFetch.raw, source: source,
-                                    collector: collector)
+                                    collector: collector, baseURL: tocFetch.url)
             steps.append(step("3 · 目录", tocFetch, fields: [
                 ("章节数", "\(chapters.count)"),
                 ("第一章", chapters.first?.title ?? "无"),
@@ -511,7 +586,8 @@ struct LegadoEngine: SourceEngineProtocol {
 
             let contentFetch = try await fetch(template: chapter.url, source: source)
             let content = parseContent(raw: contentFetch.raw, source: source,
-                                       collector: collector)
+                                       collector: collector,
+                                       baseURL: contentFetch.url)
             steps.append(step("4 · 正文", contentFetch, fields: [
                 ("正文长度", "\(content.text.count) 字"),
                 ("正文预览", String(content.text.prefix(200))),
