@@ -101,8 +101,6 @@ struct SourceManagerView: View {
 /// 书源详情：兼容性报告 + 单源调试入口。
 struct SourceDetailView: View {
     let source: BookSource
-    @State private var debugKeyword = ""
-    @State private var debugOutput: [(step: String, raw: String)] = []
 
     var body: some View {
         List {
@@ -125,28 +123,10 @@ struct SourceDetailView: View {
                 }
             }
             Section("单源调试") {
-                HStack {
-                    TextField("输入关键词", text: $debugKeyword)
-                    Button("调试") {
-                        Task {
-                            let engine = StubSourceEngine()
-                            let legado = (try? JSONDecoder().decode(
-                                LegadoSource.self,
-                                from: Data(source.rawJSON.utf8)))
-                                ?? LegadoSource(bookSourceUrl: source.id,
-                                                bookSourceName: source.name)
-                            debugOutput = await engine.debug(source: legado,
-                                                             keyword: debugKeyword)
-                        }
-                    }
-                    .disabled(debugKeyword.isEmpty)
-                }
-                ForEach(debugOutput, id: \.step) { item in
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(item.step).font(.caption.weight(.semibold))
-                        Text(item.raw).font(.caption.monospaced())
-                            .foregroundStyle(.secondary)
-                    }
+                NavigationLink {
+                    SourceDebugView(source: source)
+                } label: {
+                    Label("输入关键词逐步调试", systemImage: "stethoscope")
                 }
             }
         }

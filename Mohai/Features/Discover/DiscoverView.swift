@@ -132,7 +132,6 @@ struct DiscoverView: View {
     }
 
     /// 多源并发搜索：TaskGroup 并发、结果流式追加、同书多源合并。
-    /// 第一版引擎为空实现，这里先把并发与合并的骨架跑通，假数据演示流式追加。
     private func search() async {
         let key = keyword.trimmingCharacters(in: .whitespaces)
         guard !key.isEmpty else { return }
@@ -141,21 +140,43 @@ struct DiscoverView: View {
         results = []
         defer { isSearching = false }
 
-        let engine = StubSourceEngine()
-        _ = engine // 下一版：for await result in 并发搜索流 { merge(result) }
+        let legadoSources: [LegadoSource] = enabledSources.compactMap {
+            try? JSONDecoder().decode(LegadoSource.self, from: Data($0.rawJSON.utf8))
+        }
+        guard !legadoSources.isEmpty else {
+            errorMessage = "还没有可用书源，先去导入一个"
+            return
+        }
+        let engine = LegadoEngine()
+        var failures = 0
+        await withTaskGroup(of: [SearchResult].self) { group in
+            for source in legadoSources {
+                group.addTask {
+                    (try? await engine.search(source: source, keyword: key, page: 1)) ?? []
+                }
+            }
+            for await batch in group {
+                if batch.isEmpty { failures += 1 }
+                for item in batch {
+                    withAnimation(Motion.standard) { merge(item) }
+                }
+            }
+        }
+        if results.isEmpty {
+            errorMessage = failures == legadoSources.count
+                ? "所有书源都没搜到，检查书源或换个关键词"
+                : "没搜到相关书籍"
+        }
+    }
 
-        // 假数据：模拟流式返回
-        let demo: [SearchResult] = [
-            SearchResult(sourceId: "a", sourceName: "示例书源 A", title: "\(key)外传",
-                         author: "佚名", coverURL: "", intro: "演示结果，引擎接入后替换为真实搜索。",
-                         bookURL: "demo://1", otherSourceCount: 2),
-            SearchResult(sourceId: "b", sourceName: "示例书源 B", title: "\(key)纪事",
-                         author: "佚名", coverURL: "", intro: "同书多源会自动合并成一条，显示来源数。",
-                         bookURL: "demo://2"),
-        ]
-        for item in demo {
-            try? await Task.sleep(for: .milliseconds(450))
-            withAnimation(Motion.standard) { results.append(item) }
+    /// 同书多源合并：书名+作者相同合并成一条，累计来源数。
+    private func merge(_ item: SearchResult) {
+        if let idx = results.firstIndex(where: {
+            $0.title == item.title && $0.author == item.author
+        }) {
+            results[idx].otherSourceCount += 1
+        } else {
+            results.append(item)
         }
     }
 }

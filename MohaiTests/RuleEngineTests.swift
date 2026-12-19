@@ -1,0 +1,221 @@
+import XCTest
+@testable import Mohai
+
+/// 第一层引擎单测：5 种书源结构，全部同步解析，不碰网络。
+final class RuleEngineTests: XCTestCase {
+    let engine = LegadoEngine()
+
+    private func source(_ json: String) throws -> LegadoSource {
+        try JSONDecoder().decode(LegadoSource.self, from: Data(json.utf8))
+    }
+
+    // MARK: 1. 纯 CSS 源（@css: + 定位符混合写法在混合源里测）
+
+    func testPureCSSSource() throws {
+        let src = try source("""
+        {"bookSourceUrl":"https://css.example.com","bookSourceName":"CSS源",
+         "searchUrl":"/search?q={{key}}&p={{page}}",
+         "ruleSearch":{"bookList":"@css:ul.books > li",
+                       "name":"@css:a.title@text",
+                       "author":"@css:span.author@ownText",
+                       "bookUrl":"@css:a.title@href",
+                       "coverUrl":"@css:img@src"},
+         "ruleToc":{"chapterList":"@css:div.toc a",
+                    "chapterName":"@css:a@text",
+                    "chapterUrl":"@css:a@href"},
+         "ruleContent":{"content":"@css:div#content@html",
+                        "nextContentUrl":"@css:a.next@href"}}
+        """)
+        let html = """
+        <ul class="books">
+          <li><img src="/cover/1.jpg"><a class="title" href="/book/1">山海拾遗录</a>
+              <span class="author">沈砚秋</span></li>
+          <li><img src="/cover/2.jpg"><a class="title" href="/book/2">长夜有光</a>
+              <span class="author">顾临渊</span></li>
+        </ul>
+        """
+        let collector = IssueCollector()
+        let results = engine.parseSearch(raw: html, source: src, keyword: "山海",
+                                         page: 1, collector: collector)
+        XCTAssertEqual(results.count, 2)
+        XCTAssertEqual(results[0].title, "山海拾遗录")
+        XCTAssertEqual(results[0].author, "沈砚秋")
+        XCTAssertEqual(results[0].bookURL, "https://css.example.com/book/1")
+        XCTAssertEqual(results[0].coverURL, "https://css.example.com/cover/1.jpg")
+
+        let toc = engine.parseTOC(
+            raw: "<div class=\"toc\"><a href=\"/c/1\">第一章</a><a href=\"/c/2\">第二章</a></div>",
+            source: src, collector: collector)
+        XCTAssertEqual(toc.map(\.title), ["第一章", "第二章"])
+        XCTAssertEqual(toc[1].url, "https://css.example.com/c/2")
+
+        let content = engine.parseContent(
+            raw: "<div id=\"content\">第一段<br>第二段</div><a class=\"next\" href=\"/c/1_2\">下一页</a>",
+            source: src, collector: collector)
+        XCTAssertTrue(content.text.contains("第一段"))
+        XCTAssertEqual(content.nextURL, "https://css.example.com/c/1_2")
+    }
+
+    // MARK: 2. 纯 JSONPath 源
+
+    func testPureJSONPathSource() throws {
+        let src = try source("""
+        {"bookSourceUrl":"https://api.example.com","bookSourceName":"JSON源",
+         "searchUrl":"/api/search?key={{key}}",
+         "ruleSearch":{"bookList":"@json:$.data.list[*]",
+                       "name":"@json:$.title",
+                       "author":"@json:$.author.name",
+                       "bookUrl":"@json:$.url",
+                       "intro":"$.intro"},
+         "ruleToc":{"chapterList":"$.chapters[*]",
+                    "chapterName":"$.name",
+                    "chapterUrl":"$.link"},
+         "ruleContent":{"content":"$.content",
+                        "nextContentUrl":"$.next"}}
+        """)
+        let json = """
+        {"data":{"list":[
+          {"title":"雾桥镇","author":{"name":"白鹭洲"},"url":"https://api.example.com/b/9","intro":"雾起时"},
+          {"title":"人间烟火集","author":{"name":"苏小满"},"url":"https://api.example.com/b/10","intro":"市井"}
+        ]}}
+        """
+        let collector = IssueCollector()
+        let results = engine.parseSearch(raw: json, source: src, keyword: "雾",
+                                         page: 1, collector: collector)
+        XCTAssertEqual(results.count, 2)
+        XCTAssertEqual(results[0].author, "白鹭洲")
+        XCTAssertEqual(results[1].intro, "市井")
+
+        let toc = engine.parseTOC(
+            raw: "{\"chapters\":[{\"name\":\"楔子\",\"link\":\"/ch/0\"}]}",
+            source: src, collector: collector)
+        XCTAssertEqual(toc.first?.title, "楔子")
+
+        let content = engine.parseContent(
+            raw: "{\"content\":\"正文在此\",\"next\":null}",
+            source: src, collector: collector)
+        XCTAssertEqual(content.text, "正文在此")
+        XCTAssertNil(content.nextURL)
+    }
+
+    // MARK: 3. 混合源（定位符 + 索引 + &&/|| + ##净化##）
+
+    func testMixedSource() throws {
+        let src = try source("""
+        {"bookSourceUrl":"https://mix.example.com","bookSourceName":"混合源",
+         "searchUrl":"/s/{{key}}/{{page}}",
+         "ruleSearch":{"bookList":"class.book-list@tag.li[0:2]",
+                       "name":"tag.a.0@text",
+                       "author":"class.meta@children.0@text||class.author@text",
+                       "intro":"class.intro@text##\\\\s+## ",
+                       "bookUrl":"tag.a.-1@href"},
+         "ruleContent":{"content":"id.content@text",
+                        "nextContentUrl":"text.下一页@href"}}
+        """)
+        let html = """
+        <ul class="book-list">
+          <li><a href="/b/1">星尘远征队</a>
+              <div class="meta"><span>陆星河</span><span>科幻</span></div>
+              <p class="intro">最后一艘   远征舰</p>
+              <a href="/b/1/read">开始阅读</a></li>
+          <li><a href="/b/2">青梅煮酒</a>
+              <div class="meta"><span>温如玉</span></div>
+              <p class="intro">江湖夜雨</p>
+              <a href="/b/2/read">开始阅读</a></li>
+          <li><a href="/b/3">不该出现</a></li>
+        </ul>
+        """
+        let collector = IssueCollector()
+        let results = engine.parseSearch(raw: html, source: src, keyword: "星",
+                                         page: 1, collector: collector)
+        XCTAssertEqual(results.count, 2)                 // [0:2] 切片
+        XCTAssertEqual(results[0].title, "星尘远征队")    // tag.a.0
+        XCTAssertEqual(results[0].author, "陆星河")       // children.0，|| 首选命中
+        XCTAssertEqual(results[0].bookURL, "https://mix.example.com/b/1/read") // tag.a.-1
+        XCTAssertFalse(results[0].intro.contains("   ")) // ##净化##
+
+        let content = engine.parseContent(
+            raw: "<div id=\"content\">正文</div><a href=\"/next\">下一页</a>",
+            source: src, collector: collector)
+        XCTAssertEqual(content.nextURL, "https://mix.example.com/next") // text.定位符
+    }
+
+    // MARK: 4. 缺字段源（字段独立容错，不崩整条链路）
+
+    func testMissingFieldsSource() throws {
+        let src = try source("""
+        {"bookSourceUrl":"https://lack.example.com","bookSourceName":"缺字段源",
+         "searchUrl":"/search?key={{key}}",
+         "ruleSearch":{"bookList":"class.item",
+                       "name":"tag.a@text"}}
+        """)
+        let html = """
+        <div class="item"><a href="/b/1">只有书名</a></div>
+        <div class="item"><span>没有书名链接</span></div>
+        """
+        let collector = IssueCollector()
+        let results = engine.parseSearch(raw: html, source: src, keyword: "x",
+                                         page: 1, collector: collector)
+        XCTAssertEqual(results.count, 1)
+        XCTAssertEqual(results[0].title, "只有书名")
+        XCTAssertEqual(results[0].author, "")
+        XCTAssertTrue(collector.issues.contains { $0.field == "ruleSearch.author" })
+    }
+
+    // MARK: 5. @js 源（标记部分兼容，不崩溃）
+
+    func testJSSourceMarkedPartial() throws {
+        let src = try source("""
+        {"bookSourceUrl":"https://js.example.com","bookSourceName":"JS源",
+         "searchUrl":"/search?key={{key}}",
+         "ruleSearch":{"bookList":"class.item",
+                       "name":"tag.a@text",
+                       "bookUrl":"@js:result.replace('a','b')"},
+         "ruleContent":{"content":"@js:java.base64Decode(result)"}}
+        """)
+        // 兼容性检查应标记
+        let issues = CompatibilityChecker.check(src)
+        XCTAssertTrue(issues.contains { $0.field == "ruleContent.content" })
+
+        // 解析时字段失败记 issue，链路不崩
+        let collector = IssueCollector()
+        let results = engine.parseSearch(
+            raw: "<div class=\"item\"><a href=\"/b/1\">某书</a></div>",
+            source: src, keyword: "x", page: 1, collector: collector)
+        XCTAssertEqual(results.count, 1)
+        XCTAssertEqual(results[0].bookURL, "")
+        XCTAssertTrue(collector.issues.contains { $0.field == "ruleSearch.bookUrl" })
+
+        let content = engine.parseContent(raw: "<div>正文</div>", source: src,
+                                          collector: collector)
+        XCTAssertEqual(content.text, "")
+    }
+
+    // MARK: URL 补全与变量
+
+    func testURLResolver() {
+        XCTAssertEqual(
+            URLResolver.resolve("/book/1", base: "https://a.example.com")?.absoluteString,
+            "https://a.example.com/book/1")
+        XCTAssertEqual(
+            URLResolver.resolve("search?q={{key}}&p={{page}}",
+                                base: "https://a.example.com/root/",
+                                keyword: "山海", page: 2)?.absoluteString,
+            "https://a.example.com/root/search?q=山海&p=2")
+    }
+
+    func testRequestHeadersAndPost() throws {
+        let src = try source("""
+        {"bookSourceUrl":"https://h.example.com","bookSourceName":"头源",
+         "header":"{\\"User-Agent\\":\\"CustomUA/1.0\\",\\"Referer\\":\\"https://h.example.com/\\"}",
+         "searchUrl":"/api/search,{\"method\":\"POST\",\"body\":\"key={{key}}&page={{page}}\"}"}
+        """)
+        let request = engine.makeRequest(template: src.searchUrl!, source: src,
+                                         keyword: "test", page: 3)
+        XCTAssertEqual(request?.httpMethod, "POST")
+        XCTAssertEqual(request?.value(forHTTPHeaderField: "User-Agent"), "CustomUA/1.0")
+        XCTAssertEqual(request?.value(forHTTPHeaderField: "Referer"), "https://h.example.com/")
+        XCTAssertEqual(String(data: request?.httpBody ?? Data(), encoding: .utf8),
+                       "key=test&page=3")
+    }
+}
