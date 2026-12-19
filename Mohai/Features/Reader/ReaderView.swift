@@ -1195,3 +1195,21 @@ struct PageModeSegmented: View {
         .frame(height: 36)
     }
 }
+
+/// 关掉系统侧滑返回（阅读页内右滑是翻上一页，不是退出）。
+struct NavigationPopDisabler: UIViewControllerRepresentable {
+    func makeUIViewController(context: Context) -> UIViewController {
+        UIViewController()
+    }
+    func updateUIViewController(_ vc: UIViewController, context: Context) {
+        DispatchQueue.main.async {
+            vc.navigationController?.interactivePopGestureRecognizer?
+                .isEnabled = false
+        }
+    }
+    static func dismantleUIViewController(_ vc: UIViewController,
+                                          coordinator: ()) {
+        vc.navigationController?.interactivePopGestureRecognizer?
+            .isEnabled = true
+    }
+}
