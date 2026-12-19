@@ -43,7 +43,7 @@ struct ReaderView: View {
     @State private var landOnLastPage = false        // 跨章后退落末页
     @State private var scrollInitial: Double         // 滚动模式初始位置
     @State private var lastChapterChange = Date.distantPast  // 滚动跨章防抖
-    @State private var measuredTextSize: CGSize = .zero  // 实测整页尺寸（含 padding）
+    @State private var measuredTextSize: CGSize = .zero  // 实测文字框尺寸（已扣 padding）
     @Namespace private var glassNamespace
 
     init(book: Book) {
@@ -430,12 +430,11 @@ struct ReaderView: View {
         if let cached = pageCache[key] {
             pages = cached
         } else {
-            let pageSize = (measuredTextSize.width > 60
-                            && measuredTextSize.height > 60)
-                ? CGSize(width: measuredTextSize.width - 44,
-                         height: measuredTextSize.height - 56 - 2)
-                : CGSize(width: max(60, size.width - 44),
-                         height: max(60, size.height - 56))
+            let pageSize = (measuredTextSize.width > 80
+                            && measuredTextSize.height > 80)
+                ? measuredTextSize
+                : CGSize(width: max(80, size.width - 44),
+                         height: max(80, size.height - 56))
             pages = ReaderPaginator.paginate(
                 title: chapterTitle, body: bodyText, size: pageSize,
                 typography: typography, foreground: UIColor(theme.foreground))

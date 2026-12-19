@@ -29,6 +29,14 @@ struct ReaderTextView: UIViewRepresentable {
     func makeUIView(context: Context) -> UITextView {
         let view = UITextView()
         _ = view.layoutManager   // 强制 TextKit 1，与分页器 NSLayoutManager 一致
+        view.isScrollEnabled = scrollable   // makeUIView 里就要设，不能只在 updateUIView
+        view.textContainer.widthTracksTextView = true
+        view.textContainer.heightTracksTextView = false
+        view.textContainer.lineBreakMode = .byWordWrapping
+        view.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        view.setContentHuggingPriority(.defaultLow, for: .vertical)
+        view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        view.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
         view.isEditable = false
         view.isSelectable = true
         view.backgroundColor = .clear
@@ -58,6 +66,11 @@ struct ReaderTextView: UIViewRepresentable {
 
     func updateUIView(_ view: UITextView, context: Context) {
         view.isScrollEnabled = scrollable
+        if !scrollable {
+            view.textContainer.size = CGSize(
+                width: view.bounds.width, height: .greatestFiniteMagnitude)
+            view.contentOffset = .zero
+        }
         if view.attributedText != attributedText {
             let offset = view.contentOffset
             view.attributedText = attributedText
@@ -137,6 +150,7 @@ struct CurlPageView: UIViewControllerRepresentable {
             transitionStyle: .pageCurl,
             navigationOrientation: .horizontal,
             options: [.spineLocation: UIPageViewController.SpineLocation.min.rawValue])
+        controller.view.backgroundColor = .clear
         controller.dataSource = context.coordinator
         controller.delegate = context.coordinator
         context.coordinator.parent = self
@@ -202,6 +216,7 @@ struct CurlPageView: UIViewControllerRepresentable {
             let host = ReaderPageHostingController(rootView: view)
             host.pageIndex = index
             host.view.backgroundColor = .clear
+            host.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             return host
         }
 
@@ -262,28 +277,39 @@ final class ReaderPageHostingController: UIHostingController<ReaderPageView> {
 }
 
 /// 单页视图：三种翻页模式共用。
+/// 必须用 GeometryReader 给出确定尺寸再 frame 锁死：UITextView 在
+/// UIHostingController 里测量时拿到不受限宽度，会按自然宽度撑开被裁。
 struct ReaderPageView: View {
     let attributedText: NSAttributedString
     var background: Color
     var onSelection: ((ReaderSelectionAction, String) -> Void)? = nil
     var onEdgeTap: ((Int) -> Void)? = nil
-    /// 实测文字框尺寸（含 padding 的整页尺寸），供分页器对齐真实渲染框。
+    /// 实测文字框尺寸（已扣 padding），供分页器对齐真实渲染框。
     var onMeasure: ((CGSize) -> Void)? = nil
 
     var body: some View {
-        ZStack {
-            background.ignoresSafeArea()
-            ReaderTextView(attributedText: attributedText,
-                           onSelection: onSelection, onEdgeTap: onEdgeTap)
-                .frame(maxWidth: .infinity, maxHeight: .infinity,
-                       alignment: .topLeading)
-                .padding(.horizontal, 22)
-                .padding(.vertical, 28)
-                .background(GeometryReader { g in
-                    Color.clear
-                        .onAppear { onMeasure?(g.size) }
-                        .onChange(of: g.size) { _, s in onMeasure?(s) }
-                })
+        GeometryReader { geo in
+            let w = max(80, geo.size.width - 44)
+            let h = max(80, geo.size.height - 56)
+            ZStack(alignment: .topLeading) {
+                background.ignoresSafeArea()
+                ReaderTextView(attributedText: attributedText,
+                               onSelection: onSelection,
+                               onEdgeTap: onEdgeTap)
+                    .frame(width: w, height: h, alignment: .topLeading)
+                    .clipped()
+                    .padding(.horizontal, 22)
+                    .padding(.vertical, 28)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity,
+                           alignment: .topLeading)
+                    .onAppear { onMeasure?(CGSize(width: w, height: h)) }
+                    .onChange(of: w) { _, _ in
+                        onMeasure?(CGSize(width: w, height: h))
+                    }
+                    .onChange(of: h) { _, _ in
+                        onMeasure?(CGSize(width: w, height: h))
+                    }
+            }
         }
     }
 }
