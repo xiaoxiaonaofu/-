@@ -624,7 +624,7 @@ struct ReaderView: View {
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6)
                             .frame(maxWidth: menuTab == nil ? 292 : .infinity)
-                            .glassEffect(.regular.interactive(),
+                            .glassEffect(.clear.interactive(),
                                          in: Capsule(style: .continuous))
                             .glassEffectID("reader-menu", in: glassNamespace)
                             .glassEffectTransition(.matchedGeometry)
@@ -1103,7 +1103,7 @@ struct PageModeSegmented: View {
             ZStack(alignment: .topLeading) {
                 Capsule(style: .continuous)
                     .fill(Color.black.opacity(isDark ? 0.22 : 0.055))
-                    .frame(width: trackW, height: 36)
+                    .frame(width: trackW, height: 44)
                 HStack(spacing: 0) {
                     ForEach(items, id: \.1) { item in
                         Text(item.0)
@@ -1111,7 +1111,7 @@ struct PageModeSegmented: View {
                                 pageMode == item.1 ? .semibold : .regular))
                             .foregroundStyle(pageMode == item.1
                                              ? Color.primary : Color.secondary)
-                            .frame(width: segW, height: 36)
+                            .frame(width: segW, height: 44)
                     }
                 }
                 .padding(.horizontal, 3)
@@ -1119,7 +1119,7 @@ struct PageModeSegmented: View {
                 pill(width: segW)
                     .scaleEffect(x: stretch,
                                  y: max(0.9, 2 - stretch), anchor: .center)
-                    .offset(x: centerX - segW / 2, y: 2)
+                    .offset(x: centerX - segW / 2, y: 3)
                     .allowsHitTesting(false)
             }
             .contentShape(Capsule(style: .continuous))
@@ -1148,7 +1148,7 @@ struct PageModeSegmented: View {
                         }
                     })
         }
-        .frame(height: 36)
+        .frame(height: 44)
     }
 
     @ViewBuilder
@@ -1156,8 +1156,8 @@ struct PageModeSegmented: View {
         if #available(iOS 26.0, *) {
             GlassEffectContainer(spacing: 0) {
                 Color.clear
-                    .frame(width: width, height: 32)
-                    .glassEffect(.regular.interactive(),
+                    .frame(width: width, height: 38)
+                    .glassEffect(.clear.interactive(),
                                  in: Capsule(style: .continuous))
                     .overlay(Capsule(style: .continuous)
                         .strokeBorder(Color.white.opacity(isDark ? 0.35 : 0.8),
