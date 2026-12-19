@@ -201,14 +201,14 @@ final class RuleEngineTests: XCTestCase {
             URLResolver.resolve("search?q={{key}}&p={{page}}",
                                 base: "https://a.example.com/root/",
                                 keyword: "山海", page: 2)?.absoluteString,
-            "https://a.example.com/root/search?q=山海&p=2")
+            "https://a.example.com/root/search?q=%E5%B1%B1%E6%B5%B7&p=2")
     }
 
     func testRequestHeadersAndPost() throws {
         let src = try source("""
         {"bookSourceUrl":"https://h.example.com","bookSourceName":"头源",
          "header":"{\\"User-Agent\\":\\"CustomUA/1.0\\",\\"Referer\\":\\"https://h.example.com/\\"}",
-         "searchUrl":"/api/search,{\"method\":\"POST\",\"body\":\"key={{key}}&page={{page}}\"}"}
+         "searchUrl":"/api/search,{\\\"method\\\":\\\"POST\\\",\\\"body\\\":\\\"key={{key}}&page={{page}}\\\"}"}
         """)
         let request = engine.makeRequest(template: src.searchUrl!, source: src,
                                          keyword: "test", page: 3)

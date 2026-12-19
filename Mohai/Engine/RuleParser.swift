@@ -226,7 +226,10 @@ struct RuleEngine {
         }
 
         var matched: [HTMLNode] = []
-        if body == "children" {
+        if body == "children" || body.hasPrefix("children.") {
+            if indexSpec == nil, body.hasPrefix("children.") {
+                indexSpec = String(body.dropFirst("children.".count))
+            }
             matched = nodes.flatMap(\.elementChildren)
         } else if body.hasPrefix("class.") || body.hasPrefix("id.")
                     || body.hasPrefix("tag.") || body.hasPrefix("text.") {
@@ -309,6 +312,7 @@ struct RuleEngine {
 
     private func value(of node: HTMLNode, getter: String?) -> String {
         switch getter {
+        case "text", nil: return node.allText
         case "html", "content": return node.innerHTML
         case "ownText": return node.ownText
         case "href", "src":
@@ -320,7 +324,6 @@ struct RuleEngine {
                 return URLResolver.resolve(raw, base: baseURL)?.absoluteString ?? raw
             }
             return raw
-        default: return node.allText
         }
     }
 
