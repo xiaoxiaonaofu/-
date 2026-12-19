@@ -1267,6 +1267,29 @@ struct PageModeSegmented: View {
         }
         .frame(height: 36)
     }
+    /// 平时白胶囊，拖动时放大变液态玻璃（同系统标签栏）。
+    @ViewBuilder
+    private func pill(width: CGFloat) -> some View {
+        if isDragging, #available(iOS 26.0, *) {
+            GlassEffectContainer(spacing: 0) {
+                Color.clear
+                    .frame(width: width, height: 30)
+                    .glassEffect(.clear.interactive(),
+                                 in: Capsule(style: .continuous))
+                    .overlay(Capsule(style: .continuous)
+                        .strokeBorder(Color.white.opacity(isDark ? 0.35 : 0.8),
+                                      lineWidth: 0.75))
+            }
+        } else {
+            Capsule(style: .continuous)
+                .fill(Color.white.opacity(isDark ? 0.20 : 0.72))
+                .overlay(Capsule(style: .continuous)
+                    .strokeBorder(Color.white.opacity(isDark ? 0.28 : 0.65),
+                                  lineWidth: 0.5))
+                .shadow(color: .black.opacity(0.10), radius: 3, y: 1)
+                .frame(width: width, height: 30)
+        }
+    }
 }
 
 /// 关掉系统侧滑返回（阅读页内右滑是翻上一页，不是退出）。
@@ -1301,29 +1324,5 @@ struct NavigationPopDisabler: UIViewControllerRepresentable {
     static func dismantleUIViewController(_ vc: UIViewController,
                                           coordinator: ()) {
         DispatchQueue.main.async { setPopEnabled(true) }
-    }
-
-    /// 平时白胶囊，拖动时放大变液态玻璃（同系统标签栏）。
-    @ViewBuilder
-    private func pill(width: CGFloat) -> some View {
-        if isDragging, #available(iOS 26.0, *) {
-            GlassEffectContainer(spacing: 0) {
-                Color.clear
-                    .frame(width: width, height: 30)
-                    .glassEffect(.clear.interactive(),
-                                 in: Capsule(style: .continuous))
-                    .overlay(Capsule(style: .continuous)
-                        .strokeBorder(Color.white.opacity(isDark ? 0.35 : 0.8),
-                                      lineWidth: 0.75))
-            }
-        } else {
-            Capsule(style: .continuous)
-                .fill(Color.white.opacity(isDark ? 0.20 : 0.72))
-                .overlay(Capsule(style: .continuous)
-                    .strokeBorder(Color.white.opacity(isDark ? 0.28 : 0.65),
-                                  lineWidth: 0.5))
-                .shadow(color: .black.opacity(0.10), radius: 3, y: 1)
-                .frame(width: width, height: 30)
-        }
     }
 }
