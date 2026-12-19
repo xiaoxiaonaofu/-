@@ -742,7 +742,9 @@ struct ReaderView: View {
                 PageModeSegmented(pageMode: $pageMode, isDark: isDark)
             }
             Button("更多设置") { showSettings = true }
-                .font(.caption.weight(.medium))
+                .font(.subheadline.weight(.medium))
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .contentShape(Rectangle())
         }
         .padding(16)
     }
