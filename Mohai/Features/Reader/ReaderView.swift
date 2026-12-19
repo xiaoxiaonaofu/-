@@ -141,6 +141,13 @@ struct ReaderView: View {
                     Spacer()
                 }
                 if showMenu {
+                    // 菜单开时遮罩吸收点按/滑动，只关菜单不翻页
+                    Color.black.opacity(0.001)
+                        .ignoresSafeArea()
+                        .contentShape(Rectangle())
+                        .onTapGesture { closeMenu() }
+                        .gesture(DragGesture(minimumDistance: 10)
+                            .onEnded { _ in closeMenu() })
                     glassMenu
                         .padding(.horizontal, 16)
                         .padding(.bottom, 18)
@@ -280,7 +287,20 @@ struct ReaderView: View {
                 .id(chapterIndex)
                 .padding(.horizontal, 22)
                 .padding(.vertical, 28)
-        default:   // cover 覆盖翻页：横向位移 + 阴影
+        case "fade":
+            if pages.indices.contains(pageIndex) {
+                ReaderPageView(attributedText: pages[pageIndex],
+                               background: theme.background,
+                               onSelection: handleSelection,
+                               onEdgeTap: handleEdgeTap,
+                               onMeasure: handleMeasure,
+                               contentInsets: insets,
+                               tapMode: tapMode)
+                    .id(pageIndex)
+                    .transition(.opacity)
+            }
+        default:   // cover 覆盖 / slide 平移：整页跟手滑动
+            let isSlide = pageMode == "slide"
             ZStack {
                 if pages.indices.contains(pageIndex + 1) {
                     ReaderPageView(attributedText: pages[pageIndex + 1],
@@ -288,6 +308,7 @@ struct ReaderView: View {
                                    onMeasure: handleMeasure,
                                    contentInsets: insets,
                                    tapMode: tapMode)
+                        .offset(x: isSlide ? size.width + dragOffset : 0)
                 }
                 if pages.indices.contains(pageIndex) {
                     ReaderPageView(attributedText: pages[pageIndex],
@@ -300,24 +321,46 @@ struct ReaderView: View {
                         .offset(x: dragOffset)
                         .shadow(color: .black.opacity(0.25), radius: 12, x: -6)
                 }
+                if pages.indices.contains(pageIndex - 1), dragOffset > 0 {
+                    ReaderPageView(attributedText: pages[pageIndex - 1],
+                                   background: theme.background,
+                                   onMeasure: handleMeasure,
+                                   contentInsets: insets,
+                                   tapMode: tapMode)
+                        .offset(x: isSlide ? dragOffset - size.width
+                                           : dragOffset - size.width)
+                        .shadow(color: .black.opacity(0.25), radius: 12, x: 6)
+                }
             }
             .gesture(
                 DragGesture(minimumDistance: 24)
                     .onChanged { value in
-                        // 只跟手向左拖（下一页覆盖上来）；右拖回上一页给阻尼
-                        dragOffset = value.translation.width < 0
-                            ? value.translation.width
-                            : value.translation.width * 0.3
+                        guard !showMenu else { return }
+                        dragOffset = value.translation.width
                     }
                     .onEnded { value in
+                        guard !showMenu else { dragOffset = 0; return }
                         let threshold: CGFloat = 70
-                        withAnimation(Motion.standard) {
-                            if value.translation.width < -threshold {
-                                turnPage(1)
-                            } else if value.translation.width > threshold {
-                                turnPage(-1)
+                        if value.translation.width < -threshold {
+                            withAnimation(.easeOut(duration: 0.28)) {
+                                dragOffset = -size.width
                             }
-                            dragOffset = 0
+                            DispatchQueue.main.asyncAfter(
+                                deadline: .now() + 0.28) {
+                                turnPage(1)
+                                dragOffset = 0
+                            }
+                        } else if value.translation.width > threshold {
+                            withAnimation(.easeOut(duration: 0.28)) {
+                                dragOffset = size.width
+                            }
+                            DispatchQueue.main.asyncAfter(
+                                deadline: .now() + 0.28) {
+                                turnPage(-1)
+                                dragOffset = 0
+                            }
+                        } else {
+                            withAnimation(Motion.standard) { dragOffset = 0 }
                         }
                     })
         }
@@ -417,11 +460,17 @@ struct ReaderView: View {
         }
     }
 
+    private func closeMenu() {
+        withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) {
+            showMenu = false
+            menuTab = nil
+        }
+    }
+
     private func handleEdgeTap(_ zone: Int) {
         // 菜单开着时点外面只关菜单，不翻页
         if showMenu {
-            showMenu = false
-            menuTab = nil
+            closeMenu()
             return
         }
         if pageMode == "scroll" {
@@ -441,7 +490,11 @@ struct ReaderView: View {
     private func turnPage(_ delta: Int) {
         let next = pageIndex + delta
         if pages.indices.contains(next) {
-            pageIndex = next
+            if pageMode == "fade" {
+                withAnimation(.easeInOut(duration: 0.3)) { pageIndex = next }
+            } else {
+                pageIndex = next
+            }
         } else if delta > 0 {
             crossChapter(forward: true)
         } else if delta < 0 {
@@ -949,6 +1002,8 @@ struct ReaderView: View {
                             Picker("翻页方式", selection: $pageMode) {
                                 Label("仿真翻页", systemImage: "book.pages").tag("curl")
                                 Label("覆盖翻页", systemImage: "rectangle.on.rectangle").tag("cover")
+                                Label("平移翻页", systemImage: "arrow.left.arrow.right").tag("slide")
+                                Label("淡入翻页", systemImage: "circle.lefthalf.filled").tag("fade")
                                 Label("上下滚动", systemImage: "arrow.up.and.down").tag("scroll")
                             }
                             .pickerStyle(.inline)
@@ -1134,7 +1189,7 @@ struct PageModeSegmented: View {
     var isDark: Bool
     @State private var dragCenterX: CGFloat?
 
-    private let items = [("仿真", "curl"), ("覆盖", "cover"), ("滚动", "scroll")]
+    private let items = [("仿真", "curl"), ("覆盖", "cover"), ("平移", "slide"), ("淡入", "fade"), ("滚动", "scroll")]
     private var selectedIndex: Int {
         items.firstIndex { $0.1 == pageMode } ?? 0
     }
@@ -1142,7 +1197,7 @@ struct PageModeSegmented: View {
     var body: some View {
         GeometryReader { geo in
             let trackW = geo.size.width
-            let segW = (trackW - 6) / 3
+            let segW = (trackW - 6) / CGFloat(items.count)
             let centerX = dragCenterX
                 ?? (3 + segW * (CGFloat(selectedIndex) + 0.5))
             ZStack(alignment: .topLeading) {
@@ -1178,7 +1233,7 @@ struct PageModeSegmented: View {
                         response: 0.18, dampingFraction: 0.88)) {
                         dragCenterX = x
                     }
-                    let index = min(2, max(0, Int((x - 3) / segW)))
+                    let index = min(items.count - 1, max(0, Int((x - 3) / segW)))
                     if pageMode != items[index].1 {
                         pageMode = items[index].1
                         UIImpactFeedbackGenerator(style: .light)
@@ -1197,19 +1252,30 @@ struct PageModeSegmented: View {
 }
 
 /// 关掉系统侧滑返回（阅读页内右滑是翻上一页，不是退出）。
+/// 在 viewWillAppear 就关，避免刚进页面右滑先退出。
 struct NavigationPopDisabler: UIViewControllerRepresentable {
-    func makeUIViewController(context: Context) -> UIViewController {
-        UIViewController()
-    }
-    func updateUIViewController(_ vc: UIViewController, context: Context) {
-        DispatchQueue.main.async {
-            vc.navigationController?.interactivePopGestureRecognizer?
+    final class Controller: UIViewController {
+        override func viewWillAppear(_ animated: Bool) {
+            super.viewWillAppear(animated)
+            navigationController?.interactivePopGestureRecognizer?
                 .isEnabled = false
         }
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            navigationController?.interactivePopGestureRecognizer?
+                .isEnabled = false
+        }
+        override func viewWillDisappear(_ animated: Bool) {
+            super.viewWillDisappear(animated)
+            if isMovingFromParent {
+                navigationController?.interactivePopGestureRecognizer?
+                    .isEnabled = true
+            }
+        }
     }
-    static func dismantleUIViewController(_ vc: UIViewController,
-                                          coordinator: ()) {
+    func makeUIViewController(context: Context) -> Controller { Controller() }
+    func updateUIViewController(_ vc: Controller, context: Context) {
         vc.navigationController?.interactivePopGestureRecognizer?
-            .isEnabled = true
+            .isEnabled = false
     }
 }
