@@ -229,12 +229,14 @@ struct ReaderView: View {
         // 只有左边缘右滑才退出阅读页
         .background(NavigationPopDisabler())
         .overlay(alignment: .leading) {
-            Color.clear.frame(width: 20)
+            // 退出区收窄到 10pt 且要滑够远，避免和右滑翻页打架
+            Color.clear.frame(width: 10)
                 .contentShape(Rectangle())
                 .gesture(DragGesture(minimumDistance: 30)
                     .onEnded { value in
-                        if value.translation.width > 60,
-                           abs(value.translation.height) < 80 {
+                        if value.startLocation.x < 10,
+                           value.translation.width > 140,
+                           abs(value.translation.height) < 60 {
                             dismiss()
                         }
                     })

@@ -111,6 +111,11 @@ struct ReaderTextView: UIViewRepresentable {
 
         @objc func handlePagePan(_ gesture: UIPanGestureRecognizer) {
             guard let view = gesture.view else { return }
+            // 左边缘 10pt 是退出区，不参与翻页拖动
+            if gesture.state == .began,
+               gesture.location(in: view).x < 10 {
+                return
+            }
             let x = gesture.translation(in: view).x
             switch gesture.state {
             case .changed: onPageDrag?(x, false)
