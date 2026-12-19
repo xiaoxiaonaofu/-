@@ -1332,8 +1332,15 @@ final class PopBlocker: NSObject, UIGestureRecognizerDelegate {
 /// 全屏透明层 + UIKit pan，与翻页手势同时识别、互不拦截。
 struct ExitEdgeView: UIViewRepresentable {
     var onExit: () -> Void
+    final class EdgeView: UIView {
+        override func hitTest(_ point: CGPoint,
+                              with event: UIEvent?) -> UIView? {
+            // 只有最左 12pt 接收触摸，其余穿透给阅读页/菜单
+            point.x < 12 ? self : nil
+        }
+    }
     func makeUIView(context: Context) -> UIView {
-        let view = UIView()
+        let view = EdgeView()
         view.backgroundColor = .clear
         view.isUserInteractionEnabled = true
         let pan = UIPanGestureRecognizer(
