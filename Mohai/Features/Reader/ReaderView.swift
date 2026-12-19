@@ -1105,7 +1105,7 @@ struct PageModeSegmented: View {
             ZStack(alignment: .topLeading) {
                 Capsule(style: .continuous)
                     .fill(Color.black.opacity(isDark ? 0.22 : 0.055))
-                    .frame(width: trackW, height: 44)
+                    .frame(width: trackW, height: 56)
                 HStack(spacing: 0) {
                     ForEach(items, id: \.1) { item in
                         Text(item.0)
@@ -1113,7 +1113,7 @@ struct PageModeSegmented: View {
                                 pageMode == item.1 ? .semibold : .regular))
                             .foregroundStyle(pageMode == item.1
                                              ? Color.primary : Color.secondary)
-                            .frame(width: segW, height: 44)
+                            .frame(width: segW, height: 56)
                     }
                 }
                 .padding(.horizontal, 3)
@@ -1150,7 +1150,7 @@ struct PageModeSegmented: View {
                         }
                     })
         }
-        .frame(height: 44)
+        .frame(height: 56)
     }
 
     @ViewBuilder
@@ -1158,7 +1158,7 @@ struct PageModeSegmented: View {
         if #available(iOS 26.0, *) {
             GlassEffectContainer(spacing: 0) {
                 Color.clear
-                    .frame(width: width, height: 38)
+                    .frame(width: width, height: 50)
                     .glassEffect(.clear.interactive(),
                                  in: Capsule(style: .continuous))
                     .overlay(Capsule(style: .continuous)
