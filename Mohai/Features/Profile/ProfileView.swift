@@ -36,7 +36,11 @@ struct ProfileView: View {
                 }
 
                 Section("数据") {
-                    row("备份与同步", icon: "arrow.triangle.2.circlepath", note: "iCloud / WebDAV")
+                    NavigationLink {
+                        CloudSyncView()
+                    } label: {
+                        Label("iCloud 同步", systemImage: "icloud")
+                    }
                     row("缓存管理", icon: "internaldrive", note: "下一版")
                 }
 

@@ -21,6 +21,14 @@ struct RootView: View {
         // 系统原生玻璃底栏；滚动收起在 iOS 26+ 由系统处理。
         .tint(Color(hex: 0x2E5C6B))
         .preferredColorScheme(ReadingTheme.named(themeId).isDark ? .dark : .light)
-        .task { SampleData.seedIfNeeded(context) }
+        .task {
+            SampleData.seedIfNeeded(context)
+            // 启动自动同步一轮；云端变化时再同步（增量，只传变化的书）
+            CloudSync.shared.sync(context: context)
+        }
+        .onReceive(NotificationCenter.default.publisher(
+            for: NSUbiquitousKeyValueStore.didChangeExternallyNotification)) { _ in
+            CloudSync.shared.sync(context: context)
+        }
     }
 }
