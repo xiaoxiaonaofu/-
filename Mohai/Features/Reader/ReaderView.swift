@@ -138,6 +138,7 @@ struct ReaderView: View {
             preloadNextChapters()
         }
         .onAppear {
+            Self.registerImportedFonts()
             originalBrightness = UIScreen.main.brightness
             if brightness >= 0 { UIScreen.main.brightness = brightness }
             preloadNextChapters()
@@ -697,6 +698,19 @@ struct ReaderView: View {
         }
         .presentationDetents([.height(360), .medium, .large])
         .presentationDragIndicator(.visible)
+    }
+
+    /// 启动时重新注册已导入字体（注册是进程级的，重启后要再注册）。
+    static func registerImportedFonts() {
+        let directory = FileManager.default.urls(
+            for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Fonts", isDirectory: true)
+        let files = (try? FileManager.default.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: nil)) ?? []
+        for file in files {
+            var error: Unmanaged<CFError>?
+            CTFontManagerRegisterFontsForURL(file as CFURL, .process, &error)
+        }
     }
 
     /// 导入自定义字体：复制到 Documents/Fonts 并注册，记 PostScript 名。
