@@ -25,7 +25,8 @@ struct ReaderView: View {
     @AppStorage("tapMode") private var tapMode = "zones"   // zones / full
     @AppStorage("fontWeight") private var fontWeight = 0.3
     @AppStorage("customFontName") private var customFontName = ""
-    @AppStorage("pageMode") private var pageMode = "cover"   // curl / cover / scroll
+    @AppStorage("pageMode") private var pageMode = "cover"
+    @AppStorage("showReaderHUD") private var showReaderHUD = true   // curl / cover / scroll
     @AppStorage("chineseMode") private var chineseMode = "off"
     @AppStorage("readerBrightness") private var brightness = -1.0
 
@@ -127,12 +128,34 @@ struct ReaderView: View {
             : Double(pageIndex + 1) / Double(pages.count)
     }
 
+    private var hudPageText: String {
+        if pageMode == "scroll" {
+            return "\(Int((progress * 100).rounded()))%"
+        }
+        return "\(min(pageIndex + 1, max(pages.count, 1)))/\(max(pages.count, 1))"
+    }
+    private var hudBookPercent: String {
+        let total = max(chapters.count, 1)
+        let raw = (Double(chapterIndex) + progress) / Double(total)
+        return "\(Int((min(max(raw, 0), 1) * 100).rounded()))%"
+    }
+
     var body: some View {
         GeometryReader { geometry in
             ZStack(alignment: .bottom) {
                 theme.background.ignoresSafeArea()
                 readerContent(size: geometry.size,
                               insets: geometry.safeAreaInsets)
+                if showReaderHUD {
+                    ReaderHUD(chapterTitle: chapterTitle,
+                              chapterNumber: chapterIndex + 1,
+                              chapterTotal: max(chapters.count, 1),
+                              pageText: hudPageText,
+                              bookPercent: hudBookPercent,
+                              foreground: theme.foreground,
+                              isDark: theme.isDark,
+                              visible: !showMenu)
+                }
                 // 顶部边缘点击呼出菜单（全屏点击模式下靠它出菜单）
                 VStack {
                     Color.clear.frame(height: 56)
@@ -240,6 +263,7 @@ struct ReaderView: View {
         .onDisappear {
             UIScreen.main.brightness = originalBrightness
             saveProgress()
+            NavigationPopDisabler.setPopEnabled(true)
         }
         // 非仿真模式右滑不退出：关系统返回手势，
         // 只有左边缘右滑才退出阅读页
@@ -1043,6 +1067,10 @@ struct ReaderView: View {
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     default:
+                        Section("阅读状态栏") {
+                            Toggle("阅读状态栏（章节 / 页码 / 时间 / 电量）",
+                                   isOn: $showReaderHUD)
+                        }
                         Section("字号与行距") {
                             HStack {
                                 Text("字号")
@@ -1345,15 +1373,13 @@ final class PopBlocker: NSObject, UIGestureRecognizerDelegate {
         _ gestureRecognizer: UIGestureRecognizer) -> Bool { false }
 }
 
-/// 唯一退出手势：贴最左边缘（12pt 内）开始、右滑超过 160pt 才退出。
-/// 全屏透明层 + UIKit pan，与翻页手势同时识别、互不拦截。
+/// 唯一退出手势：左边缘 24pt 内起手右滑退出，其余穿透给翻页。
 struct ExitEdgeView: UIViewRepresentable {
     var onExit: () -> Void
     final class EdgeView: UIView {
         override func hitTest(_ point: CGPoint,
                               with event: UIEvent?) -> UIView? {
-            // 只有最左 12pt 接收触摸，其余穿透给阅读页/菜单
-            point.x < 12 ? self : nil
+            point.x < 24 ? self : nil
         }
     }
     func makeUIView(context: Context) -> UIView {
@@ -1365,46 +1391,48 @@ struct ExitEdgeView: UIViewRepresentable {
             action: #selector(Coordinator.handle(_:)))
         pan.delegate = context.coordinator
         pan.cancelsTouchesInView = false
+        pan.maximumNumberOfTouches = 1
         view.addGestureRecognizer(pan)
         context.coordinator.onExit = onExit
         return view
     }
     func updateUIView(_ view: UIView, context: Context) {
         context.coordinator.onExit = onExit
-        // 每次渲染（含切换翻页方式）都重新关系统侧滑返回，
-        // 防止 SwiftUI 导航把代理/开关重置回去
-        DispatchQueue.main.async {
-            NavigationPopDisabler.setPopEnabled(false)
-        }
     }
     func makeCoordinator() -> Coordinator { Coordinator() }
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         var onExit: (() -> Void)?
-        private var startX: CGFloat = .greatestFiniteMagnitude
+        private var fired = false
         @objc func handle(_ gesture: UIPanGestureRecognizer) {
             guard let view = gesture.view else { return }
+            let t = gesture.translation(in: view)
+            let startX = gesture.location(in: view).x - t.x
             switch gesture.state {
             case .began:
-                startX = gesture.location(in: view).x
-            case .ended:
-                let dx = gesture.translation(in: view).x
-                let dy = abs(gesture.translation(in: view).y)
-                if startX < 12, dx > 160, dy < 80 { onExit?() }
-                startX = .greatestFiniteMagnitude
+                fired = false
+            case .changed:
+                if !fired, startX < 24, t.x > 80, abs(t.y) < 60 {
+                    fired = true
+                    onExit?()
+                }
+            case .ended, .cancelled:
+                if !fired, startX < 24, t.x > 60, abs(t.y) < 60 {
+                    fired = true
+                    onExit?()
+                }
             default:
                 break
             }
         }
         func gestureRecognizer(
-            _ gestureRecognizer: UIGestureRecognizer,
+            _ g: UIGestureRecognizer,
             shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer)
             -> Bool { true }
         func gestureRecognizer(
-            _ gestureRecognizer: UIGestureRecognizer,
+            _ g: UIGestureRecognizer,
             shouldReceive touch: UITouch) -> Bool {
-            // 只接收贴左边缘开始的触摸，其余不参与
-            guard let view = gestureRecognizer.view else { return false }
-            return touch.location(in: view).x < 12
+            guard let view = g.view else { return false }
+            return touch.location(in: view).x < 24
         }
     }
 }
