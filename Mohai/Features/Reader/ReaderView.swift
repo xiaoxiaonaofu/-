@@ -141,14 +141,22 @@ struct ReaderView: View {
                     glassMenu
                         .padding(.horizontal, 16)
                         .padding(.bottom, 18)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                        .animation(Motion.standard, value: showMenu)
+                        .transition(.asymmetric(
+                            insertion: .scale(scale: 0.88, anchor: .bottom)
+                                .combined(with: .opacity)
+                                .combined(with: .offset(y: 24)),
+                            removal: .scale(scale: 0.92, anchor: .bottom)
+                                .combined(with: .opacity)
+                                .combined(with: .offset(y: 16))))
                 }
                 if let toast {
                     GlassToast(message: toast)
                         .padding(.bottom, 96)
                 }
             }
+            .animation(.spring(response: 0.38, dampingFraction: 0.82),
+                       value: showMenu)
+            .animation(Motion.standard, value: menuTab)
             .onChange(of: geometry.size) { _, size in
                 guard abs(size.width - lastSize.width) > 2
                         || abs(size.height - lastSize.height) > 2 else { return }
