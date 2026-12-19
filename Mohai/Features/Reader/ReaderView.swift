@@ -176,6 +176,7 @@ struct ReaderView: View {
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .navigationBar)
+        .navigationBarBackButtonHidden(true)
         .toolbarBackground(.hidden, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
         .statusBarHidden(true)
@@ -1354,6 +1355,11 @@ struct ExitEdgeView: UIViewRepresentable {
     }
     func updateUIView(_ view: UIView, context: Context) {
         context.coordinator.onExit = onExit
+        // 每次渲染（含切换翻页方式）都重新关系统侧滑返回，
+        // 防止 SwiftUI 导航把代理/开关重置回去
+        DispatchQueue.main.async {
+            NavigationPopDisabler.setPopEnabled(false)
+        }
     }
     func makeCoordinator() -> Coordinator { Coordinator() }
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
