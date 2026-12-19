@@ -1219,10 +1219,6 @@ struct PageModeSegmented: View {
                 Capsule(style: .continuous)
                     .fill(Color.black.opacity(isDark ? 0.22 : 0.055))
                     .frame(width: trackW, height: 36)
-                pill(width: segW)
-                    .scaleEffect(x: isDragging ? 1.12 : 1,
-                                 y: isDragging ? 1.45 : 1, anchor: .center)
-                    .offset(x: centerX - segW / 2, y: 3)
                 HStack(spacing: 0) {
                     ForEach(items, id: \.1) { item in
                         Text(item.0)
@@ -1234,6 +1230,10 @@ struct PageModeSegmented: View {
                     }
                 }
                 .padding(.horizontal, 3)
+                pill(width: segW)
+                    .scaleEffect(x: isDragging ? 1.12 : 1,
+                                 y: isDragging ? 1.45 : 1, anchor: .center)
+                    .offset(x: centerX - segW / 2, y: 3)
             }
             .contentShape(Capsule(style: .continuous))
             .gesture(DragGesture(minimumDistance: 0)
@@ -1282,7 +1282,7 @@ struct PageModeSegmented: View {
             }
         } else {
             Capsule(style: .continuous)
-                .fill(Color.white.opacity(isDark ? 0.20 : 0.72))
+                .fill(Color.white.opacity(isDark ? 0.20 : 0.55))
                 .overlay(Capsule(style: .continuous)
                     .strokeBorder(Color.white.opacity(isDark ? 0.28 : 0.65),
                                   lineWidth: 0.5))
