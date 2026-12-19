@@ -304,12 +304,6 @@ struct ReaderView: View {
             .gesture(
                 DragGesture(minimumDistance: 24)
                     .onChanged { value in
-                        if !isDragging {
-                            withAnimation(.spring(response: 0.32,
-                                                  dampingFraction: 0.75)) {
-                                isDragging = true
-                            }
-                        }
                         // 只跟手向左拖（下一页覆盖上来）；右拖回上一页给阻尼
                         dragOffset = value.translation.width < 0
                             ? value.translation.width
