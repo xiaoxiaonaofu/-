@@ -1081,84 +1081,94 @@ struct ReaderView: View {
 }
 
 
-/// 翻页分段：选中胶囊用 glassEffectID 在三档间液态形变流动，
-/// 可点按也可拖动；玻璃在 GlassEffectContainer 内才有折射与融合。
+/// 翻页分段：选中胶囊跟手拖动（连续移动，非一格一格跳），
+/// 胶囊本身是液态玻璃，松手弹性吸附到最近一档。
 struct PageModeSegmented: View {
     @Binding var pageMode: String
     var isDark: Bool
-    @Namespace private var glassNamespace
+    @State private var dragCenterX: CGFloat?
+    @State private var stretch: CGFloat = 1
 
     private let items = [("仿真", "curl"), ("覆盖", "cover"), ("滚动", "scroll")]
+    private var selectedIndex: Int {
+        items.firstIndex { $0.1 == pageMode } ?? 0
+    }
 
     var body: some View {
         GeometryReader { geo in
-            let segW = (geo.size.width - 6) / 3
-            ZStack {
+            let trackW = geo.size.width
+            let segW = (trackW - 6) / 3
+            let centerX = dragCenterX
+                ?? (3 + segW * (CGFloat(selectedIndex) + 0.5))
+            ZStack(alignment: .topLeading) {
                 Capsule(style: .continuous)
                     .fill(Color.black.opacity(isDark ? 0.22 : 0.055))
-                if #available(iOS 26.0, *) {
-                    GlassEffectContainer(spacing: 0) {
-                        HStack(spacing: 0) {
-                            ForEach(items, id: \.1) { item in
-                                segment(item, width: segW)
-                            }
-                        }
-                        .padding(.horizontal, 3)
+                    .frame(width: trackW, height: 36)
+                pill(width: segW)
+                    .scaleEffect(x: stretch,
+                                 y: max(0.9, 2 - stretch), anchor: .center)
+                    .offset(x: centerX - segW / 2, y: 3)
+                HStack(spacing: 0) {
+                    ForEach(items, id: \.1) { item in
+                        Text(item.0)
+                            .font(.system(size: 13, weight:
+                                pageMode == item.1 ? .semibold : .regular))
+                            .foregroundStyle(pageMode == item.1
+                                             ? Color.primary : Color.secondary)
+                            .frame(width: segW, height: 36)
                     }
-                } else {
-                    HStack(spacing: 0) {
-                        ForEach(items, id: \.1) { item in
-                            segment(item, width: segW)
-                        }
-                    }
-                    .padding(.horizontal, 3)
                 }
+                .padding(.horizontal, 3)
             }
             .contentShape(Capsule(style: .continuous))
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { value in
-                        let index = min(2, max(0,
-                            Int((value.location.x - 3) / segW)))
-                        select(items[index].1)
+                        let x = min(max(value.location.x, 3 + segW / 2),
+                                    trackW - 3 - segW / 2)
+                        stretch = 1 + min(0.2, abs(value.velocity.width) / 4500)
+                        withAnimation(.interactiveSpring(
+                            response: 0.18, dampingFraction: 0.88)) {
+                            dragCenterX = x
+                        }
+                        let index = min(2, max(0, Int((x - 3) / segW)))
+                        if pageMode != items[index].1 {
+                            pageMode = items[index].1
+                            UIImpactFeedbackGenerator(style: .light)
+                                .impactOccurred()
+                        }
+                    }
+                    .onEnded { _ in
+                        withAnimation(.spring(response: 0.36,
+                                              dampingFraction: 0.7)) {
+                            dragCenterX = nil
+                            stretch = 1
+                        }
                     })
         }
         .frame(height: 36)
-        .animation(.spring(response: 0.38, dampingFraction: 0.78),
-                   value: pageMode)
-    }
-
-    private func select(_ mode: String) {
-        guard pageMode != mode else { return }
-        pageMode = mode
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
     }
 
     @ViewBuilder
-    private func segment(_ item: (String, String), width: CGFloat) -> some View {
-        let selected = pageMode == item.1
-        Text(item.0)
-            .font(.system(size: 13, weight: selected ? .semibold : .regular))
-            .foregroundStyle(selected ? Color.primary : Color.secondary)
-            .frame(width: width, height: 30)
-            .background {
-                if selected {
-                    if #available(iOS 26.0, *) {
-                        Color.clear
-                            .glassEffect(.regular.interactive(),
-                                         in: Capsule(style: .continuous))
-                            .glassEffectID("segment-pill", in: glassNamespace)
-                            .glassEffectTransition(.matchedGeometry)
-                    } else {
-                        Capsule(style: .continuous)
-                            .fill(Color.white.opacity(isDark ? 0.20 : 0.72))
-                            .overlay(Capsule(style: .continuous)
-                                .strokeBorder(Color.white.opacity(
-                                    isDark ? 0.28 : 0.65), lineWidth: 0.5))
-                            .shadow(color: .black.opacity(0.10),
-                                    radius: 3, y: 1)
-                    }
-                }
+    private func pill(width: CGFloat) -> some View {
+        if #available(iOS 26.0, *) {
+            GlassEffectContainer(spacing: 0) {
+                Color.clear
+                    .frame(width: width, height: 30)
+                    .glassEffect(.clear.interactive(),
+                                 in: Capsule(style: .continuous))
+                    .overlay(Capsule(style: .continuous)
+                        .strokeBorder(Color.white.opacity(isDark ? 0.35 : 0.8),
+                                      lineWidth: 0.75))
             }
+        } else {
+            Capsule(style: .continuous)
+                .fill(Color.white.opacity(isDark ? 0.20 : 0.72))
+                .overlay(Capsule(style: .continuous)
+                    .strokeBorder(Color.white.opacity(isDark ? 0.28 : 0.65),
+                                  lineWidth: 0.5))
+                .shadow(color: .black.opacity(0.10), radius: 3, y: 1)
+                .frame(width: width, height: 30)
+        }
     }
 }
