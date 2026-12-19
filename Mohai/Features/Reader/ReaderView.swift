@@ -1104,10 +1104,6 @@ struct PageModeSegmented: View {
                 Capsule(style: .continuous)
                     .fill(Color.black.opacity(isDark ? 0.22 : 0.055))
                     .frame(width: trackW, height: 36)
-                pill(width: segW)
-                    .scaleEffect(x: stretch,
-                                 y: max(0.9, 2 - stretch), anchor: .center)
-                    .offset(x: centerX - segW / 2, y: 3)
                 HStack(spacing: 0) {
                     ForEach(items, id: \.1) { item in
                         Text(item.0)
@@ -1119,6 +1115,12 @@ struct PageModeSegmented: View {
                     }
                 }
                 .padding(.horizontal, 3)
+                // 胶囊压在文字上方，边缘才能折射到底下的文字
+                pill(width: segW)
+                    .scaleEffect(x: stretch,
+                                 y: max(0.9, 2 - stretch), anchor: .center)
+                    .offset(x: centerX - segW / 2, y: 3)
+                    .allowsHitTesting(false)
             }
             .contentShape(Capsule(style: .continuous))
             .gesture(
