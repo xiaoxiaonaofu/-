@@ -31,7 +31,8 @@ jobs:
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git checkout --orphan ci-log-tmp
           git rm -rf . >/dev/null 2>&1 || true
-          cp test.log ./test.log 2>/dev/null || echo "no test.log" > test.log
+          cp test.log /tmp/test.log 2>/dev/null || echo "no test.log" > /tmp/test.log
+          cp /tmp/test.log ./test.log
           git add -f test.log
           git commit -m "CI failure log run ${{ github.run_number }}"
           git push -f origin HEAD:ci-log
