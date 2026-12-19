@@ -5,6 +5,17 @@ enum RuleContext {
     case html(HTMLNode)
     case json(Any)
 
+    /// 上下文的原始文本（@js 的 result 注入用）。
+    var rawString: String {
+        switch self {
+        case .html(let node): return node.outerHTML
+        case .json(let value):
+            if let data = try? JSONSerialization.data(withJSONObject: value),
+               let text = String(data: data, encoding: .utf8) { return text }
+            return "\(value)"
+        }
+    }
+
     static func from(_ raw: String) -> RuleContext {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.hasPrefix("{") || trimmed.hasPrefix("["),
@@ -29,6 +40,9 @@ struct RuleEngine {
     var baseURL: String
     var variables: [String: String] = [:]     // key / page
     let collector: IssueCollector
+    /// @js 执行器：(脚本, result 注入值, 字段名) -> 返回字符串。
+    /// 由 LegadoEngine 按书源注入 JSEngine；nil 表示该源无 JS 规则。
+    var jsRunner: ((String, String, String) -> String?)?
 
     // MARK: 入口
 
@@ -53,6 +67,30 @@ struct RuleEngine {
         }
         let prepared = prepare(rule, field: field)
         guard let prepared else { return [] }
+        if let jsRange = prepared.range(of: "@js:") {
+            // bookList@js:脚本返回 JSON 数组/HTML 文本，再拆成元素列表
+            let prefix = String(prepared[..<jsRange.lowerBound])
+                .trimmingCharacters(in: .whitespaces)
+            let script = String(prepared[jsRange.upperBound...])
+            let resultValue = prefix.isEmpty
+                ? context.rawString
+                : evaluate(rule: prefix, field: field, in: context)
+                    .joined(separator: "\n")
+            guard let jsRunner,
+                  let output = jsRunner(script, resultValue, field),
+                  !output.isEmpty else {
+                if jsRunner == nil {
+                    collector.add(field: field, reason: "@js 规则但 JS 引擎未接入")
+                }
+                return []
+            }
+            let parsed = RuleContext.from(output)
+            if case .json(let value) = parsed {
+                if let array = value as? [Any] { return array.map { .json($0) } }
+                return [.json(value)]
+            }
+            return [parsed]
+        }
         // && / || 对列表同样适用：|| 取第一个非空
         if prepared.contains("||") {
             for part in splitTopLevel(prepared, by: "||") {
@@ -73,9 +111,10 @@ struct RuleEngine {
         for (k, v) in variables {
             text = text.replacingOccurrences(of: "{{\(k)}}", with: v)
         }
-        if text.hasPrefix("@js:") || text.contains("@js:") || text.contains("java.") {
-            collector.add(field: field, reason: "包含 @js/java.* 规则，第一层引擎不支持")
-            return nil
+        // <js>...</js> 形式统一成 @js:
+        if text.contains("<js>") {
+            text = text.replacingOccurrences(of: "<js>", with: "@js:")
+                .replacingOccurrences(of: "</js>", with: "")
         }
         if text.hasPrefix("@xpath:") {
             collector.add(field: field, reason: "@xpath: 第一层引擎不支持")
@@ -100,7 +139,24 @@ struct RuleEngine {
             purify = (parts.first ?? "", parts.count > 1 ? parts[1] : "")
         }
         var values: [String]
-        if main.contains("||") {
+        if let jsRange = main.range(of: "@js:") {
+            // 规则@js:脚本 —— 前半段结果注入 result；纯 @js: 时 result 为原始响应
+            let prefix = String(main[..<jsRange.lowerBound])
+                .trimmingCharacters(in: .whitespaces)
+            let script = String(main[jsRange.upperBound...])
+            let resultValue = prefix.isEmpty
+                ? context.rawString
+                : evaluate(rule: prefix, field: field, in: context)
+                    .joined(separator: "\n")
+            if let jsRunner, let output = jsRunner(script, resultValue, field) {
+                values = [output]
+            } else {
+                if jsRunner == nil {
+                    collector.add(field: field, reason: "@js 规则但 JS 引擎未接入")
+                }
+                values = []
+            }
+        } else if main.contains("||") {
             values = []
             for part in splitTopLevel(main, by: "||") {
                 let result = evaluateSingle(rule: part, field: field, in: context)

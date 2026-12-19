@@ -33,6 +33,14 @@ struct LegadoSource: Codable, Sendable {
 
 // MARK: - 引擎产出模型（与 SwiftData 模型解耦）
 
+/// 同一本书在一个书源上的出处。
+struct SourceRef: Identifiable, Sendable, Hashable {
+    var id: String { sourceId + bookURL }
+    let sourceId: String
+    let sourceName: String
+    let bookURL: String
+}
+
 struct SearchResult: Identifiable, Sendable, Hashable {
     var id: String { sourceId + bookURL }
     let sourceId: String
@@ -42,8 +50,10 @@ struct SearchResult: Identifiable, Sendable, Hashable {
     let coverURL: String
     let intro: String
     let bookURL: String
-    /// 同书多源合并后，其余来源数。
-    var otherSourceCount: Int = 0
+    /// 同书多源合并后的全部来源（含自己）。
+    var sources: [SourceRef] = []
+    /// 其余来源数（不含自己）。
+    var otherSourceCount: Int { max(0, sources.count - 1) }
 }
 
 struct ChapterInfo: Identifiable, Sendable, Hashable {
@@ -138,8 +148,19 @@ enum CompatibilityChecker {
         ]
 
         func scan(field: String, text: String) {
-            if text.contains("java.") {
-                issues.append(.init(field: field, reason: "使用了 java.* 调用，iOS 无对应运行时"))
+            // java.* 逐个 API 核对：已支持的不报，缺哪个写明哪个
+            if let regex = try? NSRegularExpression(pattern: "java\\.([A-Za-z_]\\w*)") {
+                let ns = text as NSString
+                var seen = Set<String>()
+                for match in regex.matches(in: text,
+                                           range: NSRange(location: 0, length: ns.length)) {
+                    let api = ns.substring(with: match.range(at: 1))
+                    guard seen.insert(api).inserted,
+                          !JavaBridge.supported.contains(api) else { continue }
+                    issues.append(.init(
+                        field: field,
+                        reason: "不支持的 java.\(api) API，该源部分兼容"))
+                }
             }
             if text.contains("webView") || text.contains("startBrowser") {
                 issues.append(.init(field: field, reason: "强依赖 WebView 渲染，暂不支持"))

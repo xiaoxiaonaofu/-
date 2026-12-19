@@ -14,6 +14,8 @@ struct DebugStep: Identifiable {
 /// 每个字段独立容错，失败记 CompatibilityIssue，不抛断链路。
 struct LegadoEngine: SourceEngineProtocol {
     var session: URLSession = .shared
+    /// 测试注入点：替换真实网络。返回 (数据, HTTP 状态码)。
+    var requestHandler: (@Sendable (URLRequest) async throws -> (Data, Int))?
 
     // MARK: 取数
 
@@ -71,6 +73,11 @@ struct LegadoEngine: SourceEngineProtocol {
                 + "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
         }
         for (k, v) in headers { request.setValue(v, forHTTPHeaderField: k) }
+        // 登录页拿到的 Cookie 持久化后自动带上
+        if request.value(forHTTPHeaderField: "Cookie") == nil,
+           let cookie = CookieStore.cookieHeader(for: source.bookSourceUrl) {
+            request.setValue(cookie, forHTTPHeaderField: "Cookie")
+        }
         return request
     }
 
@@ -81,15 +88,80 @@ struct LegadoEngine: SourceEngineProtocol {
               let url = request.url else {
             throw SourceEngineError.parse(field: "url", reason: "地址无法解析：\(template)")
         }
-        let (data, response) = try await session.data(for: request)
-        if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
-            throw SourceEngineError.network("HTTP \(http.statusCode)：\(url.absoluteString)")
+        let data: Data
+        let status: Int
+        if let requestHandler {
+            (data, status) = try await requestHandler(request)
+        } else {
+            let (d, response) = try await session.data(for: request)
+            data = d
+            status = (response as? HTTPURLResponse)?.statusCode ?? 200
         }
-        let raw = String(data: data, encoding: .utf8)
-            ?? String(data: data, encoding: .init(rawValue: CFStringConvertEncodingToNSStringEncoding(
-                CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue))))
-            ?? ""
-        return Fetched(url: url.absoluteString, raw: raw)
+        if status >= 400 {
+            throw SourceEngineError.network("HTTP \(status)：\(url.absoluteString)")
+        }
+        return Fetched(url: url.absoluteString, raw: Self.decode(data))
+    }
+
+    static func decode(_ data: Data) -> String {
+        if let text = String(data: data, encoding: .utf8) { return text }
+        #if canImport(Darwin)
+        return String(data: data, encoding: .init(
+            rawValue: CFStringConvertEncodingToNSStringEncoding(
+                CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))) ?? ""
+        #else
+        return ""
+        #endif
+    }
+
+    /// 同步取数（java.ajax 的同步语义），15 秒超时，失败返回空串。
+    func fetchSync(template: String, source: LegadoSource) -> String {
+        guard let request = makeRequest(template: template, source: source) else {
+            return ""
+        }
+        final class Box: @unchecked Sendable { var value = "" }
+        let box = Box()
+        let semaphore = DispatchSemaphore(value: 0)
+        if let requestHandler {
+            // 测试注入时同步桥接 async handler
+            Task {
+                if let (data, _) = try? await requestHandler(request) {
+                    box.value = Self.decode(data)
+                }
+                semaphore.signal()
+            }
+        } else {
+            session.dataTask(with: request) { data, _, _ in
+                if let data { box.value = Self.decode(data) }
+                semaphore.signal()
+            }.resume()
+        }
+        _ = semaphore.wait(timeout: .now() + 15)
+        return box.value
+    }
+
+    /// 按书源构造规则引擎：含 @js/java./jsLib 时才建 JS 上下文，
+    /// 2000 个源搜索时不为纯规则源付 JS 开销。
+    func makeRuleEngine(source: LegadoSource, collector: IssueCollector,
+                        variables: [String: String] = [:],
+                        book: [String: Any] = [:],
+                        chapter: [String: Any] = [:]) -> RuleEngine {
+        var engine = RuleEngine(baseURL: source.bookSourceUrl,
+                                variables: variables, collector: collector)
+        let needsJS = (source.jsLib?.isEmpty == false)
+            || source.allRuleText.contains("@js")
+            || source.allRuleText.contains("<js>")
+            || source.allRuleText.contains("java.")
+        if needsJS {
+            let js = JSEngine(source: source, collector: collector) { [self] url in
+                fetchSync(template: url, source: source)
+            }
+            engine.jsRunner = { script, result, field in
+                js.run(script: script, result: result, field: field,
+                       book: book, chapter: chapter)
+            }
+        }
+        return engine
     }
 
     // MARK: 同步解析（可单测，不碰网络）
@@ -98,9 +170,9 @@ struct LegadoEngine: SourceEngineProtocol {
                      keyword: String, page: Int,
                      collector: IssueCollector) -> [SearchResult] {
         let rules = source.ruleSearch ?? [:]
-        let engine = RuleEngine(baseURL: source.bookSourceUrl,
-                                variables: ["key": keyword, "page": String(page)],
-                                collector: collector)
+        let engine = makeRuleEngine(
+            source: source, collector: collector,
+            variables: ["key": keyword, "page": String(page)])
         let context = RuleContext.from(raw)
         let items = engine.elements(rule: rules["bookList"],
                                     field: "ruleSearch.bookList", in: context)
@@ -108,6 +180,8 @@ struct LegadoEngine: SourceEngineProtocol {
             let title = engine.firstString(rule: rules["name"],
                                            field: "ruleSearch.name", in: item)
             guard let title, !title.isEmpty else { return nil }
+            let bookURL = engine.firstString(rule: rules["bookUrl"],
+                                             field: "ruleSearch.bookUrl", in: item) ?? ""
             return SearchResult(
                 sourceId: source.bookSourceUrl,
                 sourceName: source.bookSourceName,
@@ -118,8 +192,10 @@ struct LegadoEngine: SourceEngineProtocol {
                                              field: "ruleSearch.coverUrl", in: item) ?? "",
                 intro: engine.firstString(rule: rules["intro"],
                                           field: "ruleSearch.intro", in: item) ?? "",
-                bookURL: engine.firstString(rule: rules["bookUrl"],
-                                            field: "ruleSearch.bookUrl", in: item) ?? ""
+                bookURL: bookURL,
+                sources: [SourceRef(sourceId: source.bookSourceUrl,
+                                    sourceName: source.bookSourceName,
+                                    bookURL: bookURL)]
             )
         }
     }
@@ -128,7 +204,10 @@ struct LegadoEngine: SourceEngineProtocol {
                        fallback: SearchResult,
                        collector: IssueCollector) -> (result: SearchResult, tocURL: String) {
         let rules = source.ruleBookInfo ?? [:]
-        let engine = RuleEngine(baseURL: source.bookSourceUrl, collector: collector)
+        let engine = makeRuleEngine(
+            source: source, collector: collector,
+            book: ["name": fallback.title, "author": fallback.author,
+                   "bookUrl": fallback.bookURL])
         let context = RuleContext.from(raw)
         var result = fallback
         // 每个字段独立 try：取不到就保留搜索结果里的值
@@ -139,7 +218,7 @@ struct LegadoEngine: SourceEngineProtocol {
                                   title: name, author: result.author,
                                   coverURL: result.coverURL, intro: result.intro,
                                   bookURL: result.bookURL,
-                                  otherSourceCount: result.otherSourceCount)
+                                  sources: result.sources)
         }
         let tocURL = engine.firstString(rule: rules["tocUrl"],
                                         field: "ruleBookInfo.tocUrl", in: context)
@@ -150,7 +229,7 @@ struct LegadoEngine: SourceEngineProtocol {
     func parseTOC(raw: String, source: LegadoSource,
                   collector: IssueCollector) -> [ChapterInfo] {
         let rules = source.ruleToc ?? [:]
-        let engine = RuleEngine(baseURL: source.bookSourceUrl, collector: collector)
+        let engine = makeRuleEngine(source: source, collector: collector)
         let context = RuleContext.from(raw)
         let items = engine.elements(rule: rules["chapterList"],
                                     field: "ruleToc.chapterList", in: context)
@@ -173,7 +252,7 @@ struct LegadoEngine: SourceEngineProtocol {
     func parseContent(raw: String, source: LegadoSource,
                       collector: IssueCollector) -> (text: String, nextURL: String?) {
         let rules = source.ruleContent ?? [:]
-        let engine = RuleEngine(baseURL: source.bookSourceUrl, collector: collector)
+        let engine = makeRuleEngine(source: source, collector: collector)
         let context = RuleContext.from(raw)
         let parts = engine.strings(rule: rules["content"],
                                    field: "ruleContent.content", in: context)
@@ -234,6 +313,100 @@ struct LegadoEngine: SourceEngineProtocol {
             if url == current { break }
         }
         return pages.joined(separator: "\n")
+    }
+
+
+    // MARK: 并发搜索（流式回调）
+
+    /// TaskGroup 滑动窗口并发：最多 concurrency 个源同时跑，
+    /// 单源超过 timeout 秒自动取消，不阻塞其他源；
+    /// 每完成一个源就通过 onBatch 流式回调到 UI。
+    /// 返回失败/超时/无结果的源数量。
+    @discardableResult
+    func searchStreaming(sources: [LegadoSource], keyword: String, page: Int = 1,
+                         concurrency: Int = 8, timeout: TimeInterval = 15,
+                         onBatch: @Sendable ([SearchResult]) async -> Void) async -> Int {
+        let limit = max(1, concurrency)
+        var failures = 0
+        var iterator = sources.makeIterator()
+        await withTaskGroup(of: [SearchResult].self) { group in
+            func enqueueNext() {
+                guard let source = iterator.next() else { return }
+                group.addTask { [self] in
+                    await searchWithTimeout(source: source, keyword: keyword,
+                                            page: page, timeout: timeout)
+                }
+            }
+            for _ in 0..<limit { enqueueNext() }
+            for await batch in group {
+                if batch.isEmpty { failures += 1 }
+                if !batch.isEmpty { await onBatch(batch) }
+                if Task.isCancelled { group.cancelAll(); break }
+                enqueueNext()
+            }
+        }
+        return failures
+    }
+
+    /// 单源搜索 + 超时竞速：超时返回空（计失败），不拖住整组。
+    func searchWithTimeout(source: LegadoSource, keyword: String,
+                           page: Int, timeout: TimeInterval) async -> [SearchResult] {
+        await withTaskGroup(of: [SearchResult]?.self) { group in
+            group.addTask { [self] in
+                try? await search(source: source, keyword: keyword, page: page)
+            }
+            group.addTask {
+                try? await Task.sleep(for: .seconds(timeout))
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first ?? []
+        }
+    }
+
+    // MARK: 同书多源合并
+
+    /// 书名/作者归一化：去空白标点、统一小写、去「著」等后缀。
+    static func normalize(_ text: String) -> String {
+        var value = text.lowercased()
+        for suffix in ["著", "作者：", "作者:"] where value.hasSuffix(suffix) {
+            value = String(value.dropLast(suffix.count))
+        }
+        return value.unicodeScalars
+            .filter { CharacterSet.alphanumerics.contains($0) }
+            .map(String.init).joined()
+    }
+
+    static func mergeKey(title: String, author: String) -> String {
+        normalize(title) + "|" + normalize(author)
+    }
+
+    /// 把一条结果合并进列表：同书（归一化书名+作者）合并来源，
+    /// 详情页可展示全部来源；新书追加。返回更新后的列表。
+    static func merged(_ results: [SearchResult],
+                       adding item: SearchResult) -> [SearchResult] {
+        var results = results
+        let key = mergeKey(title: item.title, author: item.author)
+        if let index = results.firstIndex(where: {
+            mergeKey(title: $0.title, author: $0.author) == key
+        }) {
+            var existing = results[index]
+            for ref in item.sources where !existing.sources.contains(ref) {
+                existing.sources.append(ref)
+            }
+            if existing.intro.isEmpty { 
+                existing = SearchResult(
+                    sourceId: existing.sourceId, sourceName: existing.sourceName,
+                    title: existing.title, author: existing.author,
+                    coverURL: existing.coverURL, intro: item.intro,
+                    bookURL: existing.bookURL, sources: existing.sources)
+            }
+            results[index] = existing
+        } else {
+            results.append(item)
+        }
+        return results
     }
 
     func debug(source: LegadoSource, keyword: String) async -> [(step: String, raw: String)] {

@@ -162,7 +162,7 @@ final class RuleEngineTests: XCTestCase {
         XCTAssertTrue(collector.issues.contains { $0.field == "ruleSearch.author" })
     }
 
-    // MARK: 5. @js 源（标记部分兼容，不崩溃）
+    // MARK: 5. @js 源（支持的桥接能跑，不支持的 API 标记部分兼容，不崩溃）
 
     func testJSSourceMarkedPartial() throws {
         let src = try source("""
@@ -170,25 +170,124 @@ final class RuleEngineTests: XCTestCase {
          "searchUrl":"/search?key={{key}}",
          "ruleSearch":{"bookList":"class.item",
                        "name":"tag.a@text",
-                       "bookUrl":"@js:result.replace('a','b')"},
-         "ruleContent":{"content":"@js:java.base64Decode(result)"}}
+                       "author":"@js:java.getString('$.author')",
+                       "bookUrl":"tag.a@href@js:result + '?from=js'"},
+         "ruleContent":{"content":"@js:java.base64Decode('5q2j5paH')"}}
         """)
-        // 兼容性检查应标记
+        // 兼容性检查：只报缺的 java.getString，不报已支持的 base64Decode
         let issues = CompatibilityChecker.check(src)
-        XCTAssertTrue(issues.contains { $0.field == "ruleContent.content" })
+        XCTAssertTrue(issues.contains {
+            $0.field == "ruleSearch.author" && $0.reason.contains("getString")
+        })
+        XCTAssertFalse(issues.contains { $0.field == "ruleContent.content" })
 
-        // 解析时字段失败记 issue，链路不崩
         let collector = IssueCollector()
         let results = engine.parseSearch(
             raw: "<div class=\"item\"><a href=\"/b/1\">某书</a></div>",
             source: src, keyword: "x", page: 1, collector: collector)
         XCTAssertEqual(results.count, 1)
-        XCTAssertEqual(results[0].bookURL, "")
-        XCTAssertTrue(collector.issues.contains { $0.field == "ruleSearch.bookUrl" })
-
-        let content = engine.parseContent(raw: "<div>正文</div>", source: src,
+        XCTAssertEqual(results[0].author, "")
+        #if canImport(JavaScriptCore)
+        XCTAssertEqual(results[0].bookURL, "https://js.example.com/b/1?from=js")
+        XCTAssertTrue(collector.issues.contains {
+            $0.field == "ruleSearch.author" && $0.reason.contains("getString")
+        })
+        let content = engine.parseContent(raw: "<div>ignored</div>", source: src,
                                           collector: collector)
-        XCTAssertEqual(content.text, "")
+        XCTAssertEqual(content.text, "正文")
+        #endif
+    }
+
+    // MARK: JS 桥接与 jsLib
+
+    func testMD5() {
+        XCTAssertEqual(MD5.hex("abc"), "900150983cd24fb0d6963f7d28e17f72")
+        XCTAssertEqual(MD5.hex(""), "d41d8cd98f00b204e9800998ecf8427e")
+    }
+
+    #if canImport(JavaScriptCore)
+    func testJSBridgeAndLib() throws {
+        let src = try source("""
+        {"bookSourceUrl":"https://lib.example.com","bookSourceName":"Lib源",
+         "searchUrl":"/s?k={{key}}",
+         "jsLib":"function shout(s) { return s + '!'; }",
+         "ruleSearch":{"bookList":"class.item",
+                       "name":"tag.a@text@js:shout(result)",
+                       "author":"@js:java.base64Encode('abc')",
+                       "intro":"@js:java.md5Encode('abc').substring(0, 4) + baseUrl",
+                       "bookUrl":"tag.a@href"}}
+        """)
+        let collector = IssueCollector()
+        let results = engine.parseSearch(
+            raw: "<div class=\"item\"><a href=\"/b/2\">书名</a></div>",
+            source: src, keyword: "x", page: 1, collector: collector)
+        XCTAssertEqual(results.count, 1)
+        XCTAssertEqual(results[0].title, "书名!")
+        XCTAssertEqual(results[0].author, "YWJj")
+        XCTAssertEqual(results[0].intro, "9001https://lib.example.com")
+    }
+    #endif
+
+    // MARK: 同书多源合并归一化
+
+    func testMergeNormalization() {
+        func item(_ title: String, _ author: String, _ source: String) -> SearchResult {
+            SearchResult(sourceId: source, sourceName: source, title: title,
+                         author: author, coverURL: "", intro: "",
+                         bookURL: "https://\(source)/b",
+                         sources: [SourceRef(sourceId: source, sourceName: source,
+                                             bookURL: "https://\(source)/b")])
+        }
+        var results: [SearchResult] = []
+        results = LegadoEngine.merged(results, adding: item("《山海 拾遗录》", "沈砚秋 著", "a"))
+        results = LegadoEngine.merged(results, adding: item("山海拾遗录", "沈砚秋", "b"))
+        results = LegadoEngine.merged(results, adding: item("山海拾遗录", "别人", "c"))
+        XCTAssertEqual(results.count, 2)
+        XCTAssertEqual(results[0].sources.count, 2)
+        XCTAssertEqual(results[0].otherSourceCount, 1)
+    }
+
+    // MARK: 并发与超时（20 源：5 超时、3 报错、12 成功）
+
+    func testConcurrentSearchTimeoutAndErrors() async throws {
+        let sources: [LegadoSource] = try (0..<20).map { i in
+            try source("""
+            {"bookSourceUrl":"https://s\(i).example.com","bookSourceName":"源\(i)",
+             "searchUrl":"/search?k={{key}}",
+             "ruleSearch":{"bookList":"class.item","name":"tag.a@text",
+                           "bookUrl":"tag.a@href"}}
+            """)
+        }
+        var mock = LegadoEngine()
+        mock.requestHandler = { request in
+            let host = request.url?.host ?? ""
+            let index = Int(host.dropFirst().split(separator: ".").first ?? "") ?? -1
+            if index < 5 {
+                try await Task.sleep(for: .seconds(5))   // 超时组
+            } else if index < 8 {
+                throw SourceEngineError.network("模拟报错")
+            }
+            let html = "<div class=\"item\"><a href=\"/b\">书\(index)</a></div>"
+            return (Data(html.utf8), 200)
+        }
+        final class Box: @unchecked Sendable {
+            var results: [SearchResult] = []
+            let lock = NSLock()
+            func append(_ batch: [SearchResult]) {
+                lock.lock(); results += batch; lock.unlock()
+            }
+        }
+        let box = Box()
+        let start = Date()
+        let failures = await mock.searchStreaming(
+            sources: sources, keyword: "书", concurrency: 8, timeout: 1
+        ) { batch in
+            box.append(batch)
+        }
+        let elapsed = Date().timeIntervalSince(start)
+        XCTAssertEqual(box.results.count, 12)
+        XCTAssertEqual(failures, 8)
+        XCTAssertTrue(elapsed < 4, "超时源不应拖住整组，实际 \(elapsed)s")
     }
 
     // MARK: URL 补全与变量

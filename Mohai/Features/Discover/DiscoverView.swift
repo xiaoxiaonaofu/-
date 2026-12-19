@@ -8,6 +8,18 @@ struct DiscoverView: View {
     @State private var results: [SearchResult] = []
     @State private var isSearching = false
     @State private var errorMessage: String?
+    @State private var searchTask: Task<Void, Never>?
+    @AppStorage("searchConcurrency") private var concurrency = 8
+    @AppStorage("sortBySourceCount") private var sortBySourceCount = false
+
+    private var displayedResults: [SearchResult] {
+        sortBySourceCount
+            ? results.sorted { $0.sources.count > $1.sources.count }
+            : results
+    }
+    private var rawSourceMap: [String: String] {
+        Dictionary(uniqueKeysWithValues: enabledSources.map { ($0.id, $0.rawJSON) })
+    }
 
     private var theme: ReadingTheme { ReadingTheme.named(themeId) }
     private var enabledSources: [BookSource] { sources.filter(\.enabled) }
@@ -22,14 +34,23 @@ struct DiscoverView: View {
                         if isSearching {
                             HStack(spacing: 10) {
                                 ProgressView()
-                                Text("正在并发搜索 \(enabledSources.count) 个书源…")
+                                Text("正在并发搜索 \(enabledSources.count) 个书源（并发 \(concurrency)）…")
                                     .font(.subheadline).foregroundStyle(.secondary)
+                                Spacer()
+                                Button("取消") { searchTask?.cancel() }
+                                    .font(.subheadline)
                             }
                         }
                         if !results.isEmpty {
                             Text("搜索结果").font(.headline)
-                            ForEach(results) { result in
-                                resultRow(result)
+                            ForEach(displayedResults) { result in
+                                NavigationLink {
+                                    SearchDetailView(result: result,
+                                                     rawSources: rawSourceMap)
+                                } label: {
+                                    resultRow(result)
+                                }
+                                .buttonStyle(.plain)
                             }
                         } else if !isSearching {
                             Text("按书源浏览").font(.headline)
@@ -78,6 +99,21 @@ struct DiscoverView: View {
                 }
             }
             .navigationTitle("发现")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Picker("搜索并发", selection: $concurrency) {
+                            Text("并发 4").tag(4)
+                            Text("并发 8").tag(8)
+                            Text("并发 16").tag(16)
+                            Text("并发 32").tag(32)
+                        }
+                        Toggle("按来源数量排序", isOn: $sortBySourceCount)
+                    } label: {
+                        Image(systemName: "slider.horizontal.3")
+                    }
+                }
+            }
             .animation(Motion.standard, value: errorMessage)
         }
     }
@@ -135,58 +171,51 @@ struct DiscoverView: View {
         .glassSurface(cornerRadius: 20)
     }
 
-    /// 多源并发搜索：TaskGroup 并发、结果流式追加、同书多源合并。
+    /// 多源并发搜索：TaskGroup 滑动窗口（并发可配，默认 8），
+    /// 单源 15 秒超时自动取消，结果流式合并到 UI。
     private func search() async {
         let key = keyword.trimmingCharacters(in: .whitespaces)
         guard !key.isEmpty else { return }
+        searchTask?.cancel()
         isSearching = true
         errorMessage = nil
         results = []
-        defer { isSearching = false }
 
         let rawSources = enabledSources.map(\.rawJSON)
         guard !rawSources.isEmpty else {
             errorMessage = "还没有可用书源，先去导入一个"
+            isSearching = false
             return
         }
-        let engine = LegadoEngine()
-        var failures = 0
-        // 并发上限 8：书源成百上千时不把网络和主线程打爆
-        for chunkStart in stride(from: 0, to: rawSources.count, by: 8) {
-            let chunk = Array(rawSources[chunkStart..<min(chunkStart + 8, rawSources.count)])
-            await withTaskGroup(of: [SearchResult].self) { group in
-                for raw in chunk {
-                    group.addTask {
-                        guard let source = try? JSONDecoder().decode(
-                            LegadoSource.self, from: Data(raw.utf8)) else { return [] }
-                        return (try? await engine.search(
-                            source: source, keyword: key, page: 1)) ?? []
-                    }
+        let limit = concurrency
+        let task = Task { @MainActor in
+            // 书源 JSON 解码放后台，2000 个源不卡主线程
+            let legadoSources: [LegadoSource] = await Task.detached(priority: .userInitiated) {
+                rawSources.compactMap {
+                    try? JSONDecoder().decode(LegadoSource.self, from: Data($0.utf8))
                 }
-                for await batch in group {
-                    if batch.isEmpty { failures += 1 }
-                    for item in batch {
-                        withAnimation(Motion.standard) { merge(item) }
+            }.value
+            let engine = LegadoEngine()
+            let failures = await engine.searchStreaming(
+                sources: legadoSources, keyword: key,
+                concurrency: limit, timeout: 15
+            ) { batch in
+                await MainActor.run {
+                    withAnimation(Motion.standard) {
+                        for item in batch {
+                            results = LegadoEngine.merged(results, adding: item)
+                        }
                     }
                 }
             }
+            isSearching = false
+            if results.isEmpty && !Task.isCancelled {
+                errorMessage = failures == legadoSources.count
+                    ? "所有书源都没搜到，检查书源或换个关键词"
+                    : "没搜到相关书籍"
+            }
         }
-        let legadoCount = rawSources.count
-        if results.isEmpty {
-            errorMessage = failures == legadoCount
-                ? "所有书源都没搜到，检查书源或换个关键词"
-                : "没搜到相关书籍"
-        }
-    }
-
-    /// 同书多源合并：书名+作者相同合并成一条，累计来源数。
-    private func merge(_ item: SearchResult) {
-        if let idx = results.firstIndex(where: {
-            $0.title == item.title && $0.author == item.author
-        }) {
-            results[idx].otherSourceCount += 1
-        } else {
-            results.append(item)
-        }
+        searchTask = task
+        await task.value
     }
 }

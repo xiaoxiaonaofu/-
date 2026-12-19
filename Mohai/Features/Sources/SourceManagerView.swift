@@ -101,6 +101,14 @@ struct SourceManagerView: View {
 /// 书源详情：兼容性报告 + 单源调试入口。
 struct SourceDetailView: View {
     let source: BookSource
+    @State private var showLogin = false
+
+    private var loginURL: URL? {
+        guard let legado = try? JSONDecoder().decode(
+            LegadoSource.self, from: Data(source.rawJSON.utf8)),
+              let login = legado.loginUrl, !login.isEmpty else { return nil }
+        return URLResolver.resolve(login, base: legado.bookSourceUrl)
+    }
 
     var body: some View {
         List {
@@ -120,6 +128,22 @@ struct SourceDetailView: View {
                             .font(.subheadline)
                             .foregroundStyle(.orange)
                     }
+                }
+            }
+            if let loginURL {
+                Section("登录") {
+                    Button {
+                        showLogin = true
+                    } label: {
+                        Label("打开登录页", systemImage: "person.crop.circle.badge.checkmark")
+                    }
+                    Text(CookieStore.cookieHeader(for: source.id) == nil
+                         ? "该书源需要登录，登录后 Cookie 保存在本地并自动带上请求"
+                         : "已保存登录 Cookie，请求会自动带上")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                .sheet(isPresented: $showLogin) {
+                    SourceLoginView(source: source, loginURL: loginURL)
                 }
             }
             Section("单源调试") {
