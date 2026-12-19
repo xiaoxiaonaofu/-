@@ -43,6 +43,7 @@ struct ReaderView: View {
     @State private var landOnLastPage = false        // 跨章后退落末页
     @State private var scrollInitial: Double         // 滚动模式初始位置
     @State private var lastChapterChange = Date.distantPast  // 滚动跨章防抖
+    @State private var measuredTextSize: CGSize = .zero  // 实测整页尺寸（含 padding）
     @Namespace private var glassNamespace
 
     init(book: Book) {
@@ -202,8 +203,8 @@ struct ReaderView: View {
                          onSelection: handleSelection,
                          onEdgeTap: handleEdgeTap,
                          onReachEnd: { crossChapter(forward: true) },
-                         onReachStart: { crossChapter(forward: false) })
-                .ignoresSafeArea()
+                         onReachStart: { crossChapter(forward: false) },
+                         onMeasure: handleMeasure)
         case "scroll":
             ReaderTextView(
                 attributedText: typography.attributedText(
@@ -211,7 +212,8 @@ struct ReaderView: View {
                     foreground: UIColor(theme.foreground), highlights: highlights),
                 scrollable: true,
                 onSelection: handleSelection,
-                onScrollProgress: handleScrollProgress,
+                onScrollProgress: { scrollProgress = $0 },
+                onScrollMetrics: handleScrollMetrics,
                 onEdgeTap: { zone in
                     if zone == 0 {
                         withAnimation(Motion.standard) { showMenu.toggle() }
@@ -225,13 +227,15 @@ struct ReaderView: View {
             ZStack {
                 if pages.indices.contains(pageIndex + 1) {
                     ReaderPageView(attributedText: pages[pageIndex + 1],
-                                   background: theme.background)
+                                   background: theme.background,
+                                   onMeasure: handleMeasure)
                 }
                 if pages.indices.contains(pageIndex) {
                     ReaderPageView(attributedText: pages[pageIndex],
                                    background: theme.background,
                                    onSelection: handleSelection,
-                                   onEdgeTap: handleEdgeTap)
+                                   onEdgeTap: handleEdgeTap,
+                                   onMeasure: handleMeasure)
                         .offset(x: dragOffset)
                         .shadow(color: .black.opacity(0.25), radius: 12, x: -6)
                 }
@@ -341,6 +345,17 @@ struct ReaderView: View {
         }
     }
 
+    /// 拿到实测尺寸后若与当前分页尺寸差 > 1pt，按实测重排一次。
+    private func handleMeasure(_ size: CGSize) {
+        guard size.width > 60, size.height > 60 else { return }
+        let diff = max(abs(size.width - measuredTextSize.width),
+                       abs(size.height - measuredTextSize.height))
+        measuredTextSize = size
+        if diff > 1, lastSize.width > 0 {
+            repaginate(size: lastSize, keepProgress: true)
+        }
+    }
+
     private func handleEdgeTap(_ zone: Int) {
         switch zone {
         case -1: withAnimation(Motion.standard) { turnPage(-1) }
@@ -387,22 +402,24 @@ struct ReaderView: View {
         }
     }
 
-    /// 滚动模式跨章：近底自动下一章、近顶自动上一章，0.8 秒防抖。
-    private func handleScrollProgress(_ value: Double) {
-        scrollProgress = value
+    /// 滚动模式跨章：不用比例阈值，看越界量——顶部下拉超过 60pt 回上一章，
+    /// 底部上拉超过 60pt 进下一章；0.8 秒防抖。轻微回弹不会误跳。
+    private func handleScrollMetrics(_ metrics: ReaderScrollMetrics) {
         guard contentState == .ready,
               Date.now.timeIntervalSince(lastChapterChange) > 0.8 else { return }
-        if value >= 0.98, nextChapterIndex != nil {
-            crossChapter(forward: true)
-        } else if value <= 0.02, previousChapterIndex != nil {
+        let maxOffset = metrics.contentSizeH - metrics.boundsH
+        if metrics.contentOffsetY < -60, previousChapterIndex != nil {
             crossChapter(forward: false)
+        } else if metrics.contentOffsetY > maxOffset + 60,
+                  nextChapterIndex != nil {
+            crossChapter(forward: true)
         }
     }
 
     // MARK: 分页与预加载
 
     private func cacheKey(size: CGSize) -> String {
-        "\(chapterIndex)|\(bodyText.count)|\(Int(size.width))x\(Int(size.height))|\(fontSize)|\(lineSpacing)|\(paragraphSpacing)|\(fontWeight)|\(customFontName)|\(themeId)|\(chineseMode)|\(highlights.count)|\(replaceRules.count)"
+        "\(chapterIndex)|\(bodyText.count)|\(Int(measuredTextSize.width))x\(Int(measuredTextSize.height))|\(Int(size.width))x\(Int(size.height))|\(fontSize)|\(lineSpacing)|\(paragraphSpacing)|\(fontWeight)|\(customFontName)|\(themeId)|\(chineseMode)|\(highlights.count)|\(replaceRules.count)"
     }
 
     private func repaginate(size: CGSize, keepProgress: Bool = false) {
@@ -413,8 +430,12 @@ struct ReaderView: View {
         if let cached = pageCache[key] {
             pages = cached
         } else {
-            let pageSize = CGSize(width: size.width - 44,
-                                  height: size.height - 56)
+            let pageSize = (measuredTextSize.width > 60
+                            && measuredTextSize.height > 60)
+                ? CGSize(width: measuredTextSize.width - 44,
+                         height: measuredTextSize.height - 56 - 2)
+                : CGSize(width: max(60, size.width - 44),
+                         height: max(60, size.height - 56))
             pages = ReaderPaginator.paginate(
                 title: chapterTitle, body: bodyText, size: pageSize,
                 typography: typography, foreground: UIColor(theme.foreground))

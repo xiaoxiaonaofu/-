@@ -406,3 +406,26 @@ final class MigrationTests: XCTestCase {
         XCTAssertEqual(preview.records.count, 1)
     }
 }
+
+/// 正文段落与实体：块级标签换行、实体解码、空行折叠。
+final class ContentParagraphTests: XCTestCase {
+    func testParagraphsAndEntities() throws {
+        let source = try JSONDecoder().decode(LegadoSource.self, from: Data(#"""
+        {"bookSourceUrl":"https://e.com","bookSourceName":"源",
+         "ruleContent":{"content":"class.content@html"}}
+        """#.utf8))
+        let raw = """
+        <div class="content"><p>第一段&nbsp;开始</p><p>第二段&#x4e2d;&#25991;</p>\
+        <br><br><br><div>第三段 &amp; 结尾</div></div>
+        """
+        let parsed = LegadoEngine().parseContent(
+            raw: raw, source: source, collector: IssueCollector())
+        XCTAssertTrue(parsed.text.contains("第一段 开始"))
+        XCTAssertTrue(parsed.text.contains("第二段中文"))
+        XCTAssertTrue(parsed.text.contains("第三段 & 结尾"))
+        XCTAssertFalse(parsed.text.contains("&nbsp;"))
+        XCTAssertFalse(parsed.text.contains("\n\n\n"))
+        // 段落之间有换行分隔
+        XCTAssertTrue(parsed.text.contains("开始\n"))
+    }
+}

@@ -297,11 +297,18 @@ struct LegadoEngine: SourceEngineProtocol {
         let context = RuleContext.from(raw)
         let parts = engine.strings(rule: rules["content"],
                                    field: "ruleContent.content", in: context)
-        let text = parts.joined(separator: "\n")
-            .replacingOccurrences(of: "<br\\s*/?>", with: "\n",
-                                  options: [.regularExpression, .caseInsensitive])
+        // 顺序不能错：先块级标签换行，再剥剩余标签，再解实体，最后折叠空行。
+        var text = parts.joined(separator: "\n")
+            .replacingOccurrences(
+                of: "<br\\s*/?>|</p\\s*>|</div\\s*>|</h[1-6]\\s*>|</li\\s*>|<hr\\s*/?>",
+                with: "\n",
+                options: [.regularExpression, .caseInsensitive])
             .replacingOccurrences(of: "<[^>]+>", with: "",
                                   options: .regularExpression)
+        text = HTMLParser.decodeEntities(text)
+            .replacingOccurrences(of: "\n{3,}", with: "\n\n",
+                                  options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         let next = engine.firstString(rule: rules["nextContentUrl"],
                                       field: "ruleContent.nextContentUrl", in: context)
         return (text, (next?.isEmpty == false) ? next : nil)

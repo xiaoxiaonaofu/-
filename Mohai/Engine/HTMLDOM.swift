@@ -167,9 +167,28 @@ enum HTMLParser {
 
     static func decodeEntities(_ text: String) -> String {
         var result = text
-        let map = ["&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": "\"",
-                   "&#39;": "'", "&apos;": "'", "&nbsp;": " "]
+        // &amp; 必须最后解，否则 &amp;nbsp; 会被二次解码
+        let map = [("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""),
+                   ("&#39;", "'"), ("&apos;", "'"), ("&nbsp;", " "),
+                   ("&amp;", "&")]
         for (k, v) in map { result = result.replacingOccurrences(of: k, with: v) }
+        // &#x4e2d; 十六进制实体
+        if let regex = try? NSRegularExpression(pattern: "&#[xX]([0-9a-fA-F]+);") {
+            let ns = result as NSString
+            var out = ""
+            var last = 0
+            for match in regex.matches(in: result, range: NSRange(location: 0, length: ns.length)) {
+                out += ns.substring(with: NSRange(location: last,
+                                                  length: match.range.location - last))
+                if let code = UInt32(ns.substring(with: match.range(at: 1)), radix: 16),
+                   let scalar = UnicodeScalar(code) {
+                    out += String(scalar)
+                }
+                last = match.range.location + match.range.length
+            }
+            out += ns.substring(from: last)
+            result = out
+        }
         // &#12345; 数字实体
         if let regex = try? NSRegularExpression(pattern: "&#(\\d+);") {
             let ns = result as NSString

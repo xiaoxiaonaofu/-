@@ -8,6 +8,13 @@ enum ReaderSelectionAction {
     case purify
 }
 
+/// 滚动指标：用越界量（pt）判断跨章，不用比例阈值。
+struct ReaderScrollMetrics {
+    let contentOffsetY: CGFloat
+    let contentSizeH: CGFloat
+    let boundsH: CGFloat
+}
+
 /// 正文视图：UITextView 承载（真选中、两端对齐、首行缩进）。
 /// scrollable=true 为上下滚动模式；false 为分页模式的单页。
 struct ReaderTextView: UIViewRepresentable {
@@ -15,11 +22,13 @@ struct ReaderTextView: UIViewRepresentable {
     var scrollable: Bool = false
     var onSelection: ((ReaderSelectionAction, String) -> Void)? = nil
     var onScrollProgress: ((Double) -> Void)? = nil
+    var onScrollMetrics: ((ReaderScrollMetrics) -> Void)? = nil
     var onEdgeTap: ((Int) -> Void)? = nil   // -1 左 / 0 中 / 1 右，不拦截长按选中
     var initialScrollProgress: Double = 0
 
     func makeUIView(context: Context) -> UITextView {
         let view = UITextView()
+        _ = view.layoutManager   // 强制 TextKit 1，与分页器 NSLayoutManager 一致
         view.isEditable = false
         view.isSelectable = true
         view.backgroundColor = .clear
@@ -30,6 +39,7 @@ struct ReaderTextView: UIViewRepresentable {
         view.attributedText = attributedText
         context.coordinator.onSelection = onSelection
         context.coordinator.onScrollProgress = onScrollProgress
+        context.coordinator.onScrollMetrics = onScrollMetrics
         context.coordinator.onEdgeTap = onEdgeTap
         let tap = UITapGestureRecognizer(
             target: context.coordinator,
@@ -55,6 +65,7 @@ struct ReaderTextView: UIViewRepresentable {
         }
         context.coordinator.onSelection = onSelection
         context.coordinator.onScrollProgress = onScrollProgress
+        context.coordinator.onScrollMetrics = onScrollMetrics
         context.coordinator.onEdgeTap = onEdgeTap
     }
 
@@ -64,6 +75,7 @@ struct ReaderTextView: UIViewRepresentable {
                              UIGestureRecognizerDelegate {
         var onSelection: ((ReaderSelectionAction, String) -> Void)?
         var onScrollProgress: ((Double) -> Void)?
+        var onScrollMetrics: ((ReaderScrollMetrics) -> Void)?
         var onEdgeTap: ((Int) -> Void)?
 
         @objc func handleTap(_ gesture: UITapGestureRecognizer) {
@@ -78,6 +90,10 @@ struct ReaderTextView: UIViewRepresentable {
             -> Bool { true }
 
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            onScrollMetrics?(ReaderScrollMetrics(
+                contentOffsetY: scrollView.contentOffset.y,
+                contentSizeH: scrollView.contentSize.height,
+                boundsH: scrollView.bounds.height))
             let maxOffset = scrollView.contentSize.height - scrollView.bounds.height
             guard maxOffset > 0 else { return }
             onScrollProgress?(min(1, max(0, scrollView.contentOffset.y / maxOffset)))
@@ -114,6 +130,7 @@ struct CurlPageView: UIViewControllerRepresentable {
     var onEdgeTap: ((Int) -> Void)? = nil   // -1 左 / 0 中 / 1 右
     var onReachEnd: (() -> Void)? = nil     // 末页再往后翻
     var onReachStart: (() -> Void)? = nil   // 首页再往前翻
+    var onMeasure: ((CGSize) -> Void)? = nil
 
     func makeUIViewController(context: Context) -> UIPageViewController {
         let controller = UIPageViewController(
@@ -123,6 +140,14 @@ struct CurlPageView: UIViewControllerRepresentable {
         controller.dataSource = context.coordinator
         controller.delegate = context.coordinator
         context.coordinator.parent = self
+        // 记录翻页手势位移：边界处没有下一页，didFinishAnimating 的
+        // completed 恒为 false，只能用位移区分「轻拖回弹」和「真翻过」。
+        let pan = UIPanGestureRecognizer(
+            target: context.coordinator,
+            action: #selector(Coordinator.handlePan(_:)))
+        pan.cancelsTouchesInView = false
+        pan.delegate = context.coordinator
+        controller.view.addGestureRecognizer(pan)
         if let first = context.coordinator.pageController(at: pageIndex) {
             controller.setViewControllers([first], direction: .forward, animated: false)
         }
@@ -144,8 +169,27 @@ struct CurlPageView: UIViewControllerRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     final class Coordinator: NSObject, UIPageViewControllerDataSource,
-                             UIPageViewControllerDelegate {
+                             UIPageViewControllerDelegate,
+                             UIGestureRecognizerDelegate {
         var parent: CurlPageView?
+        private var pendingReachEnd = false
+        private var pendingReachStart = false
+        private var panTranslationX: CGFloat = 0
+
+        @objc func handlePan(_ gesture: UIPanGestureRecognizer) {
+            switch gesture.state {
+            case .began:
+                panTranslationX = 0
+            case .changed, .ended:
+                panTranslationX = gesture.translation(in: gesture.view).x
+            default:
+                break
+            }
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer)
+            -> Bool { true }
 
         func pageController(at index: Int) -> ReaderPageHostingController? {
             guard let parent, parent.pages.indices.contains(index) else { return nil }
@@ -153,7 +197,8 @@ struct CurlPageView: UIViewControllerRepresentable {
                 attributedText: parent.pages[index],
                 background: parent.background,
                 onSelection: parent.onSelection,
-                onEdgeTap: parent.onEdgeTap)
+                onEdgeTap: parent.onEdgeTap,
+                onMeasure: parent.onMeasure)
             let host = ReaderPageHostingController(rootView: view)
             host.pageIndex = index
             host.view.backgroundColor = .clear
@@ -167,9 +212,8 @@ struct CurlPageView: UIViewControllerRepresentable {
             if let previous = pageController(at: host.pageIndex - 1) {
                 return previous
             }
-            DispatchQueue.main.async { [weak self] in
-                self?.parent?.onReachStart?()
-            }
+            // 只置 flag，不立刻回调：dataSource 会被预取误触发
+            if host.pageIndex == 0 { pendingReachStart = true }
             return nil
         }
 
@@ -180,8 +224,8 @@ struct CurlPageView: UIViewControllerRepresentable {
             if let next = pageController(at: host.pageIndex + 1) {
                 return next
             }
-            DispatchQueue.main.async { [weak self] in
-                self?.parent?.onReachEnd?()
+            if let parent, host.pageIndex == parent.pages.count - 1 {
+                pendingReachEnd = true
             }
             return nil
         }
@@ -190,10 +234,25 @@ struct CurlPageView: UIViewControllerRepresentable {
                                 didFinishAnimating finished: Bool,
                                 previousViewControllers: [UIViewController],
                                 transitionCompleted completed: Bool) {
-            guard completed,
-                  let host = pageViewController.viewControllers?.first
-                    as? ReaderPageHostingController else { return }
-            parent?.pageIndex = host.pageIndex
+            let host = pageViewController.viewControllers?.first
+                as? ReaderPageHostingController
+            if completed, let host {
+                parent?.pageIndex = host.pageIndex
+            }
+            // 边界跨章：确实在首/末页且手势位移足够（真翻过，非轻拖回弹）
+            let reachEnd = pendingReachEnd
+            let reachStart = pendingReachStart
+            pendingReachEnd = false
+            pendingReachStart = false
+            guard let host, let parent else { return }
+            if reachEnd, host.pageIndex == parent.pages.count - 1,
+               panTranslationX < -80 {
+                parent.onReachEnd?()
+            } else if reachStart, host.pageIndex == 0,
+                      panTranslationX > 80 {
+                parent.onReachStart?()
+            }
+            panTranslationX = 0
         }
     }
 }
@@ -208,14 +267,23 @@ struct ReaderPageView: View {
     var background: Color
     var onSelection: ((ReaderSelectionAction, String) -> Void)? = nil
     var onEdgeTap: ((Int) -> Void)? = nil
+    /// 实测文字框尺寸（含 padding 的整页尺寸），供分页器对齐真实渲染框。
+    var onMeasure: ((CGSize) -> Void)? = nil
 
     var body: some View {
         ZStack {
             background.ignoresSafeArea()
             ReaderTextView(attributedText: attributedText,
                            onSelection: onSelection, onEdgeTap: onEdgeTap)
+                .frame(maxWidth: .infinity, maxHeight: .infinity,
+                       alignment: .topLeading)
                 .padding(.horizontal, 22)
                 .padding(.vertical, 28)
+                .background(GeometryReader { g in
+                    Color.clear
+                        .onAppear { onMeasure?(g.size) }
+                        .onChange(of: g.size) { _, s in onMeasure?(s) }
+                })
         }
     }
 }
