@@ -170,14 +170,14 @@ final class RuleEngineTests: XCTestCase {
          "searchUrl":"/search?key={{key}}",
          "ruleSearch":{"bookList":"class.item",
                        "name":"tag.a@text",
-                       "author":"@js:java.getString('$.author')",
+                       "author":"@js:java.getCookie('x')",
                        "bookUrl":"tag.a@href@js:result + '?from=js'"},
          "ruleContent":{"content":"@js:java.base64Decode('5q2j5paH')"}}
         """)
-        // 兼容性检查：只报缺的 java.getString，不报已支持的 base64Decode
+        // 兼容性检查：只报缺的 java.getCookie，不报已支持的 base64Decode
         let issues = CompatibilityChecker.check(src)
         XCTAssertTrue(issues.contains {
-            $0.field == "ruleSearch.author" && $0.reason.contains("getString")
+            $0.field == "ruleSearch.author" && $0.reason.contains("getCookie")
         })
         XCTAssertFalse(issues.contains { $0.field == "ruleContent.content" })
 
@@ -190,7 +190,7 @@ final class RuleEngineTests: XCTestCase {
         #if canImport(JavaScriptCore)
         XCTAssertEqual(results[0].bookURL, "https://js.example.com/b/1?from=js")
         XCTAssertTrue(collector.issues.contains {
-            $0.field == "ruleSearch.author" && $0.reason.contains("getString")
+            $0.field == "ruleSearch.author" && $0.reason.contains("getCookie")
         })
         let content = engine.parseContent(raw: "<div>ignored</div>", source: src,
                                           collector: collector)
