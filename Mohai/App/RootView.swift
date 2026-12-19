@@ -38,17 +38,7 @@ struct RootView: View {
         }
         .onReceive(NotificationCenter.default.publisher(
             for: NSUbiquitousKeyValueStore.didChangeExternallyNotification)) { _ in
-            CloudSync.shared.sync(context: context)
-            // WebDAV 每日自动备份：开启且距上次超过 24 小时才跑
-            let webdav = WebDAVConfig.load()
-            if webdav.autoDaily, !webdav.address.isEmpty {
-                let client = WebDAVClient(config: webdav)
-                if client.lastBackupAt == nil
-                    || Date.now.timeIntervalSince(client.lastBackupAt!) > 86400 {
-                    _ = try? await client.uploadBackup(
-                        DataMigration.exportBackup(context: context))
-                }
-            }
+            Task { @MainActor in CloudSync.shared.sync(context: context) }
         }
     }
 }
