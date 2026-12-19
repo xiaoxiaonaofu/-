@@ -9,6 +9,7 @@ import CoreText
 struct ReaderView: View {
     let book: Book
     @Environment(\.modelContext) private var context
+    @Environment(\.colorScheme) private var colorScheme
     @Query private var chapters: [Chapter]
     @Query private var notes: [Note]
     @Query private var replaceRules: [ReplaceRule]
@@ -62,6 +63,9 @@ struct ReaderView: View {
     }
 
     private var theme: ReadingTheme { ReadingTheme.named(themeId) }
+    private var isDark: Bool { colorScheme == .dark }
+    /// 玻璃 tint 透明度：深色下减半，避免发浊。
+    private var glassTintOpacity: Double { isDark ? 0.06 : 0.12 }
     private var typography: ReaderTypography {
         ReaderTypography(fontSize: fontSize, lineSpacing: lineSpacing,
                          paragraphSpacing: paragraphSpacing,
@@ -165,6 +169,9 @@ struct ReaderView: View {
             TextField("批注内容", text: $annotationDraft)
             Button("保存") { saveAnnotation() }
             Button("取消", role: .cancel) { annotateText = nil }
+        }
+        .onChange(of: pageMode) { _, _ in
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
         }
         .onChange(of: typography) { _, _ in repaginate(size: lastSize, keepProgress: true) }
         .onChange(of: themeId) { _, _ in repaginate(size: lastSize, keepProgress: true) }
@@ -591,14 +598,14 @@ struct ReaderView: View {
     private var glassMenu: some View {
         Group {
             if #available(iOS 26.0, *) {
-                GlassEffectContainer(spacing: 12) {
-                    VStack(spacing: 10) {
+                GlassEffectContainer(spacing: 8) {
+                    VStack(spacing: 8) {
                         if let menuTab {
                             expandedPanel(menuTab)
                                 .glassEffect(
                                     .regular.tint(Color(hex: book.accentHex)
-                                        .opacity(0.24)),
-                                    in: RoundedRectangle(cornerRadius: 24,
+                                        .opacity(glassTintOpacity)),
+                                    in: RoundedRectangle(cornerRadius: 26,
                                                          style: .continuous))
                                 .glassEffectID("reader-panel",
                                                in: glassNamespace)
@@ -607,31 +614,32 @@ struct ReaderView: View {
                                     with: .scale(scale: 0.96, anchor: .bottom)))
                         }
                         menuBarContent
-                            .padding(6)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
                             .frame(maxWidth: menuTab == nil ? 292 : .infinity)
                             .glassEffect(
                                 .regular.tint(Color(hex: book.accentHex)
-                                    .opacity(0.25)).interactive(),
-                                in: RoundedRectangle(cornerRadius: 32,
-                                                     style: .continuous))
+                                    .opacity(glassTintOpacity)).interactive(),
+                                in: Capsule(style: .continuous))
                             .glassEffectID("reader-menu", in: glassNamespace)
                             .glassEffectTransition(.matchedGeometry)
                     }
                 }
             } else {
-                VStack(spacing: 10) {
+                VStack(spacing: 8) {
                     if let menuTab {
                         expandedPanel(menuTab)
-                            .glassSurface(cornerRadius: 24,
+                            .glassSurface(cornerRadius: 26,
                                           tint: Color(hex: book.accentHex)
-                                              .opacity(0.24))
+                                              .opacity(glassTintOpacity))
                     }
                     menuBarContent
-                        .padding(6)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
                         .frame(maxWidth: menuTab == nil ? 292 : .infinity)
-                        .glassSurface(cornerRadius: 32,
+                        .glassSurface(cornerRadius: 28,
                                       tint: Color(hex: book.accentHex)
-                                          .opacity(0.25))
+                                          .opacity(glassTintOpacity))
                 }
             }
         }
@@ -640,7 +648,7 @@ struct ReaderView: View {
 
     /// 菜单条纯内容（不含容器），玻璃由 glassMenu 统一提供以便形变融合。
     private var menuBarContent: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 2) {
             menuButton("list.bullet", label: "目录", tab: nil) { showTOC = true }
             menuButton("sun.max", label: "亮度", tab: "brightness") {
                 menuTab = menuTab == "brightness" ? nil : "brightness"
@@ -658,14 +666,20 @@ struct ReaderView: View {
                             action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(spacing: 2) {
-                Image(systemName: icon).font(.system(size: 19))
-                Text(label).font(.caption2)
+                Image(systemName: icon)
+                    .font(.system(size: 17,
+                                  weight: menuTab == tab && tab != nil
+                                      ? .semibold : .regular))
+                Text(label)
+                    .font(.system(size: 10,
+                                  weight: menuTab == tab && tab != nil
+                                      ? .semibold : .regular))
             }
             .frame(maxWidth: .infinity)
-            .frame(height: 50)
+            .frame(height: 44)
             .contentShape(Rectangle())
             .foregroundStyle(menuTab == tab && tab != nil
-                             ? Color(hex: book.accentHex) : theme.foreground)
+                             ? Color.primary : theme.foreground)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
@@ -722,40 +736,15 @@ struct ReaderView: View {
                     }
                 }
             default:
-                // 自绘分段按钮：系统 segmented 在玻璃容器里会被按压手势吞掉首次点击
-                HStack(spacing: 4) {
-                    ForEach([("仿真", "curl"), ("覆盖", "cover"),
-                             ("滚动", "scroll")], id: \.1) { item in
-                        Button {
-                            guard pageMode != item.1 else { return }
-                            withAnimation(.easeInOut(duration: 0.18)) {
-                                pageMode = item.1
-                            }
-                            UIImpactFeedbackGenerator(style: .light)
-                                .impactOccurred()
-                        } label: {
-                            Text(item.0)
-                                .font(.footnote.weight(
-                                    pageMode == item.1 ? .semibold : .regular))
-                                .foregroundStyle(pageMode == item.1
-                                                 ? Color.primary : Color.secondary)
-                                .frame(maxWidth: .infinity, minHeight: 36)
-                                .contentShape(Rectangle())
-                                .background(
-                                    RoundedRectangle(cornerRadius: 10,
-                                                     style: .continuous)
-                                        .fill(pageMode == item.1
-                                              ? Color.primary.opacity(0.10)
-                                              : Color.clear))
-                        }
-                        .buttonStyle(.plain)
-                        .contentShape(Rectangle())
-                    }
+                // 原生分段控件：面板玻璃非 interactive 后不再吞首次点击。
+                // 若真机仍需两次点击，回退自绘白胶囊方案（轨道淡黑、
+                // 选中白胶囊+白描边+轻阴影，勿用 Color.primary.opacity 填充）。
+                Picker("翻页方式", selection: $pageMode) {
+                    Text("仿真").tag("curl")
+                    Text("覆盖").tag("cover")
+                    Text("滚动").tag("scroll")
                 }
-                .padding(4)
-                .background(RoundedRectangle(cornerRadius: 14,
-                                             style: .continuous)
-                    .fill(Color.primary.opacity(0.06)))
+                .pickerStyle(.segmented)
             }
             Button("更多设置") { showSettings = true }
                 .font(.caption.weight(.medium))
