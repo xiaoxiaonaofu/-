@@ -423,6 +423,12 @@ struct ReaderView: View {
     }
 
     private func handleEdgeTap(_ zone: Int) {
+        // 菜单开着时点外面只关菜单，不翻页
+        if showMenu {
+            showMenu = false
+            menuTab = nil
+            return
+        }
         if pageMode == "scroll" {
             showMenu.toggle()
             if !showMenu { menuTab = nil }
