@@ -1316,10 +1316,8 @@ struct NavigationPopDisabler: UIViewControllerRepresentable {
     func updateUIViewController(_ vc: UIViewController, context: Context) {
         DispatchQueue.main.async { Self.setPopEnabled(false) }
     }
-    static func dismantleUIViewController(_ vc: UIViewController,
-                                          coordinator: ()) {
-        DispatchQueue.main.async { setPopEnabled(true) }
-    }
+    // 不在 dismantle 时恢复：视图更新会触发 dismantle，
+    // 恢复后右滑立刻变退出。离开阅读页后系统自己会重置。
 }
 
 /// 系统侧滑返回的代理拦截：阅读页期间一律不开始。
