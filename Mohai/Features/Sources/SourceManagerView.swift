@@ -268,9 +268,10 @@ struct SourceImportView: View {
             seen.insert(source.bookSourceUrl)
             let raw = String(data: itemData, encoding: .utf8) ?? "{}"
             let issues = CompatibilityChecker.check(source)
-            if let existing = sources.first(where: {
-                $0.id == source.bookSourceUrl
-            }) {
+            let existingId = source.bookSourceUrl
+            let existing = (try? context.fetch(FetchDescriptor<BookSource>(
+                predicate: #Predicate { $0.id == existingId })))?.first
+            if let existing {
                 existing.name = source.bookSourceName
                 existing.group = source.bookSourceGroup ?? ""
                 existing.type = source.bookSourceType ?? 0
