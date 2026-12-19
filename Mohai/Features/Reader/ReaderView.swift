@@ -452,8 +452,8 @@ struct ReaderView: View {
             return
         }
         switch zone {
-        case -1: turnPage(-1)
-        case 1: turnPage(1)
+        case -1: animatedTurn(-1)
+        case 1: animatedTurn(1)
         default:
             showMenu.toggle()
             if !showMenu { menuTab = nil }
@@ -482,6 +482,22 @@ struct ReaderView: View {
             }
         } else {
             withAnimation(Motion.standard) { dragOffset = 0 }
+        }
+    }
+
+    /// 单击翻页也带效果：覆盖/平移整页滑出，淡入在 turnPage 内。
+    private func animatedTurn(_ delta: Int) {
+        guard pageMode == "cover" || pageMode == "slide" else {
+            turnPage(delta)
+            return
+        }
+        let width = lastSize.width > 0 ? lastSize.width : 390
+        withAnimation(.easeOut(duration: 0.3)) {
+            dragOffset = delta > 0 ? -width : width
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            turnPage(delta)
+            dragOffset = 0
         }
     }
 
@@ -1186,6 +1202,7 @@ struct PageModeSegmented: View {
     @Binding var pageMode: String
     var isDark: Bool
     @State private var dragCenterX: CGFloat?
+    @State private var isDragging = false
 
     private let items = [("仿真", "curl"), ("覆盖", "cover"), ("平移", "slide"), ("淡入", "fade"), ("滚动", "scroll")]
     private var selectedIndex: Int {
@@ -1202,13 +1219,9 @@ struct PageModeSegmented: View {
                 Capsule(style: .continuous)
                     .fill(Color.black.opacity(isDark ? 0.22 : 0.055))
                     .frame(width: trackW, height: 36)
-                Capsule(style: .continuous)
-                    .fill(Color.white.opacity(isDark ? 0.20 : 0.72))
-                    .overlay(Capsule(style: .continuous)
-                        .strokeBorder(Color.white.opacity(isDark ? 0.28 : 0.65),
-                                      lineWidth: 0.5))
-                    .shadow(color: .black.opacity(0.10), radius: 3, y: 1)
-                    .frame(width: segW, height: 30)
+                pill(width: segW)
+                    .scaleEffect(x: isDragging ? 1.12 : 1,
+                                 y: isDragging ? 1.45 : 1, anchor: .center)
                     .offset(x: centerX - segW / 2, y: 3)
                 HStack(spacing: 0) {
                     ForEach(items, id: \.1) { item in
@@ -1225,6 +1238,12 @@ struct PageModeSegmented: View {
             .contentShape(Capsule(style: .continuous))
             .gesture(DragGesture(minimumDistance: 0)
                 .onChanged { value in
+                    if !isDragging {
+                        withAnimation(.spring(response: 0.32,
+                                              dampingFraction: 0.75)) {
+                            isDragging = true
+                        }
+                    }
                     let x = min(max(value.location.x, 3 + segW / 2),
                                 trackW - 3 - segW / 2)
                     withAnimation(.interactiveSpring(
@@ -1242,6 +1261,7 @@ struct PageModeSegmented: View {
                     withAnimation(.spring(response: 0.36,
                                           dampingFraction: 0.7)) {
                         dragCenterX = nil
+                        isDragging = false
                     }
                 })
         }
@@ -1281,5 +1301,29 @@ struct NavigationPopDisabler: UIViewControllerRepresentable {
     static func dismantleUIViewController(_ vc: UIViewController,
                                           coordinator: ()) {
         DispatchQueue.main.async { setPopEnabled(true) }
+    }
+
+    /// 平时白胶囊，拖动时放大变液态玻璃（同系统标签栏）。
+    @ViewBuilder
+    private func pill(width: CGFloat) -> some View {
+        if isDragging, #available(iOS 26.0, *) {
+            GlassEffectContainer(spacing: 0) {
+                Color.clear
+                    .frame(width: width, height: 30)
+                    .glassEffect(.clear.interactive(),
+                                 in: Capsule(style: .continuous))
+                    .overlay(Capsule(style: .continuous)
+                        .strokeBorder(Color.white.opacity(isDark ? 0.35 : 0.8),
+                                      lineWidth: 0.75))
+            }
+        } else {
+            Capsule(style: .continuous)
+                .fill(Color.white.opacity(isDark ? 0.20 : 0.72))
+                .overlay(Capsule(style: .continuous)
+                    .strokeBorder(Color.white.opacity(isDark ? 0.28 : 0.65),
+                                  lineWidth: 0.5))
+                .shadow(color: .black.opacity(0.10), radius: 3, y: 1)
+                .frame(width: width, height: 30)
+        }
     }
 }

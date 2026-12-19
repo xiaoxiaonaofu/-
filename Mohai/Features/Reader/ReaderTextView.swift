@@ -361,6 +361,7 @@ struct ReaderPageView: View {
     var onMeasure: ((CGSize) -> Void)? = nil
     var contentInsets: EdgeInsets = EdgeInsets()
     var tapMode: String = "zones"
+    var onPageDrag: ((CGFloat, Bool) -> Void)? = nil
 
     var body: some View {
         GeometryReader { geo in
