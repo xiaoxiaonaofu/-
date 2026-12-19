@@ -603,9 +603,8 @@ struct ReaderView: View {
                         if let menuTab {
                             expandedPanel(menuTab)
                                 .glassEffect(
-                                    .regular.tint(Color(hex: book.accentHex)
-                                        .opacity(glassTintOpacity)),
-                                    in: RoundedRectangle(cornerRadius: 26,
+                                    .regular,
+                                    in: RoundedRectangle(cornerRadius: 32,
                                                          style: .continuous))
                                 .glassEffectID("reader-panel",
                                                in: glassNamespace)
@@ -617,10 +616,8 @@ struct ReaderView: View {
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6)
                             .frame(maxWidth: menuTab == nil ? 292 : .infinity)
-                            .glassEffect(
-                                .regular.tint(Color(hex: book.accentHex)
-                                    .opacity(glassTintOpacity)).interactive(),
-                                in: Capsule(style: .continuous))
+                            .glassEffect(.regular.interactive(),
+                                         in: Capsule(style: .continuous))
                             .glassEffectID("reader-menu", in: glassNamespace)
                             .glassEffectTransition(.matchedGeometry)
                     }
@@ -629,17 +626,13 @@ struct ReaderView: View {
                 VStack(spacing: 8) {
                     if let menuTab {
                         expandedPanel(menuTab)
-                            .glassSurface(cornerRadius: 26,
-                                          tint: Color(hex: book.accentHex)
-                                              .opacity(glassTintOpacity))
+                            .glassSurface(cornerRadius: 32)
                     }
                     menuBarContent
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
                         .frame(maxWidth: menuTab == nil ? 292 : .infinity)
-                        .glassSurface(cornerRadius: 28,
-                                      tint: Color(hex: book.accentHex)
-                                          .opacity(glassTintOpacity))
+                        .glassSurface(cornerRadius: 28)
                 }
             }
         }
@@ -670,16 +663,18 @@ struct ReaderView: View {
                     .font(.system(size: 17,
                                   weight: menuTab == tab && tab != nil
                                       ? .semibold : .regular))
+                    .foregroundStyle(menuTab == tab && tab != nil
+                                     ? Color.primary : theme.foreground)
                 Text(label)
                     .font(.system(size: 10,
                                   weight: menuTab == tab && tab != nil
                                       ? .semibold : .regular))
+                    .foregroundStyle(menuTab == tab && tab != nil
+                                     ? Color.primary : theme.foreground)
             }
             .frame(maxWidth: .infinity)
             .frame(height: 44)
             .contentShape(Rectangle())
-            .foregroundStyle(menuTab == tab && tab != nil
-                             ? Color.primary : theme.foreground)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
@@ -736,15 +731,48 @@ struct ReaderView: View {
                     }
                 }
             default:
-                // 原生分段控件：面板玻璃非 interactive 后不再吞首次点击。
-                // 若真机仍需两次点击，回退自绘白胶囊方案（轨道淡黑、
-                // 选中白胶囊+白描边+轻阴影，勿用 Color.primary.opacity 填充）。
-                Picker("翻页方式", selection: $pageMode) {
-                    Text("仿真").tag("curl")
-                    Text("覆盖").tag("cover")
-                    Text("滚动").tag("scroll")
+                // 自绘白胶囊分段：原生 segmented 是灰轨道、选中灰块，
+                // 与玻璃面板不搭；轨道淡黑、选中白胶囊+白描边+轻阴影。
+                HStack(spacing: 2) {
+                    ForEach([("仿真", "curl"), ("覆盖", "cover"),
+                             ("滚动", "scroll")], id: \.1) { item in
+                        Button {
+                            guard pageMode != item.1 else { return }
+                            UIImpactFeedbackGenerator(style: .light)
+                                .impactOccurred()
+                            withAnimation(.easeInOut(duration: 0.15)) {
+                                pageMode = item.1
+                            }
+                        } label: {
+                            Text(item.0)
+                                .font(.system(size: 13, weight:
+                                    pageMode == item.1 ? .semibold : .regular))
+                                .foregroundStyle(pageMode == item.1
+                                                 ? Color.primary
+                                                 : Color.secondary)
+                                .frame(maxWidth: .infinity, minHeight: 30)
+                                .contentShape(Rectangle())
+                                .background {
+                                    if pageMode == item.1 {
+                                        Capsule(style: .continuous)
+                                            .fill(Color.white.opacity(
+                                                isDark ? 0.20 : 0.72))
+                                            .overlay(Capsule(style: .continuous)
+                                                .strokeBorder(Color.white
+                                                    .opacity(isDark ? 0.28
+                                                             : 0.65),
+                                                    lineWidth: 0.5))
+                                            .shadow(color: .black.opacity(0.10),
+                                                    radius: 3, y: 1)
+                                    }
+                                }
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
-                .pickerStyle(.segmented)
+                .padding(3)
+                .background(Capsule(style: .continuous)
+                    .fill(Color.black.opacity(isDark ? 0.22 : 0.055)))
             }
             Button("更多设置") { showSettings = true }
                 .font(.caption.weight(.medium))
