@@ -739,48 +739,7 @@ struct ReaderView: View {
                     }
                 }
             default:
-                // 自绘白胶囊分段：原生 segmented 是灰轨道、选中灰块，
-                // 与玻璃面板不搭；轨道淡黑、选中白胶囊+白描边+轻阴影。
-                HStack(spacing: 2) {
-                    ForEach([("仿真", "curl"), ("覆盖", "cover"),
-                             ("滚动", "scroll")], id: \.1) { item in
-                        Button {
-                            guard pageMode != item.1 else { return }
-                            UIImpactFeedbackGenerator(style: .light)
-                                .impactOccurred()
-                            withAnimation(.easeInOut(duration: 0.15)) {
-                                pageMode = item.1
-                            }
-                        } label: {
-                            Text(item.0)
-                                .font(.system(size: 13, weight:
-                                    pageMode == item.1 ? .semibold : .regular))
-                                .foregroundStyle(pageMode == item.1
-                                                 ? Color.primary
-                                                 : Color.secondary)
-                                .frame(maxWidth: .infinity, minHeight: 30)
-                                .contentShape(Rectangle())
-                                .background {
-                                    if pageMode == item.1 {
-                                        Capsule(style: .continuous)
-                                            .fill(Color.white.opacity(
-                                                isDark ? 0.20 : 0.72))
-                                            .overlay(Capsule(style: .continuous)
-                                                .strokeBorder(Color.white
-                                                    .opacity(isDark ? 0.28
-                                                             : 0.65),
-                                                    lineWidth: 0.5))
-                                            .shadow(color: .black.opacity(0.10),
-                                                    radius: 3, y: 1)
-                                    }
-                                }
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(3)
-                .background(Capsule(style: .continuous)
-                    .fill(Color.black.opacity(isDark ? 0.22 : 0.055)))
+                PageModeSegmented(pageMode: $pageMode, isDark: isDark)
             }
             Button("更多设置") { showSettings = true }
                 .font(.caption.weight(.medium))
@@ -1117,6 +1076,92 @@ struct ReaderView: View {
             showToast("已启用字体 \(name)")
         } else {
             showToast("字体已导入，但没读到字体名")
+        }
+    }
+}
+
+
+/// 翻页分段：选中胶囊可拖动跟手，液态玻璃形变（拉伸+回弹吸附）。
+struct PageModeSegmented: View {
+    @Binding var pageMode: String
+    var isDark: Bool
+    @State private var dragX: CGFloat?      // 拖动中胶囊中心 x
+    @State private var stretch: CGFloat = 1 // 拖动速度带来的横向拉伸
+
+    private let items = [("仿真", "curl"), ("覆盖", "cover"), ("滚动", "scroll")]
+    private var selectedIndex: Int {
+        items.firstIndex { $0.1 == pageMode } ?? 0
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let trackW = geo.size.width
+            let segW = (trackW - 6) / 3
+            let centerX = dragX ?? (3 + segW * (CGFloat(selectedIndex) + 0.5))
+            ZStack(alignment: .leading) {
+                Capsule(style: .continuous)
+                    .fill(Color.black.opacity(isDark ? 0.22 : 0.055))
+                // 选中胶囊：液态玻璃，跟手移动
+                pill
+                    .frame(width: segW, height: 30)
+                    .scaleEffect(x: stretch, y: 2 - stretch > 0.92
+                                 ? 2 - stretch : 0.92, anchor: .center)
+                    .offset(x: centerX - segW / 2, y: 3)
+                HStack(spacing: 0) {
+                    ForEach(items, id: \.1) { item in
+                        Text(item.0)
+                            .font(.system(size: 13, weight:
+                                pageMode == item.1 ? .semibold : .regular))
+                            .foregroundStyle(pageMode == item.1
+                                             ? Color.primary : Color.secondary)
+                            .frame(width: segW, height: 36)
+                            .contentShape(Rectangle())
+                    }
+                }
+                .padding(.horizontal, 3)
+            }
+            .contentShape(Capsule(style: .continuous))
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        let x = min(max(value.location.x, 3 + segW / 2),
+                                    trackW - 3 - segW / 2)
+                        stretch = 1 + min(0.22, abs(value.velocity.width) / 4000)
+                        withAnimation(.interactiveSpring(
+                            response: 0.22, dampingFraction: 0.86)) {
+                            dragX = x
+                        }
+                        let index = min(2, max(0, Int((x - 3) / segW)))
+                        if pageMode != items[index].1 {
+                            pageMode = items[index].1
+                            UIImpactFeedbackGenerator(style: .light)
+                                .impactOccurred()
+                        }
+                    }
+                    .onEnded { _ in
+                        withAnimation(.spring(response: 0.34,
+                                              dampingFraction: 0.72)) {
+                            dragX = nil
+                            stretch = 1
+                        }
+                    })
+        }
+        .frame(height: 36)
+    }
+
+    @ViewBuilder
+    private var pill: some View {
+        if #available(iOS 26.0, *) {
+            Color.clear
+                .glassEffect(.regular.interactive(),
+                             in: Capsule(style: .continuous))
+        } else {
+            Capsule(style: .continuous)
+                .fill(Color.white.opacity(isDark ? 0.20 : 0.72))
+                .overlay(Capsule(style: .continuous)
+                    .strokeBorder(Color.white.opacity(isDark ? 0.28 : 0.65),
+                                  lineWidth: 0.5))
+                .shadow(color: .black.opacity(0.10), radius: 3, y: 1)
         }
     }
 }
