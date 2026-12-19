@@ -37,11 +37,18 @@ struct ReaderView: View {
     @State private var annotationDraft = ""
     @State private var toast: String?
     @State private var originalBrightness: CGFloat = UIScreen.main.brightness
+    @State private var loadingChapterIndex: Int?     // 防重复加载
+    @State private var loadError: String?
+    @State private var restoredProgress = false      // 首次进入恢复进度只做一次
+    @State private var landOnLastPage = false        // 跨章后退落末页
+    @State private var scrollInitial: Double         // 滚动模式初始位置
+    @State private var lastChapterChange = Date.distantPast  // 滚动跨章防抖
     @Namespace private var glassNamespace
 
     init(book: Book) {
         self.book = book
         _chapterIndex = State(initialValue: max(0, book.chapterIndex))
+        _scrollInitial = State(initialValue: book.chapterOffset)
         let bookId = book.id
         _chapters = Query(
             filter: #Predicate<Chapter> { $0.bookId == bookId },
@@ -57,7 +64,27 @@ struct ReaderView: View {
                          fontWeight: fontWeight, customFontName: customFontName)
     }
     private var chapter: Chapter? {
-        chapters.first { $0.index == chapterIndex } ?? chapters.first
+        chapters.first { $0.index == chapterIndex }
+    }
+    private var chapterPosition: Int? {
+        chapters.firstIndex { $0.index == chapterIndex }
+    }
+    private var nextChapterIndex: Int? {
+        guard let pos = chapterPosition, pos + 1 < chapters.count else { return nil }
+        return chapters[pos + 1].index
+    }
+    private var previousChapterIndex: Int? {
+        guard let pos = chapterPosition, pos > 0 else { return nil }
+        return chapters[pos - 1].index
+    }
+    private var isSampleBook: Bool { book.id.hasPrefix("sample-") }
+    /// 正文四态：有缓存 / 加载中 / 加载失败 / 空正文。
+    private enum ContentState { case ready, loading, failed, empty }
+    private var contentState: ContentState {
+        if isSampleBook || chapter?.content.isEmpty == false { return .ready }
+        if loadingChapterIndex == chapterIndex { return .loading }
+        if loadError != nil { return .failed }
+        return .empty
     }
     private var chapterTitle: String {
         chapter?.title ?? "第 \(chapterIndex + 1) 章"
@@ -65,7 +92,8 @@ struct ReaderView: View {
     /// 正文：净化规则 + 繁简转换后渲染。
     private var bodyText: String {
         var text = (chapter?.content.isEmpty == false)
-            ? chapter!.content : SampleText.chapter(chapterIndex)
+            ? chapter!.content
+            : (isSampleBook ? SampleText.chapter(chapterIndex) : "")
         for rule in replaceRules where rule.bookId.isEmpty || rule.bookId == book.id {
             if rule.isRegex {
                 text = text.replacingOccurrences(
@@ -133,20 +161,26 @@ struct ReaderView: View {
         .onChange(of: chineseMode) { _, _ in repaginate(size: lastSize, keepProgress: true) }
         .onChange(of: chapterIndex) { _, _ in
             pageIndex = 0
-            scrollProgress = 0
+            scrollProgress = scrollInitial
+            book.chapterOffset = 0
+            loadError = nil
+            lastChapterChange = .now
             repaginate(size: lastSize)
+            loadCurrentChapter()
             preloadNextChapters()
         }
         .onAppear {
             Self.registerImportedFonts()
             originalBrightness = UIScreen.main.brightness
             if brightness >= 0 { UIScreen.main.brightness = brightness }
+            lastChapterChange = .now
+            loadCurrentChapter()
             preloadNextChapters()
         }
         .onDisappear {
             UIScreen.main.brightness = originalBrightness
             book.chapterIndex = chapterIndex
-            book.chapterOffset = progress
+            if !pages.isEmpty { book.chapterOffset = progress }
             book.lastReadAt = .now
             try? context.save()
         }
@@ -158,12 +192,17 @@ struct ReaderView: View {
 
     @ViewBuilder
     private func readerContent(size: CGSize) -> some View {
+        if contentState != .ready {
+            contentStateView
+        } else {
         switch pageMode {
         case "curl":
             CurlPageView(pages: pages, pageIndex: $pageIndex,
                          background: theme.background,
                          onSelection: handleSelection,
-                         onEdgeTap: handleEdgeTap)
+                         onEdgeTap: handleEdgeTap,
+                         onReachEnd: { crossChapter(forward: true) },
+                         onReachStart: { crossChapter(forward: false) })
                 .ignoresSafeArea()
         case "scroll":
             ReaderTextView(
@@ -172,13 +211,14 @@ struct ReaderView: View {
                     foreground: UIColor(theme.foreground), highlights: highlights),
                 scrollable: true,
                 onSelection: handleSelection,
-                onScrollProgress: { scrollProgress = $0 },
+                onScrollProgress: handleScrollProgress,
                 onEdgeTap: { zone in
                     if zone == 0 {
                         withAnimation(Motion.standard) { showMenu.toggle() }
                     }
                 },
-                initialScrollProgress: scrollProgress)
+                initialScrollProgress: scrollInitial)
+                .id(chapterIndex)
                 .padding(.horizontal, 22)
                 .padding(.vertical, 28)
         default:   // cover 覆盖翻页：横向位移 + 阴影
@@ -216,6 +256,89 @@ struct ReaderView: View {
                         }
                     })
         }
+        }
+    }
+
+    /// 加载中 / 失败 / 空正文状态页，绝不显示假正文。
+    private var contentStateView: some View {
+        VStack(spacing: 16) {
+            Text(chapterTitle)
+                .font(.headline)
+                .foregroundStyle(theme.foreground)
+            switch contentState {
+            case .loading:
+                ProgressView()
+                Text("正在加载 第 \(chapterIndex + 1) 章")
+                    .foregroundStyle(.secondary)
+            case .failed:
+                Image(systemName: "exclamationmark.triangle")
+                    .foregroundStyle(.orange)
+                Text(loadError ?? "加载失败")
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                Button("重试") { loadCurrentChapter(force: true) }
+                    .buttonStyle(.borderedProminent)
+            default:
+                Text(chapters.isEmpty
+                     ? "这本书还没有目录，回到详情页重新加载"
+                     : "本章正文为空")
+                    .foregroundStyle(.secondary)
+                Button("重试") { loadCurrentChapter(force: true) }
+                    .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    /// 拉取当前章正文：防重复，成功写回缓存，失败保留原因。
+    private func loadCurrentChapter(force: Bool = false) {
+        guard !isSampleBook else { return }
+        guard let chapter else {
+            loadError = "这本书还没有目录，回到详情页重新加载"
+            return
+        }
+        guard chapter.content.isEmpty else { return }
+        if loadingChapterIndex == chapterIndex, !force { return }
+        let targetIndex = chapterIndex
+        loadingChapterIndex = targetIndex
+        loadError = nil
+        Task { @MainActor in
+            defer {
+                if loadingChapterIndex == targetIndex {
+                    loadingChapterIndex = nil
+                }
+            }
+            guard let source = await loadLegadoSource() else {
+                if chapterIndex == targetIndex {
+                    loadError = "找不到这本书的书源，可能已被删除"
+                }
+                return
+            }
+            let info = ChapterInfo(index: chapter.index, title: chapter.title,
+                                   url: chapter.url,
+                                   volumeTitle: chapter.volumeTitle)
+            do {
+                let text = try await LegadoEngine()
+                    .chapterContent(source: source, chapter: info)
+                if text.isEmpty {
+                    if chapterIndex == targetIndex {
+                        loadError = "正文解析为空，这个来源可能需要 JS 或登录"
+                    }
+                    return
+                }
+                chapter.content = text
+                chapter.isCached = true
+                try? context.save()
+                if chapterIndex == targetIndex {
+                    repaginate(size: lastSize)
+                }
+            } catch {
+                if chapterIndex == targetIndex {
+                    loadError = "正文加载失败：\(error.localizedDescription)"
+                }
+            }
+        }
     }
 
     private func handleEdgeTap(_ zone: Int) {
@@ -235,18 +358,51 @@ struct ReaderView: View {
         if pages.indices.contains(next) {
             pageIndex = next
         } else if delta > 0 {
-            chapterIndex += 1
-        } else if delta < 0, chapterIndex > 0 {
-            chapterIndex -= 1
-            // 回到上一章末页在 repaginate 后处理
-            DispatchQueue.main.async { pageIndex = max(0, pages.count - 1) }
+            crossChapter(forward: true)
+        } else if delta < 0 {
+            crossChapter(forward: false)
+        }
+    }
+
+    /// 跨章：前进落新章第一页，后退落上一章最后一页；到头 toast。
+    private func crossChapter(forward: Bool) {
+        // 防仿真翻页 dataSource 预取误触发 / 连点重复跨章
+        guard Date.now.timeIntervalSince(lastChapterChange) > 0.8 else { return }
+        if forward {
+            guard let next = nextChapterIndex else {
+                showToast("已经是最后一章")
+                return
+            }
+            landOnLastPage = false
+            scrollInitial = 0
+            chapterIndex = next
+        } else {
+            guard let previous = previousChapterIndex else {
+                showToast("已经是第一章")
+                return
+            }
+            landOnLastPage = true
+            scrollInitial = 1
+            chapterIndex = previous
+        }
+    }
+
+    /// 滚动模式跨章：近底自动下一章、近顶自动上一章，0.8 秒防抖。
+    private func handleScrollProgress(_ value: Double) {
+        scrollProgress = value
+        guard contentState == .ready,
+              Date.now.timeIntervalSince(lastChapterChange) > 0.8 else { return }
+        if value >= 0.98, nextChapterIndex != nil {
+            crossChapter(forward: true)
+        } else if value <= 0.02, previousChapterIndex != nil {
+            crossChapter(forward: false)
         }
     }
 
     // MARK: 分页与预加载
 
     private func cacheKey(size: CGSize) -> String {
-        "\(chapterIndex)|\(Int(size.width))x\(Int(size.height))|\(fontSize)|\(lineSpacing)|\(paragraphSpacing)|\(fontWeight)|\(customFontName)|\(themeId)|\(chineseMode)|\(highlights.count)|\(replaceRules.count)"
+        "\(chapterIndex)|\(bodyText.count)|\(Int(size.width))x\(Int(size.height))|\(fontSize)|\(lineSpacing)|\(paragraphSpacing)|\(fontWeight)|\(customFontName)|\(themeId)|\(chineseMode)|\(highlights.count)|\(replaceRules.count)"
     }
 
     private func repaginate(size: CGSize, keepProgress: Bool = false) {
@@ -290,6 +446,19 @@ struct ReaderView: View {
         pageIndex = keepProgress
             ? min(max(0, Int(fraction * Double(pages.count))), max(0, pages.count - 1))
             : min(pageIndex, max(0, pages.count - 1))
+        // 首次进入按 chapterOffset 恢复，只执行一次
+        if !restoredProgress, !pages.isEmpty, !bodyText.isEmpty {
+            restoredProgress = true
+            pageIndex = min(Int(book.chapterOffset * Double(pages.count)),
+                            pages.count - 1)
+            pageIndex = max(0, pageIndex)
+            scrollProgress = book.chapterOffset
+        }
+        // 跨章后退落上一章末页（正文加载完成后再落）
+        if landOnLastPage, !pages.isEmpty, !bodyText.isEmpty {
+            landOnLastPage = false
+            pageIndex = pages.count - 1
+        }
     }
 
     /// 预加载后 3 章：有 URL 且未缓存的先取正文，再后台分页。
@@ -538,7 +707,7 @@ struct ReaderView: View {
                         }
                     }
                     if chapters.isEmpty {
-                        Text("目录将在引擎接入后从书源加载")
+                        Text("这本书还没有目录，回到详情页重新加载")
                             .foregroundStyle(.secondary)
                     }
                 }

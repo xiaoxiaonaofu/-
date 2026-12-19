@@ -22,7 +22,9 @@ struct RootView: View {
         .tint(Color(hex: 0x2E5C6B))
         .preferredColorScheme(ReadingTheme.named(themeId).isDark ? .dark : .light)
         .task {
+            #if DEBUG
             SampleData.seedIfNeeded(context)
+            #endif
             // 启动自动同步一轮；云端变化时再同步（增量，只传变化的书）
             CloudSync.shared.sync(context: context)
             // WebDAV 每日自动备份：开启且距上次超过 24 小时才跑

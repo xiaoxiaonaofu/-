@@ -1,4 +1,5 @@
 import SwiftUI
+import SwiftData
 
 /// 搜索结果详情：同书全部来源列表，点来源加载目录，点章节读正文。
 struct SearchDetailView: View {
@@ -12,6 +13,19 @@ struct SearchDetailView: View {
     @State private var readingChapter: ChapterInfo?
     @State private var chapterText = ""
     @State private var activeSource: LegadoSource?
+    @State private var selectedRef: SourceRef?
+    @State private var addingToShelf = false
+    @State private var toast: String?
+    @Environment(\.modelContext) private var context
+    @Query private var shelfBooks: [Book]
+
+    /// 当前选中的来源（默认第一个）。
+    private var currentRef: SourceRef? { selectedRef ?? result.sources.first }
+    /// 已在书架的同书（任一来源的 id 命中）。
+    private var shelfBook: Book? {
+        let ids = Set(result.sources.map { $0.sourceId + "|" + $0.bookURL })
+        return shelfBooks.first { ids.contains($0.id) }
+    }
 
     var body: some View {
         List {
@@ -25,12 +39,41 @@ struct SearchDetailView: View {
                     }
                     Text("\(result.sources.count) 个来源")
                         .font(.caption).foregroundStyle(.secondary)
+                    if let shelfBook {
+                        NavigationLink {
+                            ReaderView(book: shelfBook)
+                        } label: {
+                            Label("已加入，去阅读", systemImage: "book.pages")
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .padding(.top, 6)
+                    } else {
+                        Button {
+                            Task { await addToShelf() }
+                        } label: {
+                            if addingToShelf {
+                                ProgressView()
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 10)
+                            } else {
+                                Label("加入书架", systemImage: "plus.circle")
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 10)
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(addingToShelf)
+                        .padding(.top, 6)
+                    }
                 }
                 .padding(.vertical, 4)
             }
             Section("来源（点一个加载目录）") {
                 ForEach(result.sources) { ref in
                     Button {
+                        selectedRef = ref
                         Task { await loadTOC(ref) }
                     } label: {
                         HStack {
@@ -40,6 +83,10 @@ struct SearchDetailView: View {
                                     .foregroundStyle(.secondary).lineLimit(1)
                             }
                             Spacer()
+                            if currentRef?.id == ref.id {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .foregroundStyle(.green)
+                            }
                             if loadingSource == ref.id {
                                 ProgressView()
                             } else {
@@ -67,6 +114,11 @@ struct SearchDetailView: View {
                 }
             }
         }
+        .overlay(alignment: .bottom) {
+            if let toast {
+                GlassToast(message: toast).padding(.bottom, 24)
+            }
+        }
         .navigationTitle("书籍详情")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $readingChapter) { chapter in
@@ -90,13 +142,26 @@ struct SearchDetailView: View {
     }
 
     private func loadTOC(_ ref: SourceRef) async {
-        guard let source = legadoSource(for: ref) else {
-            errorMessage = "找不到这个书源的原始数据"
-            return
-        }
         loadingSource = ref.id
         errorMessage = nil
         defer { loadingSource = nil }
+        let fetched = await fetchTOC(ref)
+        if let source = fetched.source, !fetched.chapters.isEmpty {
+            chapters = fetched.chapters
+            activeSource = source
+        } else {
+            chapters = []
+            errorMessage = (fetched.error ?? "没解析出目录") + "，换一个来源试试"
+        }
+    }
+
+    /// 取目录：详情 tocUrl → bookURL → 详情页当目录，三级回退；
+    /// 失败带具体原因（哪个规则没命中），不静默。
+    private func fetchTOC(_ ref: SourceRef) async
+        -> (chapters: [ChapterInfo], source: LegadoSource?, error: String?) {
+        guard let source = legadoSource(for: ref) else {
+            return ([], nil, "找不到这个书源的原始数据")
+        }
         let engine = LegadoEngine()
         // 三级回退：详情页的 tocUrl → bookURL 本身 → 详情页响应直接当目录解析。
         // 很多源 bookURL 就是目录页，或 tocUrl 解析不准，只试一个地址会全军覆没。
@@ -119,9 +184,7 @@ struct SearchDetailView: View {
                 let parsed = engine.parseTOC(raw: fetched.raw, source: source,
                                              collector: collector)
                 if !parsed.isEmpty {
-                    chapters = parsed
-                    activeSource = source
-                    return
+                    return (parsed, source, nil)
                 }
                 lastError = collector.issues.first.map {
                     "没解析出目录（\($0.field)：\($0.reason)）"
@@ -134,13 +197,77 @@ struct SearchDetailView: View {
             let parsed = engine.parseTOC(raw: detailRaw, source: source,
                                          collector: IssueCollector())
             if !parsed.isEmpty {
-                chapters = parsed
-                activeSource = source
-                return
+                return (parsed, source, nil)
             }
         }
-        chapters = []
-        errorMessage = (lastError ?? "没解析出目录") + "，换一个来源试试"
+        return ([], source, lastError ?? "没解析出目录")
+    }
+
+    /// 加入书架：取当前选中来源目录后落库，id 与 DataMigration 一致。
+    private func addToShelf() async {
+        guard let ref = currentRef else {
+            errorMessage = "没有可用来源"
+            return
+        }
+        addingToShelf = true
+        errorMessage = nil
+        defer { addingToShelf = false }
+        let fetched = await fetchTOC(ref)
+        guard !fetched.chapters.isEmpty else {
+            errorMessage = (fetched.error ?? "没解析出目录") + "，加入书架失败，换一个来源试试"
+            return
+        }
+        let toc = fetched.chapters
+        let bookId = ref.sourceId + "|" + ref.bookURL
+        let descriptor = FetchDescriptor<Book>(
+            predicate: #Predicate { $0.id == bookId })
+        let book: Book
+        if let existing = try? context.fetch(descriptor).first {
+            book = existing
+            book.title = result.title
+            book.author = result.author
+            book.coverURL = result.coverURL
+            book.intro = result.intro
+            book.sourceId = ref.sourceId
+            book.bookURL = ref.bookURL
+            // chapterIndex 保留原值
+        } else {
+            book = Book(id: bookId, title: result.title, author: result.author,
+                        coverURL: result.coverURL, intro: result.intro,
+                        sourceId: ref.sourceId, bookURL: ref.bookURL,
+                        chapterIndex: 0)
+            context.insert(book)
+        }
+        book.totalChapters = toc.count
+        book.lastReadAt = .now
+        // 旧目录清掉，按新目录顺序重插
+        let oldDescriptor = FetchDescriptor<Chapter>(
+            predicate: #Predicate { $0.bookId == bookId })
+        for old in (try? context.fetch(oldDescriptor)) ?? [] {
+            context.delete(old)
+        }
+        for (index, info) in toc.enumerated() {
+            context.insert(Chapter(bookId: bookId, index: index,
+                                   title: info.title, url: info.url,
+                                   volumeTitle: info.volumeTitle))
+        }
+        do {
+            try context.save()
+        } catch {
+            errorMessage = "加入书架失败：\(error.localizedDescription)"
+            return
+        }
+        chapters = toc
+        activeSource = fetched.source
+        showToast("已加入书架")
+    }
+
+    private func showToast(_ message: String) {
+        withAnimation(Motion.standard) { toast = message }
+        Task {
+            try? await Task.sleep(for: .seconds(2.5))
+            withAnimation(Motion.standard) { toast = nil }
+        }
     }
 
     private func loadContent(_ chapter: ChapterInfo) async {

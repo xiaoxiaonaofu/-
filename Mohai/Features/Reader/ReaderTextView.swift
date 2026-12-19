@@ -112,6 +112,8 @@ struct CurlPageView: UIViewControllerRepresentable {
     var background: Color
     var onSelection: ((ReaderSelectionAction, String) -> Void)? = nil
     var onEdgeTap: ((Int) -> Void)? = nil   // -1 左 / 0 中 / 1 右
+    var onReachEnd: (() -> Void)? = nil     // 末页再往后翻
+    var onReachStart: (() -> Void)? = nil   // 首页再往前翻
 
     func makeUIViewController(context: Context) -> UIPageViewController {
         let controller = UIPageViewController(
@@ -162,14 +164,26 @@ struct CurlPageView: UIViewControllerRepresentable {
                                 viewControllerBefore viewController: UIViewController)
             -> UIViewController? {
             guard let host = viewController as? ReaderPageHostingController else { return nil }
-            return pageController(at: host.pageIndex - 1)
+            if let previous = pageController(at: host.pageIndex - 1) {
+                return previous
+            }
+            DispatchQueue.main.async { [weak self] in
+                self?.parent?.onReachStart?()
+            }
+            return nil
         }
 
         func pageViewController(_ pageViewController: UIPageViewController,
                                 viewControllerAfter viewController: UIViewController)
             -> UIViewController? {
             guard let host = viewController as? ReaderPageHostingController else { return nil }
-            return pageController(at: host.pageIndex + 1)
+            if let next = pageController(at: host.pageIndex + 1) {
+                return next
+            }
+            DispatchQueue.main.async { [weak self] in
+                self?.parent?.onReachEnd?()
+            }
+            return nil
         }
 
         func pageViewController(_ pageViewController: UIPageViewController,
