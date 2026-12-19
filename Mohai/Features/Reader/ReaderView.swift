@@ -295,21 +295,23 @@ struct ReaderView: View {
             ZStack {
                 // 覆盖：左右一致，当前页滑走，目标页在底下露出
                 // 平移：目标页从侧边跟进来
-                if dragOffset <= 0, pages.indices.contains(pageIndex + 1) {
+                if pages.indices.contains(pageIndex + 1) {
                     ReaderPageView(attributedText: pages[pageIndex + 1],
                                    background: theme.background,
                                    onMeasure: handleMeasure,
                                    contentInsets: insets,
                                    tapMode: tapMode)
                         .offset(x: isSlide ? size.width + dragOffset : 0)
+                        .id("next-\(pageIndex + 1)")
                 }
-                if dragOffset > 0, pages.indices.contains(pageIndex - 1) {
+                if pages.indices.contains(pageIndex - 1) {
                     ReaderPageView(attributedText: pages[pageIndex - 1],
                                    background: theme.background,
                                    onMeasure: handleMeasure,
                                    contentInsets: insets,
                                    tapMode: tapMode)
                         .offset(x: isSlide ? dragOffset - size.width : 0)
+                        .id("prev-\(pageIndex - 1)")
                 }
                 if pages.indices.contains(pageIndex) {
                     ReaderPageView(attributedText: pages[pageIndex],
@@ -325,6 +327,7 @@ struct ReaderView: View {
                                    })
                         .offset(x: dragOffset)
                         .shadow(color: .black.opacity(0.25), radius: 12, x: -6)
+                        .id("cur-\(pageIndex)")
                 }
             }
         }
