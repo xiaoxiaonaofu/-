@@ -228,19 +228,7 @@ struct ReaderView: View {
         // 非仿真模式右滑不退出：关系统返回手势，
         // 只有左边缘右滑才退出阅读页
         .background(NavigationPopDisabler())
-        .overlay(alignment: .leading) {
-            // 退出区收窄到 10pt 且要滑够远，避免和右滑翻页打架
-            Color.clear.frame(width: 10)
-                .contentShape(Rectangle())
-                .gesture(DragGesture(minimumDistance: 30)
-                    .onEnded { value in
-                        if value.startLocation.x < 10,
-                           value.translation.width > 140,
-                           abs(value.translation.height) < 60 {
-                            dismiss()
-                        }
-                    })
-        }
+        .overlay { ExitEdgeView { dismiss() } }
     }
 
     @State private var lastSize: CGSize = .zero
@@ -1307,6 +1295,10 @@ struct NavigationPopDisabler: UIViewControllerRepresentable {
                     if let nav = vc as? UINavigationController {
                         nav.interactivePopGestureRecognizer?
                             .isEnabled = enabled
+                        if !enabled {
+                            nav.interactivePopGestureRecognizer?.delegate =
+                                PopBlocker.shared
+                        }
                     }
                     stack.append(contentsOf: vc.children)
                     if let presented = vc.presentedViewController {
@@ -1326,5 +1318,64 @@ struct NavigationPopDisabler: UIViewControllerRepresentable {
     static func dismantleUIViewController(_ vc: UIViewController,
                                           coordinator: ()) {
         DispatchQueue.main.async { setPopEnabled(true) }
+    }
+}
+
+/// 系统侧滑返回的代理拦截：阅读页期间一律不开始。
+final class PopBlocker: NSObject, UIGestureRecognizerDelegate {
+    static let shared = PopBlocker()
+    func gestureRecognizerShouldBegin(
+        _ gestureRecognizer: UIGestureRecognizer) -> Bool { false }
+}
+
+/// 唯一退出手势：贴最左边缘（12pt 内）开始、右滑超过 160pt 才退出。
+/// 全屏透明层 + UIKit pan，与翻页手势同时识别、互不拦截。
+struct ExitEdgeView: UIViewRepresentable {
+    var onExit: () -> Void
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.backgroundColor = .clear
+        view.isUserInteractionEnabled = true
+        let pan = UIPanGestureRecognizer(
+            target: context.coordinator,
+            action: #selector(Coordinator.handle(_:)))
+        pan.delegate = context.coordinator
+        pan.cancelsTouchesInView = false
+        view.addGestureRecognizer(pan)
+        context.coordinator.onExit = onExit
+        return view
+    }
+    func updateUIView(_ view: UIView, context: Context) {
+        context.coordinator.onExit = onExit
+    }
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var onExit: (() -> Void)?
+        private var startX: CGFloat = .greatestFiniteMagnitude
+        @objc func handle(_ gesture: UIPanGestureRecognizer) {
+            guard let view = gesture.view else { return }
+            switch gesture.state {
+            case .began:
+                startX = gesture.location(in: view).x
+            case .ended:
+                let dx = gesture.translation(in: view).x
+                let dy = abs(gesture.translation(in: view).y)
+                if startX < 12, dx > 160, dy < 80 { onExit?() }
+                startX = .greatestFiniteMagnitude
+            default:
+                break
+            }
+        }
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer)
+            -> Bool { true }
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldReceive touch: UITouch) -> Bool {
+            // 只接收贴左边缘开始的触摸，其余不参与
+            guard let view = gestureRecognizer.view else { return false }
+            return touch.location(in: view).x < 12
+        }
     }
 }
