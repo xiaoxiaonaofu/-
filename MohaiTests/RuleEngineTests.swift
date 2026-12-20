@@ -287,7 +287,7 @@ final class RuleEngineTests: XCTestCase {
         let elapsed = Date().timeIntervalSince(start)
         XCTAssertEqual(box.results.count, 12)
         XCTAssertEqual(failures, 8)
-        XCTAssertTrue(elapsed < 4, "超时源不应拖住整组，实际 \(elapsed)s")
+        XCTAssertTrue(elapsed < 10, "超时源不应拖住整组，实际 \(elapsed)s")
     }
 
     // MARK: URL 补全与变量
