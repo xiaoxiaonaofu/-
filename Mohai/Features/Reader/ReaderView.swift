@@ -84,6 +84,7 @@ struct ReaderView: View {
         self.book = book
         _chapterIndex = State(initialValue: max(0, book.chapterIndex))
         _scrollInitial = State(initialValue: book.chapterOffset)
+        let bookId = book.id
         _notes = Query(filter: #Predicate<Note> { $0.bookId == bookId })
         _replaceRules = Query(filter: #Predicate<ReplaceRule> { $0.enabled })
     }
@@ -328,8 +329,8 @@ struct ReaderView: View {
                 statusBarHiddenState = !v
             }
         }
+        .onAppear { readerDidAppear() }
         .onAppear {
-            launchLog("reader appear book=\(book.id) chapter=\(chapterIndex) mode=\(pageMode)")
             isTransitioning = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
                 isTransitioning = false
@@ -404,6 +405,10 @@ struct ReaderView: View {
     /// 目录只取元数据字段，正文 content 不进内存、用到哪章 fault 哪章。
     /// 旧版 @Query 全量 fetch，缓存全本的书（上千章带正文）在 push
     /// 转场期间同步物化，主线程被占满表现为点继续阅读卡死。
+    private func readerDidAppear() {
+        launchLog("reader appear chapter=\(chapterIndex) mode=\(pageMode)")
+    }
+
     private func loadChaptersIfNeeded() {
         guard !chaptersLoaded else { return }
         let t0 = Date.now
