@@ -76,6 +76,33 @@ struct ReaderTextView: UIViewRepresentable {
     var pageAvailableHeight: CGFloat = 0
     var onSlices: (([ReaderPaginator.PageSlice]) -> Void)? = nil
 
+    /// v1.6 主线程「与渲染同配置」的测量 UITextView 切页：
+    /// 独立 NSLayoutManager 与 UITextView 排版不同源（实测每页差一行），
+    /// 改用同类同配置的 UITextView 测量，首帧即与渲染同源，不再靠 liveSlices 纠偏。
+    @MainActor private static var measureView: UITextView?
+    @MainActor static func measureSlices(full: NSAttributedString,
+                                         size: CGSize) -> [ReaderPaginator.PageSlice] {
+        guard size.width > 40, size.height > 40, full.length > 0 else { return [] }
+        let view: UITextView
+        if let v = measureView { view = v } else {
+            let v = UITextView(frame: CGRect(origin: .zero, size: size))
+            v.textContainerInset = .zero
+            v.textContainer.lineFragmentPadding = 0
+            v.isScrollEnabled = true
+            v.panGestureRecognizer.isEnabled = false
+            v.showsVerticalScrollIndicator = false
+            v.bounces = false
+            v.backgroundColor = .clear
+            measureView = v
+            view = v
+        }
+        view.frame = CGRect(origin: .zero, size: size)
+        view.textContainer.size = CGSize(width: size.width,
+                                         height: .greatestFiniteMagnitude)
+        view.attributedText = full
+        return liveSlices(view: view, h: size.height)
+    }
+
     /// v1.4 从渲染 UITextView 自身 layoutManager 切页（测量==渲染同源）。
     static func liveSlices(view: UITextView, h: CGFloat) -> [ReaderPaginator.PageSlice] {
         let layout = view.layoutManager

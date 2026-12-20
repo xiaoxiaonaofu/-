@@ -63,16 +63,11 @@ final class ReaderPaginationInvariantTests: XCTestCase {
         tv.textContainerInset = .zero
         tv.textContainer.lineFragmentPadding = 0
         tv.isScrollEnabled = true
-        // 与真实渲染一致：updateUIView 把 container 高设为无限高，
-        // 有限高 container 的行 Y 与 slice() 漂移（CI 实测每页少一行）。
         tv.textContainer.size = CGSize(width: size.width,
                                        height: .greatestFiniteMagnitude)
         tv.attributedText = f
         tv.textContainer.size = CGSize(width: size.width,
                                        height: .greatestFiniteMagnitude)
-        // 生产路径：渲染端 liveSlices 同源切片（adoptLiveSlices 回传），
-        // 而非 paginator slice()。CI 实测两者行 Y 差一行/页
-        // （slice 页长 231 vs tv 可见 213），初始切片靠 live 回传纠正。
         let slices = ReaderTextView.liveSlices(view: tv, h: size.height)
         XCTAssertFalse(slices.isEmpty)
         var expect = 0
@@ -122,6 +117,55 @@ final class ReaderPaginationInvariantTests: XCTestCase {
                     XCTAssertEqual(expect, f.length)
                 }
             }
+        }
+    }
+
+    /// v1.6 首帧同源不变式：measureSlices（与渲染同配置 UITextView）切出的页，
+    /// 在用同配置 UITextView 偏移渲染时可见字符区间==切片（首帧不差一行）。
+    @MainActor
+    func testFirstFrameSlicesMatchRender() {
+        let f = full()
+        let slices = ReaderTextView.measureSlices(full: f, size: size)
+        XCTAssertFalse(slices.isEmpty)
+        for (i, s) in slices.enumerated() {
+            let tv = UITextView(frame: CGRect(x: 0, y: 0, width: size.width, height: s.height))
+            tv.textContainerInset = .zero
+            tv.textContainer.lineFragmentPadding = 0
+            tv.isScrollEnabled = true
+            tv.panGestureRecognizer.isEnabled = false
+            tv.showsVerticalScrollIndicator = false
+            tv.bounces = false
+            tv.attributedText = f
+            tv.contentOffset = CGPoint(x: 0, y: s.startY)
+            let layout = tv.layoutManager
+            layout.ensureLayout(for: tv.textContainer)
+            let all = NSRange(location: 0, length: layout.numberOfGlyphs)
+            var visible = NSRange(location: NSNotFound, length: 0)
+            layout.enumerateLineFragments(forGlyphRange: all) { _, used, _, gr, _ in
+                if used.minY >= s.startY - 0.5,
+                   used.maxY <= s.startY + s.height + 0.5 {
+                    let cr = layout.characterRange(forGlyphRange: gr, actualGlyphRange: nil)
+                    if visible.location == NSNotFound { visible = cr }
+                    else { visible.length = cr.location + cr.length - visible.location }
+                }
+            }
+            XCTAssertEqual(visible.location, s.charRange.location, "首帧页\(i)起点偏")
+            XCTAssertEqual(visible.length, s.charRange.length, "首帧页\(i)长度偏(差一行)")
+        }
+    }
+
+    /// v1.6 漂移诊断（信息性，不 fail CI）：打印独立 NSLayoutManager slice()
+    /// 与 UITextView measureSlices 的每页高度/起点差，实证漂移根因量级。
+    @MainActor
+    func testSliceDriftDiagnostic() {
+        let f = full()
+        let a = ReaderPaginator.slice(full: f, size: size)
+        let b = ReaderTextView.measureSlices(full: f, size: size)
+        print("DRIFT pages standalone=\(a.count) uitextview=\(b.count)")
+        for i in 0..<min(a.count, b.count) {
+            print("DRIFT page\(i) startY \(a[i].startY)->\(b[i].startY) "
+                + "h \(a[i].height)->\(b[i].height) "
+                + "len \(a[i].charRange.length)->\(b[i].charRange.length)")
         }
     }
 }

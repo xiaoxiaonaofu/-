@@ -1176,8 +1176,14 @@ struct ReaderView: View {
                 guard token == paginateToken, forChapter == chapterIndex else { return }
                 readerLog("repaginateEnd(pages=\(box.pages.count))")
                 launchLog("reader paginate end pages=\(box.pages.count)")
-                pageCache[key] = box.pages
-                slicesCache[key] = slices
+                // v1.6 首帧同源：用与渲染同配置的 UITextView 在主线程复核切片，
+                // 消除独立 NSLayoutManager 与 UITextView 的每页一行漂移。
+                let ms = ReaderTextView.measureSlices(full: full, size: pageSize)
+                let useSlices = ms.isEmpty ? slices : ms
+                let usePages = ms.isEmpty ? box.pages
+                    : ms.map { full.attributedSubstring(from: $0.charRange) }
+                pageCache[key] = usePages
+                slicesCache[key] = useSlices
                 fullCache[key] = full
                 pageCacheOrder.removeAll { $0 == key }
                 pageCacheOrder.append(key)
@@ -1187,8 +1193,8 @@ struct ReaderView: View {
                     slicesCache[k] = nil
                     fullCache[k] = nil
                 }
-                applyPages(box.pages, fraction: fraction,
-                           keepProgress: keepProgress, slices: slices, full: full)
+                applyPages(usePages, fraction: fraction,
+                           keepProgress: keepProgress, slices: useSlices, full: full)
             }
         }
     }
