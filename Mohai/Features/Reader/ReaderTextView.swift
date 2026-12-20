@@ -304,7 +304,7 @@ struct CurlPageView: UIViewControllerRepresentable {
            let target = coordinator.pageController(at: pageIndex) {
             let direction: UIPageViewController.NavigationDirection =
                 pageIndex > current.pageIndex ? .forward : .reverse
-            controller.setViewControllers([target], direction: direction, animated: false) // B 程序翻页立即落页可打断
+            controller.setViewControllers([target], direction: direction, animated: abs(pageIndex - current.pageIndex) == 1) // v1.0-3 真卷角 animated，跳页不动画
         } else if current == nil,
                   let target = coordinator.pageController(at: pageIndex) {
             controller.setViewControllers([target], direction: .forward,

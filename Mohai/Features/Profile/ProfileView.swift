@@ -141,7 +141,9 @@ struct AboutView: View {
                 Text("数据全部保存在本地；备份与同步由用户自行配置 iCloud 或 WebDAV。")
                     .font(.body)
                     .foregroundStyle(.secondary)
-                Text("版本 0.1.0 · UI 壳")
+                Text("版本 \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0") · 构建 \(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1")")
+                Text("v1.0 更新：翻页动画重做（慢+顺）、覆盖/平移错乱与竖线修复、仿真真卷角、淡入可手滑、灰白字卡死兜底、返回层级纠正、菜单真模糊。")
+                    .font(.caption).foregroundStyle(.secondary)
                     .font(.caption)
                     .foregroundStyle(.tertiary)
             }

@@ -87,7 +87,8 @@ struct ReaderView: View {
     @State private var pendingTTSRestart = false
     @State private var volumeBaselineReady = false
     @State private var turnLockedUntil = Date.distantPast // 兼容保留
-    @State private var turnAnimationToken = 0
+    @State private var isTurning = false
+    @State private var tapQueue: [Int] = []
     @State private var lastTapTurnAt = Date.distantPast
     @State private var scrollProgress = 0.0
     @State private var annotateText: String?
@@ -458,21 +459,7 @@ struct ReaderView: View {
         .overlay {
             if !showMenu, entryReady { EdgeTouchBlocker() }
         }
-        .overlay(alignment: .topLeading) {
-            // E 返回钮：菜单开时置于手势层之上，转场中也可点，一次回书架
-            if showMenu {
-                Button { dismiss() } label: {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 17, weight: .semibold))
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("返回书架")
-                .padding(.leading, 8)
-                .padding(.top, 8)
-            }
-        }
+        // v1.0-6 阅读页不放返回钮，返回靠侧滑 zoom；下层书架模糊预览。
         .background { ZoomEdgeOnlyLimiter() }
         .background {
             if volumeKeyPaging {
@@ -527,6 +514,7 @@ struct ReaderView: View {
         flushStats()
         if showTTSBar { tts.stop(); pendingTTSRestart = true }
         pages = []
+        dragState.offset = 0; isTurning = false; tapQueue = []
         processedBody = ""
         scrollAttributed = NSAttributedString()
         paginateFailed = false
@@ -558,7 +546,7 @@ struct ReaderView: View {
 
     private func startReaderWatchdog() {
         Task { @MainActor in
-            let steps: [(Int, Double)] = [(1, 5), (2, 5), (3, 10)]
+            let steps: [(Int, Double)] = [(1, 4), (2, 4), (3, 4)]  // v1.0-5 8s 落失败态
             for (n, delay) in steps {
                 try? await Task.sleep(for: .seconds(delay))
                 if !pages.isEmpty { return }
@@ -569,8 +557,12 @@ struct ReaderView: View {
                 } else if !bodyBuilding {
                     repaginate(size: fallbackPageSize())
                 }
-                if n == 3, pages.isEmpty, contentState == .ready {
-                    paginateFailed = true
+                if n >= 2, pages.isEmpty {
+                    entryReady = true  // 超时兜底，不灰白锁死
+                    if contentState == .ready { paginateFailed = true }
+                    else if loadError == nil {
+                        loadError = "加载超时，可重试或换源"
+                    }
                 }
             }
         }
@@ -789,6 +781,11 @@ struct ReaderView: View {
                                revision: contentRevision ^ pageIndex)
                     .id(pageIndex)
                     .transition(.opacity)
+                    .gesture(DragGesture(minimumDistance: 12).onEnded { v in
+                        guard !isTurning else { return }
+                        if v.translation.width < -60 { animatedTurn(1) }
+                        else if v.translation.width > 60 { animatedTurn(-1) }
+                    })
             }
         default:   // cover 覆盖 / slide 平移：整页跟手滑动
             CoverPagerView(pages: pages, pageIndex: pageIndex,
@@ -901,7 +898,14 @@ struct ReaderView: View {
                     repaginate(size: lastSize)
                 }
             } catch {
-                if chapterIndex == targetIndex {
+                if chapterIndex == targetIndex, !force {
+                    // v1.0-5 失败自动退避重试一次再落失败态
+                    try? await Task.sleep(for: .seconds(1))
+                    if chapterIndex == targetIndex {
+                        loadingChapterIndex = nil
+                        loadCurrentChapter(force: true)
+                    }
+                } else if chapterIndex == targetIndex {
                     loadError = "正文加载失败：\(error.localizedDescription)"
                 }
             }
@@ -971,12 +975,10 @@ struct ReaderView: View {
         }
     }
 
-    /// 覆盖/平移跟手拖动（UIKit pan 回调）。
+    /// v1.0 覆盖/平移：跟手拖动，松手 settle 0.32s 落页，settle 期忽略新 drag。
     private func handleCoverDrag(_ x: CGFloat, velocity: CGFloat = 0, ended: Bool, width: CGFloat) {
-        guard !showMenu else { dragState.offset = 0; return }
+        guard !showMenu, !isTurning else { return }
         if !ended {
-            // B1 跟手可打断：新拖动打断收尾动画，offset 恒=手指 x
-            turnAnimationToken += 1
             var t = Transaction(); t.animation = nil
             withTransaction(t) { dragState.offset = x }
             return
@@ -984,37 +986,59 @@ struct ReaderView: View {
         let goNext = x < -70 || (x < -20 && velocity < -500)
         let goPrev = x > 70 || (x > 20 && velocity > 500)
         if goNext || goPrev {
-            turnAnimationToken += 1
-            let delta = goNext ? 1 : -1
-            // B 立即落页，装饰动画独立可打断
-            turnPage(delta)
-            var t = Transaction(); t.animation = nil
-            withTransaction(t) { dragState.offset = goNext ? width * 0.25 : -width * 0.25 }
-            withAnimation(.easeOut(duration: 0.18)) { dragState.offset = 0 }
+            settleTurn(goNext ? 1 : -1, width: width)
         } else {
-            withAnimation(.easeOut(duration: 0.22)) { dragState.offset = 0 }
+            withAnimation(Motion.turn) { dragState.offset = 0 }
         }
     }
 
-    /// 单击翻页也带效果：覆盖/平移整页滑出，淡入在 turnPage 内。
+    /// settle：整页滑出到 ±width 后落页复位；期间 isTurning 锁 drag，tap 入队。
+    private func settleTurn(_ delta: Int, width: CGFloat) {
+        guard !isTurning else { enqueueTap(delta); return }
+        guard pages.indices.contains(pageIndex + delta) else {
+            turnPage(delta); return
+        }
+        isTurning = true
+        withAnimation(Motion.turn) {
+            dragState.offset = delta > 0 ? -width : width
+        } completion: {
+            turnPage(delta)
+            var t = Transaction(); t.animation = nil
+            withTransaction(t) { dragState.offset = 0 }
+            isTurning = false
+            drainTapQueue(width: width)
+        }
+    }
+
+    private func enqueueTap(_ delta: Int) {
+        if tapQueue.count < 2 { tapQueue.append(delta) }
+    }
+    private func drainTapQueue(width: CGFloat) {
+        guard !tapQueue.isEmpty else { return }
+        let delta = tapQueue.removeFirst()
+        if pageMode == "cover" || pageMode == "slide" {
+            settleTurn(delta, width: width)
+        } else { animatedTurn(delta) }
+    }
+
+    /// 单击翻页：settle 期入队（≤2）顺序播放，不丢不叠。
     private func animatedTurn(_ delta: Int) {
-        // B2 连点流畅：仅 0.05s 去重防同一 tap 多视图重复，不阻塞连点
         guard Date.now.timeIntervalSince(lastTapTurnAt) > 0.05 else { return }
         lastTapTurnAt = .now
-        turnAnimationToken += 1
-        let token = turnAnimationToken
-        guard pages.indices.contains(pageIndex + delta),
-              pageMode == "cover" || pageMode == "slide" else {
-            turnPage(delta)
-            return
-        }
-        // 立即推进，装饰滑入可打断
-        turnPage(delta)
+        if isTurning { enqueueTap(delta); return }
         let width = lastSize.width > 0 ? lastSize.width : 390
-        var t = Transaction(); t.animation = nil
-        withTransaction(t) { dragState.offset = delta > 0 ? width * 0.25 : -width * 0.25 }
-        withAnimation(.easeOut(duration: 0.18)) { dragState.offset = 0 }
-        _ = token
+        if pageMode == "cover" || pageMode == "slide" {
+            settleTurn(delta, width: width)
+        } else if pageMode == "fade" || pageMode == "curl" {
+            isTurning = true
+            turnPage(delta)
+            DispatchQueue.main.asyncAfter(deadline: .now() + (pageMode == "fade" ? 0.28 : 0.5)) {
+                isTurning = false
+                drainTapQueue(width: width)
+            }
+        } else {
+            turnPage(delta)
+        }
     }
 
     private func flushStats() {
@@ -1041,7 +1065,7 @@ struct ReaderView: View {
         let next = pageIndex + delta
         if pages.indices.contains(next) {
             if pageMode == "fade" {
-                withAnimation(.easeInOut(duration: 0.3)) { pageIndex = next }
+                withAnimation(Motion.fadeTurn) { pageIndex = next }
             } else {
                 pageIndex = next
             }
@@ -1295,7 +1319,7 @@ struct ReaderView: View {
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6)
                             .frame(maxWidth: menuTab == nil ? 340 : .infinity)
-                            .glassEffect(.clear.interactive(),
+                            .glassEffect(.regular.interactive(),
                                          in: Capsule(style: .continuous))
                             .glassEffectID("reader-menu", in: glassNamespace)
                             .glassEffectTransition(.matchedGeometry)
@@ -2068,7 +2092,7 @@ struct PageModeSegmented: View {
             GlassEffectContainer(spacing: 0) {
                 Color.clear
                     .frame(width: width, height: 30)
-                    .glassEffect(.clear.interactive(),
+                    .glassEffect(.regular.interactive(),
                                  in: Capsule(style: .continuous))
                     .overlay(Capsule(style: .continuous)
                         .strokeBorder(Color.white.opacity(isDark ? 0.35 : 0.8),
@@ -2129,23 +2153,13 @@ struct CoverPagerView: View {
     var onPageDrag: ((CGFloat, CGFloat, Bool) -> Void)? = nil
     var body: some View {
         ZStack {
-            if pages.indices.contains(pageIndex + 1) {
-                ReaderPageView(attributedText: pages[pageIndex + 1],
-                               background: background, onMeasure: onMeasure,
-                               contentInsets: insets, tapMode: tapMode,
-                               revision: contentRevision ^ (pageIndex + 1),
-                               isPrimary: false)
+            // v1.0-2 垫页只渲染目标页：左滑垫 next、右滑垫 prev、静止不垫。
+            if dragState.offset < 0, pages.indices.contains(pageIndex + 1) {
+                underlay(pageIndex + 1)
                     .offset(x: isSlide ? size.width + dragState.offset : 0)
-                    .id("next-\(pageIndex + 1)").allowsHitTesting(false)
-            }
-            if pages.indices.contains(pageIndex - 1) {
-                ReaderPageView(attributedText: pages[pageIndex - 1],
-                               background: background, onMeasure: onMeasure,
-                               contentInsets: insets, tapMode: tapMode,
-                               revision: contentRevision ^ (pageIndex - 1),
-                               isPrimary: false)
+            } else if dragState.offset > 0, pages.indices.contains(pageIndex - 1) {
+                underlay(pageIndex - 1)
                     .offset(x: isSlide ? dragState.offset - size.width : 0)
-                    .id("prev-\(pageIndex - 1)").allowsHitTesting(false)
             }
             if pages.indices.contains(pageIndex) {
                 ReaderPageView(attributedText: pages[pageIndex],
@@ -2155,10 +2169,17 @@ struct CoverPagerView: View {
                                onPageDrag: onPageDrag,
                                revision: contentRevision ^ pageIndex)
                     .offset(x: dragState.offset)
-                    .shadow(color: .black.opacity(dragState.offset != 0 ? 0.25 : 0), radius: 12, x: -6)
                     .id("cur-\(pageIndex)")
             }
         }
+        .background(background.ignoresSafeArea())
+    }
+    private func underlay(_ idx: Int) -> some View {
+        ReaderPageView(attributedText: pages[idx], background: background,
+                       onMeasure: onMeasure, contentInsets: insets,
+                       tapMode: tapMode,
+                       revision: contentRevision ^ idx, isPrimary: false)
+            .id("under-\(idx)").allowsHitTesting(false)
     }
 }
 

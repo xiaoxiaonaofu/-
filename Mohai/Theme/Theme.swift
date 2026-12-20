@@ -63,6 +63,9 @@ enum Motion {
         reduceMotion ? .easeOut(duration: 0.12)
                      : .spring(duration: 0.35, bounce: 0.05)
     }
+    /// v1.0 翻页：慢+顺，不打断。覆盖/平移 0.32s。
+    static var turn: Animation { reduceMotion ? .easeOut(duration: 0.12) : .easeOut(duration: 0.32) }
+    static var fadeTurn: Animation { reduceMotion ? .easeOut(duration: 0.12) : .easeInOut(duration: 0.28) }
     /// 阅读菜单弹簧（原 0.38/0.82 原样保留，reduce 时降级）。
     static var menu: Animation {
         reduceMotion ? .easeOut(duration: 0.12)

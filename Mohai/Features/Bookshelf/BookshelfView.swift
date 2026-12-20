@@ -32,6 +32,7 @@ struct BookshelfView: View {
     @Namespace private var zoomNamespace
     @Namespace private var coverNamespace   // G1 网格↔列表飞渡
     @State private var gridAppeared = false
+    @State private var popProgress: Double = 1  // v1.0-6 侧滑返回模糊预览进度
     static var localBookTypes: [UTType] {
         var types: [UTType] = [.plainText, .text, .pdf, .rtf, .html]
         for ext in ["epub", "md", "markdown", "docx", "fb2", "mobi",
@@ -117,7 +118,12 @@ struct BookshelfView: View {
                     list
                 }
             }
+            .blur(radius: 20 * (1 - popProgress))
+            .overlay(Color.black.opacity(0.15 * (1 - popProgress)).ignoresSafeArea()
+                        .allowsHitTesting(false))
+            .allowsHitTesting(popProgress >= 1)
             .background(NavigationPopFix())
+            .background(PopProgressProbe(progress: $popProgress))
             .onAppear { SpotlightIndexer.index(books) }
             .navigationTitle("书架")
             .searchable(text: $searchText, prompt: "搜书名、作者或已缓存正文")
@@ -587,6 +593,42 @@ struct BookDetailView: View {
             tocMessage = "目录已更新：共 \(chapters.count) 章，已缓存正文保留"
         } catch {
             tocMessage = "目录加载失败：\(error.localizedDescription)"
+        }
+    }
+}
+
+/// v1.0-6 侧滑/zoom 返回时轮询 transitionCoordinator.percentComplete，
+/// 驱动下层书架渐进模糊预览；落定 progress=1 恢复交互。无返回钮。
+struct PopProgressProbe: UIViewControllerRepresentable {
+    @Binding var progress: Double
+    func makeUIViewController(context: Context) -> UIViewController { Probe(parent: self) }
+    func updateUIViewController(_ vc: UIViewController, context: Context) {
+        (vc as? Probe)?.parent = self
+    }
+    final class Probe: UIViewController {
+        var parent: PopProgressProbe
+        private var link: CADisplayLink?
+        init(parent: PopProgressProbe) { self.parent = parent; super.init(nibName: nil, bundle: nil) }
+        required init?(coder: NSCoder) { fatalError() }
+        override func viewWillAppear(_ animated: Bool) {
+            super.viewWillAppear(animated)
+            guard let tc = transitionCoordinator, tc.isInteractive else {
+                parent.progress = 1; return
+            }
+            parent.progress = Double(tc.percentComplete)
+            link?.invalidate()
+            let l = CADisplayLink(target: self, selector: #selector(tick))
+            l.add(to: .main, forMode: .common); link = l
+            tc.animate(alongsideTransition: nil) { [weak self] ctx in
+                self?.link?.invalidate(); self?.link = nil
+                self?.parent.progress = ctx.isCancelled ? 0 : 1
+                if ctx.isCancelled { self?.parent.progress = 1 }
+            }
+        }
+        @objc private func tick() {
+            if let tc = transitionCoordinator {
+                parent.progress = Double(tc.percentComplete)
+            }
         }
     }
 }
