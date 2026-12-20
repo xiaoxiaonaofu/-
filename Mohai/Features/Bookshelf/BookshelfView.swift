@@ -637,13 +637,24 @@ struct PopProgressProbe: UIViewControllerRepresentable {
             l.add(to: .main, forMode: .common); link = l
             tc.animate(alongsideTransition: nil) { [weak self] ctx in
                 self?.link?.invalidate(); self?.link = nil
-                self?.owner.progress = ctx.isCancelled ? 0 : 1
-                if ctx.isCancelled { self?.owner.progress = 1 }
+                // v1.2 落定/取消都短动画快速清模糊，避免停留太久。
+                withAnimation(.easeOut(duration: 0.12)) { self?.owner.progress = 1 }
             }
+        }
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            // v1.2 兜底：转场真正结束立即清模糊，不依赖 coordinator 回调时机。
+            link?.invalidate(); link = nil
+            withAnimation(.easeOut(duration: 0.12)) { owner.progress = 1 }
         }
         @objc private func tick() {
             if let tc = transitionCoordinator {
-                owner.progress = Double(tc.percentComplete)
+                let p = Double(tc.percentComplete)
+                owner.progress = p
+                if p >= 1 {
+                    link?.invalidate(); link = nil
+                    withAnimation(.easeOut(duration: 0.12)) { owner.progress = 1 }
+                }
             }
         }
     }

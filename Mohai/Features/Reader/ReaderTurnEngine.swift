@@ -20,12 +20,19 @@ final class ReaderTurnEngine: ObservableObject {
     var pageCount: Int = 0
 
     private var queue: [Int] = []
+    private var settleDelta: Int? = nil
     private static let curlDuration: Double = 0.5
     private static let fadeDuration: Double = 0.28
+    private static let slideDuration: Double = 0.32
+
+    /// v1.2 外部转场锁（仿真 PVC 动画期）：防交互期 tap 双翻。
+    func setBusy(_ b: Bool) { isTurning = b }
+    func endBusy() { isTurning = false; drainNext() }
 
     /// 切章/重试复位：清队列、清位移、解锁。
     func reset() {
         queue.removeAll()
+        settleDelta = nil
         isTurning = false
         pendingDelta = nil
         var t = Transaction(); t.animation = nil
@@ -75,18 +82,34 @@ final class ReaderTurnEngine: ObservableObject {
             return
         }
         isTurning = true
+        settleDelta = delta
         withAnimation(Motion.turn) {
             offset = delta > 0 ? -width : width
         } completion: { [weak self] in
             // Swift6 complete：completion 为非隔离闭包，回主 actor 再改状态。
             MainActor.assumeIsolated {
                 guard let self else { return }
-                var t = Transaction(); t.animation = nil
-                withTransaction(t) { self.offset = 0 }
-                self.isTurning = false
-                self.pendingDelta = delta
+                self.finishSettle(delta)
             }
         }
+        // v1.2  watchdog：withAnimation completion 可能因中途 repaginate/视图重建
+        // 被丢弃 → isTurning 永锁 → 灰页卡死。超时强制落页兜底。
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(Self.slideDuration + 0.1))
+            guard let self else { return }
+            if self.isTurning, self.pendingDelta == nil, self.settleDelta == delta {
+                self.finishSettle(delta)
+            }
+        }
+    }
+
+    private func finishSettle(_ delta: Int) {
+        guard settleDelta == delta else { return }
+        settleDelta = nil
+        var t = Transaction(); t.animation = nil
+        withTransaction(t) { offset = 0 }
+        isTurning = false
+        pendingDelta = delta
     }
 
     /// 淡入/仿真：立即发布落页（fade 由 turnPage 交叉淡入、curl 由 PVC 卷角），

@@ -251,6 +251,10 @@ struct CurlPageView: UIViewControllerRepresentable {
     var contentInsets: EdgeInsets = EdgeInsets()
     var tapMode: String = "zones"
     var onPageDrag: ((CGFloat, CGFloat, Bool) -> Void)? = nil
+    // v1.2 手滑松手触发与单击同一条卷角动画；转场开始/结束供外部锁 tap。
+    var onSwipeTurn: ((Int) -> Void)? = nil
+    var onTransitionBegin: (() -> Void)? = nil
+    var onTransitionEnd: (() -> Void)? = nil
 
     func makeUIViewController(context: Context) -> UIPageViewController {
         let controller = UIPageViewController(
@@ -262,8 +266,10 @@ struct CurlPageView: UIViewControllerRepresentable {
         controller.dataSource = context.coordinator
         controller.delegate = context.coordinator
         // B1 禁用 PVC 内置全页 tap，三区全走 handleEdgeTap
+        // v1.2 同时禁用 PVC 内置 interactive pan：手滑改由自录 pan 松手触发
+        // 与单击同一条卷角动画（manual==tap），避免内置交互抢手势/进书自动翻。
         for gesture in controller.view.gestureRecognizers ?? []
-        where gesture is UITapGestureRecognizer {
+        where gesture is UITapGestureRecognizer || gesture is UIPanGestureRecognizer {
             gesture.isEnabled = false
         }
         context.coordinator.parent = self
@@ -304,12 +310,13 @@ struct CurlPageView: UIViewControllerRepresentable {
            let target = coordinator.pageController(at: pageIndex) {
             let direction: UIPageViewController.NavigationDirection =
                 pageIndex > current.pageIndex ? .forward : .reverse
-            controller.setViewControllers([target], direction: direction, animated: abs(pageIndex - current.pageIndex) == 1) // v1.0-3 真卷角 animated，跳页不动画
+            controller.setViewControllers([target], direction: direction, animated: abs(pageIndex - current.pageIndex) == 1 && !coordinator.justLoaded) // v1.2 首载不动画
         } else if current == nil,
                   let target = coordinator.pageController(at: pageIndex) {
             controller.setViewControllers([target], direction: .forward,
                                           animated: false)
         }
+        coordinator.justLoaded = false   // v1.2 首次同步完成后才允许卷角动画
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -319,6 +326,7 @@ struct CurlPageView: UIViewControllerRepresentable {
                              UIGestureRecognizerDelegate {
         var parent: CurlPageView?
         var lastPages: [NSAttributedString] = []
+        var justLoaded = true   // v1.2 首载/恢复进度不走卷角动画，防进书自动翻
         private var pendingReachEnd = false
         private var pendingReachStart = false
         private var panTranslationX: CGFloat = 0
@@ -327,8 +335,20 @@ struct CurlPageView: UIViewControllerRepresentable {
             switch gesture.state {
             case .began:
                 panTranslationX = 0
-            case .changed, .ended:
+                parent?.onTransitionBegin?()
+            case .changed:
                 panTranslationX = gesture.translation(in: gesture.view).x
+            case .ended:
+                let x = gesture.translation(in: gesture.view).x
+                panTranslationX = x
+                let v = gesture.velocity(in: gesture.view).x
+                if x < -70 || (x < -20 && v < -500) {
+                    parent?.onSwipeTurn?(1)
+                } else if x > 70 || (x > 20 && v > 500) {
+                    parent?.onSwipeTurn?(-1)
+                } else {
+                    parent?.onTransitionEnd?()   // 轻拖回弹，解锁
+                }
             default:
                 break
             }
@@ -402,6 +422,11 @@ struct CurlPageView: UIViewControllerRepresentable {
         }
 
         func pageViewController(_ pageViewController: UIPageViewController,
+                                willBeginAnimating animated: Bool) {
+            parent?.onTransitionBegin?()
+        }
+
+        func pageViewController(_ pageViewController: UIPageViewController,
                                 didFinishAnimating finished: Bool,
                                 previousViewControllers: [UIViewController],
                                 transitionCompleted completed: Bool) {
@@ -424,6 +449,7 @@ struct CurlPageView: UIViewControllerRepresentable {
                 parent.onReachStart?()
             }
             panTranslationX = 0
+            parent?.onTransitionEnd?()
         }
     }
 }

@@ -759,7 +759,10 @@ struct ReaderView: View {
                          onReachStart: { crossChapter(forward: false) },
                          onMeasure: handleMeasure,
                          contentInsets: insets,
-                         tapMode: tapMode)
+                         tapMode: tapMode,
+                         onSwipeTurn: { delta in animatedTurn(delta) },
+                         onTransitionBegin: { turn.setBusy(true) },
+                         onTransitionEnd: { turn.endBusy() })
                 .ignoresSafeArea()
         case "scroll":
             ReaderTextView(
@@ -787,14 +790,12 @@ struct ReaderView: View {
                                onMeasure: handleMeasure,
                                contentInsets: insets,
                                tapMode: tapMode,
+                               onPageDrag: { x, velocity, ended in
+                                   handleFadeDrag(x, velocity: velocity, ended: ended)
+                               },
                                revision: contentRevision ^ pageIndex)
                     .id(pageIndex)
                     .transition(.opacity)
-                    .gesture(DragGesture(minimumDistance: 12).onEnded { v in
-                        guard !turn.isTurning else { return }
-                        if v.translation.width < -60 { animatedTurn(1) }
-                        else if v.translation.width > 60 { animatedTurn(-1) }
-                    })
             }
         default:   // cover 覆盖 / slide 平移：整页跟手滑动
             CoverPagerView(pages: pages, pageIndex: pageIndex,
@@ -990,6 +991,14 @@ struct ReaderView: View {
         turn.drag(x, velocity: velocity, ended: ended)
     }
 
+    /// v1.2 淡入跟手：走 UIKit pan（SwiftUI DragGesture 会被 UITextView 手势抢），
+    /// 松手过阈值触发与单击同一条交叉淡入。
+    private func handleFadeDrag(_ x: CGFloat, velocity: CGFloat = 0, ended: Bool) {
+        guard !showMenu, !turn.isTurning, ended else { return }
+        if x < -60 || (x < -20 && velocity < -500) { animatedTurn(1) }
+        else if x > 60 || (x > 20 && velocity > 500) { animatedTurn(-1) }
+    }
+
     /// v1.1 单击/音量/自动滚动统一入口：与松手 settle 同通道、同时长。
     private func animatedTurn(_ delta: Int) {
         guard Date.now.timeIntervalSince(lastTapTurnAt) > 0.05 else { return }
@@ -1152,6 +1161,7 @@ struct ReaderView: View {
 
     private func applyPages(_ newPages: [NSAttributedString],
                             fraction: Double, keepProgress: Bool) {
+        turn.reset()   // v1.2 重排换页取消进行中的 settle，防 isTurning 永锁灰页
         pages = newPages
         if !newPages.isEmpty, !processedBody.isEmpty { scheduleEntryReady() }
         pageIndex = keepProgress
@@ -2114,13 +2124,21 @@ struct CoverPagerView: View {
     var onPageDrag: ((CGFloat, CGFloat, Bool) -> Void)? = nil
     var body: some View {
         ZStack {
-            // v1.0-2 垫页只渲染目标页：左滑垫 next、右滑垫 prev、静止不垫。
-            if engine.offset < 0, pages.indices.contains(pageIndex + 1) {
+            // v1.2 平移：邻页常驻预垫（屏外），settle 随 offset 插值滑入，
+            // 单击与手滑同为平移效果；覆盖：按方向单垫目标页（静止不垫）。
+            if isSlide {
+                if pages.indices.contains(pageIndex + 1) {
+                    underlay(pageIndex + 1)
+                        .offset(x: size.width + engine.offset)
+                }
+                if pages.indices.contains(pageIndex - 1) {
+                    underlay(pageIndex - 1)
+                        .offset(x: engine.offset - size.width)
+                }
+            } else if engine.offset < 0, pages.indices.contains(pageIndex + 1) {
                 underlay(pageIndex + 1)
-                    .offset(x: isSlide ? size.width + engine.offset : 0)
             } else if engine.offset > 0, pages.indices.contains(pageIndex - 1) {
                 underlay(pageIndex - 1)
-                    .offset(x: isSlide ? engine.offset - size.width : 0)
             }
             if pages.indices.contains(pageIndex) {
                 ReaderPageView(attributedText: pages[pageIndex],
