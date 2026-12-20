@@ -80,6 +80,7 @@ struct BrowserFinished: Equatable {
 
 /// WKWebView 持有者：导航状态、嗅探结果、拦截事件都发布给 SwiftUI。
 /// 嗅探只读 DOM（querySelectorAll 读 href/文本），不注入点击、不改页面。
+@MainActor
 final class SourceBrowserModel: ObservableObject {
     @Published var canGoBack = false
     @Published var canGoForward = false
