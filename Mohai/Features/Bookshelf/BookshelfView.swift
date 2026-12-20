@@ -30,6 +30,16 @@ struct BookshelfView: View {
     @State private var cacheProgress: String?
     @State private var toast: String?
     @Namespace private var zoomNamespace
+    @Namespace private var coverNamespace   // G1 网格↔列表飞渡
+    @State private var gridAppeared = false
+    static var localBookTypes: [UTType] {
+        var types: [UTType] = [.plainText, .text, .pdf, .rtf, .html]
+        for ext in ["epub", "md", "markdown", "docx", "fb2", "mobi",
+                    "azw3", "azw", "umd", "doc", "htm"] {
+            if let t = UTType(filenameExtension: ext) { types.append(t) }
+        }
+        return types
+    }
 
     private var theme: ReadingTheme { ReadingTheme.resolved(themeId, dark: colorScheme == .dark) }
     private var filtered: [Book] {
@@ -108,6 +118,7 @@ struct BookshelfView: View {
                 }
             }
             .background(NavigationPopFix())
+            .onAppear { SpotlightIndexer.index(books) }
             .navigationTitle("书架")
             .searchable(text: $searchText, prompt: "搜书名、作者或已缓存正文")
             .task(id: searchText) { await refreshFullTextHits() }
@@ -115,7 +126,7 @@ struct BookshelfView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         Button { showLocalImporter = true } label: {
-                            Label("导入本地 TXT", systemImage: "doc.badge.plus")
+                            Label("导入本地书（TXT/EPUB/MD/PDF 等）", systemImage: "doc.badge.plus")
                         }
                         Menu("排序") {
                             Picker("排序", selection: $sortMode) {
@@ -141,15 +152,19 @@ struct BookshelfView: View {
             }
             .sheet(isPresented: $showImporter) { SourceImportView() }
             .fileImporter(isPresented: $showLocalImporter,
-                          allowedContentTypes: [.plainText, .text]) { result in
+                          allowedContentTypes: Self.localBookTypes,
+                          allowsMultipleSelection: true) { result in
                 switch result {
-                case .success(let url):
-                    do {
-                        let book = try LocalBook.importTXT(url: url, context: context)
-                        toast = "已导入《\(book.title)》共 \(book.totalChapters) 章"
-                    } catch {
-                        toast = "导入失败：\(error.localizedDescription)"
+                case .success(let urls):
+                    var ok = 0; var fail = ""
+                    for url in urls {
+                        do {
+                            _ = try LocalBook.importFile(url: url, context: context)
+                            ok += 1
+                        } catch { fail = error.localizedDescription }
                     }
+                    toast = ok > 0 ? "已导入 \(ok) 本本地书"
+                        : "导入失败：\(fail)"
                 case .failure(let error):
                     toast = "导入失败：\(error.localizedDescription)"
                 }
@@ -180,13 +195,14 @@ struct BookshelfView: View {
         ScrollView {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 104), spacing: 20)],
                       spacing: 24) {
-                ForEach(filtered) { book in
+                ForEach(Array(filtered.enumerated()), id: \.element.id) { index, book in
                     NavigationLink {
                         BookDetailView(book: book)
                             .navigationTransition(.zoom(sourceID: book.id, in: zoomNamespace))
                     } label: {
                         VStack(alignment: .leading, spacing: 8) {
                             BookCover(book: book, width: 104)
+                                .matchedGeometryEffect(id: book.id, in: coverNamespace)
                                 .matchedTransitionSource(id: book.id, in: zoomNamespace)
                             Text(book.title)
                                 .font(.subheadline.weight(.medium))
@@ -199,13 +215,21 @@ struct BookshelfView: View {
                                 .tint(Color(hex: book.accentHex))
                         }
                         .frame(width: 104, alignment: .leading)
+                        .opacity(gridAppeared ? 1 : 0)          // G8 入场 stagger
+                        .offset(y: gridAppeared ? 0 : 14)
+                        .animation(Motion.standard.delay(
+                            Motion.reduceMotion ? 0 : Double(min(index, 12)) * 0.03),
+                                   value: gridAppeared)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PressableButtonStyle())
                     .contextMenu { bookMenu(book) }
                 }
             }
             .padding(20)
         }
+        .refreshable { try? await Task.sleep(for: .milliseconds(400)) }
+        .onAppear { gridAppeared = true }
+        .animation(Motion.standard, value: isGrid)
     }
 
     private var list: some View {
@@ -217,6 +241,7 @@ struct BookshelfView: View {
                 } label: {
                     HStack(spacing: 14) {
                         BookCover(book: book, width: 48)
+                            .matchedGeometryEffect(id: book.id, in: coverNamespace)
                             .matchedTransitionSource(id: book.id, in: zoomNamespace)
                         VStack(alignment: .leading, spacing: 4) {
                             HStack(spacing: 6) {
@@ -364,11 +389,11 @@ struct BookDetailView: View {
             VStack(spacing: 20) {
                 ZStack {
                     // 内容层：封面主色模糊背景
-                    LinearGradient(colors: [Color(hex: book.accentHex).opacity(0.55),
-                                            theme.background],
-                                   startPoint: .top, endPoint: .bottom)
-                        .frame(height: 320)
-                        .blur(radius: 30)
+                    AmbientGlow(hex: book.accentHex)   // G3 主色环境光呼吸
+                        .frame(height: 340)
+                        .blur(radius: 24)
+                        .mask(LinearGradient(colors: [.black, .clear],
+                                             startPoint: .top, endPoint: .bottom))
                     BookCover(book: book, width: 140)
                         .matchedTransitionSource(id: book.id, in: zoomNamespace)
                         .padding(.top, 30)
@@ -383,8 +408,19 @@ struct BookDetailView: View {
                         .font(.body).foregroundStyle(theme.foreground.opacity(0.85))
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 8)
-                    Text("已读 \(Int(book.progress * 100))% · 共 \(book.totalChapters) 章")
-                        .font(.caption).foregroundStyle(.secondary)
+                    HStack(spacing: 8) {
+                        ZStack {   // G9 进度环 trim 动效
+                            Circle().stroke(.gray.opacity(0.25), lineWidth: 3)
+                            Circle().trim(from: 0, to: book.progress)
+                                .stroke(Color(hex: book.accentHex),
+                                        style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                                .rotationEffect(.degrees(-90))
+                                .animation(Motion.standard, value: book.progress)
+                        }
+                        .frame(width: 22, height: 22)
+                        Text("已读 \(Int(book.progress * 100))% · 共 \(book.totalChapters) 章")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                 }
                 .padding(22)
                 .glassSurface(cornerRadius: 28)
@@ -464,6 +500,8 @@ struct BookDetailView: View {
                 }
             }
             .padding(.bottom, 32)
+            .frame(maxWidth: 720)  // I8 iPad/横屏限宽居中
+            .frame(maxWidth: .infinity)
         }
         .background(theme.background)
         .navigationBarTitleDisplayMode(.inline)

@@ -115,7 +115,8 @@ struct ReaderHUD: View {
         .tracking(0.3)
         .monospacedDigit()
         .opacity(visible ? 1 : 0)
-        .animation(.easeInOut(duration: 0.18), value: visible)
+        .offset(y: visible ? 0 : -8)  // G5 HUD 淡入下滑
+        .animation(Motion.gentle, value: visible)
         .allowsHitTesting(false)
     }
 }

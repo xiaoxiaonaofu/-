@@ -4,6 +4,8 @@ import SwiftUI
 struct BookCover: View {
     let book: Book
     var width: CGFloat = 96
+    @State private var appeared = false
+    @State private var specular: CGFloat = -1
 
     var body: some View {
         let height = width * 1.4
@@ -12,10 +14,15 @@ struct BookCover: View {
                let local = UIImage(contentsOfFile: book.coverURL) {
                 Image(uiImage: local).resizable().scaledToFill()
             } else if let url = URL(string: book.coverURL), !book.coverURL.isEmpty {
-                AsyncImage(url: url) { image in
-                    image.resizable().scaledToFill()
-                } placeholder: {
-                    gradient
+                AsyncImage(url: url, transaction: Transaction(
+                    animation: Motion.reduceMotion ? nil : Motion.gentle)) { phase in
+                    switch phase {
+                    case .success(let image):
+                        image.resizable().scaledToFill()
+                            .transition(.opacity)   // G2 blur-up 淡入
+                    default:
+                        ZStack { gradient; SkeletonShimmer() }  // G7 骨架
+                    }
                 }
             } else {
                 gradient
@@ -34,8 +41,20 @@ struct BookCover: View {
                 .padding(width * 0.1)
             }
         }
+        .overlay {   // G2 按压/入场光泽扫过（静态渐变位移，不重绘内容）
+            LinearGradient(colors: [.clear, .white.opacity(0.28), .clear],
+                           startPoint: .topLeading, endPoint: .bottomTrailing)
+                .offset(x: specular * width * 1.6)
+                .allowsHitTesting(false)
+        }
         .frame(width: width, height: height)
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .opacity(appeared ? 1 : 0.4)
+        .onAppear {
+            withAnimation(Motion.gentle) { appeared = true }
+            guard !Motion.reduceMotion else { return }
+            withAnimation(.easeOut(duration: 0.9).delay(0.15)) { specular = 1 }
+        }
         .shadow(color: .black.opacity(0.18), radius: 8, y: 4)
     }
 
@@ -120,7 +139,10 @@ struct StateView<T, Content: View>: View {
         switch state {
         case .loading:
             VStack(spacing: 12) {
-                ProgressView()
+                SkeletonShimmer().frame(width: 180, height: 14)
+                    .clipShape(Capsule())
+                SkeletonShimmer().frame(width: 120, height: 14)
+                    .clipShape(Capsule())
                 Text("加载中…").font(.subheadline).foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -138,5 +160,82 @@ struct StateView<T, Content: View>: View {
         case .content(let value):
             content(value)
         }
+    }
+}
+
+/// G7 骨架屏 shimmer：静态渐变 mask 位移，reduceMotion 时静止。
+struct SkeletonShimmer: View {
+    @State private var phase: CGFloat = -1
+    var body: some View {
+        GeometryReader { geo in
+            LinearGradient(colors: [.gray.opacity(0.18), .gray.opacity(0.38),
+                                    .gray.opacity(0.18)],
+                           startPoint: .leading, endPoint: .trailing)
+                .offset(x: phase * geo.size.width)
+                .frame(width: geo.size.width * 2)
+        }
+        .clipped()
+        .onAppear {
+            guard !Motion.reduceMotion else { phase = 0; return }
+            withAnimation(.linear(duration: 1.4).repeatForever(autoreverses: false)) {
+                phase = 1
+            }
+        }
+    }
+}
+
+/// G10 统一按压：scale 0.96 + 轻触感。
+struct PressableButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed && !Motion.reduceMotion ? 0.96 : 1)
+            .animation(Motion.standard, value: configuration.isPressed)
+            .sensoryFeedback(.impact(weight: .light),
+                             trigger: configuration.isPressed)
+    }
+}
+
+/// G3 主色环境光：accentHex 低饱和 MeshGradient 缓慢呼吸（详情/菜单背景）。
+struct AmbientGlow: View {
+    let hex: UInt32
+    @State private var breathe = false
+    var body: some View {
+        let c = Color(hex: hex)
+        MeshGradient(width: 3, height: 3, points: [
+            [0, 0], [0.5, 0], [1, 0],
+            [0, 0.5], [0.5, 0.5], [1, 0.5],
+            [0, 1], [0.5, 1], [1, 1],
+        ], colors: [
+            c.opacity(0.55), c.opacity(0.3), .clear,
+            c.opacity(0.35), c.opacity(breathe ? 0.5 : 0.32), .clear,
+            .clear, c.opacity(0.25), .clear,
+        ])
+        .opacity(breathe ? 0.9 : 0.7)
+        .onAppear {
+            guard !Motion.reduceMotion else { return }
+            withAnimation(.easeInOut(duration: 6).repeatForever(autoreverses: true)) {
+                breathe = true
+            }
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+/// G4 极淡静态纸纹：Canvas 一次性绘制，不每帧重绘。
+struct PaperNoise: View {
+    var body: some View {
+        Canvas { ctx, size in
+            var seed: UInt64 = 0x9E3779B97F4A7C15
+            func rnd() -> Double {
+                seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17
+                return Double(seed % 10000) / 10000
+            }
+            for _ in 0..<900 {
+                let x = rnd() * size.width, y = rnd() * size.height
+                ctx.fill(Path(CGRect(x: x, y: y, width: 1, height: 1)),
+                         with: .color(.gray.opacity(0.05)))
+            }
+        }
+        .allowsHitTesting(false)
     }
 }

@@ -255,6 +255,8 @@ struct ReaderView: View {
         GeometryReader { geometry in
             ZStack(alignment: .bottom) {
                 theme.background.ignoresSafeArea()
+                    .animation(Motion.gentle, value: theme.id)  // G6 主题交叉渐变
+                PaperNoise().ignoresSafeArea()  // G4 静态纸纹
                 readerContent(size: geometry.size,
                               insets: baseInsets)
                 if showReaderHUD, entryReady {
@@ -283,6 +285,8 @@ struct ReaderView: View {
                         .gesture(DragGesture(minimumDistance: 10)
                             .onEnded { _ in closeMenu() })
                     glassMenu
+                        .background(AmbientGlow(hex: book.accentHex)
+                            .blur(radius: 40).opacity(0.5))  // G3 菜单环境光
                         .animation(.spring(response: 0.38,
                                            dampingFraction: 0.82),
                                    value: showMenu)
@@ -302,6 +306,7 @@ struct ReaderView: View {
                         .padding(.bottom, 96)
                 }
             }
+            .sensoryFeedback(.impact(weight: .light), trigger: pageIndex)  // G4 翻页触感
             .onChange(of: geometry.size) { _, size in
                 // 转场期间也要记录尺寸，只跳过重排；
                 // 否则转场结束后尺寸不再变化，永远没人触发首次分页 → 白屏卡死。
@@ -724,7 +729,8 @@ struct ReaderView: View {
             .background { ReaderNavGestureLayer() }
         } else if (pageMode == "scroll" && scrollAttributed.length == 0) || (pageMode != "scroll" && pages.isEmpty) {
             VStack(spacing: 12) {
-                ProgressView()
+                SkeletonShimmer().frame(width: 220, height: 16).clipShape(Capsule())
+                SkeletonShimmer().frame(width: 160, height: 16).clipShape(Capsule())
                 Text(bodyBuilding || processedBody.isEmpty ? "加载中…" : "正在排版…")
                     .foregroundStyle(.secondary)
             }
@@ -1476,8 +1482,13 @@ struct ReaderView: View {
             .frame(height: 44)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressableButtonStyle())
         .accessibilityLabel(label)
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+        .animation(Motion.standard.delay(
+            Motion.reduceMotion ? 0
+                : Double(["目录","亮度","字号","翻页","听书","换源"]
+                    .firstIndex(of: label) ?? 0) * 0.03), value: showMenu)
     }
 
     @ViewBuilder

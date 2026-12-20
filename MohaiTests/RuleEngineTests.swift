@@ -1009,3 +1009,50 @@ final class DataMigrationMergeTests: XCTestCase {
         XCTAssertEqual(after.first?.content, "备份里的正文")
     }
 }
+
+final class LocalBookFormatTests: XCTestCase {
+    func testMarkdownSplit() {
+        let ch = LocalBook.splitMarkdown("# 第一章\n正文一\n## 第二章\n正文二")
+        XCTAssertEqual(ch.count, 2); XCTAssertEqual(ch[0].title, "第一章")
+    }
+    func testHTMLSplit() {
+        let ch = LocalBook.splitHTML(
+            "<h1>第一章</h1><p>正文一</p><h2>第二章</h2><p>正文二</p>")
+        XCTAssertEqual(ch.count, 2); XCTAssertTrue(ch[1].content.contains("正文二"))
+    }
+    func testEPUBParse() throws {
+        let container = #"<?xml version="1.0"?><container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>"#
+        let opf = """
+        <package><metadata><dc:title>测试书</dc:title><dc:creator>作者甲</dc:creator></metadata>
+        <manifest><item id="c1" href="c1.xhtml"/><item id="c2" href="c2.xhtml"/></manifest>
+        <spine><itemref idref="c1"/><itemref idref="c2"/></spine></package>
+        """
+        let zip = ZipArchive.write([
+            .init(name: "META-INF/container.xml", data: Data(container.utf8)),
+            .init(name: "OEBPS/content.opf", data: Data(opf.utf8)),
+            .init(name: "OEBPS/c1.xhtml",
+                  data: Data("<html><body><h1>第一章</h1><p>正文一二三四五六七八九十</p></body></html>".utf8)),
+            .init(name: "OEBPS/c2.xhtml",
+                  data: Data("<html><body><h1>第二章</h1><p>正文二二二二二二二二二二</p></body></html>".utf8)),
+        ])
+        let book = try LocalBook.parseEPUB(zip, fallback: "x")
+        XCTAssertEqual(book.title, "测试书"); XCTAssertEqual(book.chapters.count, 2)
+    }
+    func testFB2Parse() throws {
+        let fb2 = """
+        <?xml version="1.0"?><FictionBook><description><title-info>
+        <book-title>FB2书</book-title><author><first-name>乙</first-name></author>
+        </title-info></description><body>
+        <section><title><p>第一章</p></title><p>正文内容一</p></section>
+        <section><title><p>第二章</p></title><p>正文内容二</p></section>
+        </body></FictionBook>
+        """
+        let book = try LocalBook.parseFB2(Data(fb2.utf8), fallback: "x")
+        XCTAssertEqual(book.chapters.count, 2)
+    }
+    func testPalmDoc() {
+        // "abc" + 空格压缩 'd'(0xE4 -> space + 0x64)
+        let out = LocalBook.palmDocDecompress([0x61, 0x62, 0x63, 0xE4])
+        XCTAssertEqual(String(decoding: out, as: UTF8.self), "abc d")
+    }
+}
