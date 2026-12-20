@@ -64,6 +64,10 @@ final class ReaderPaginationInvariantTests: XCTestCase {
         tv.textContainerInset = .zero
         tv.textContainer.lineFragmentPadding = 0
         tv.isScrollEnabled = true
+        // 与真实渲染一致：updateUIView 把 container 高设为无限高，
+        // 有限高 container 的行 Y 与 slice() 漂移（CI 实测每页少一行）。
+        tv.textContainer.size = CGSize(width: size.width,
+                                       height: .greatestFiniteMagnitude)
         tv.attributedText = f
         let layout = tv.layoutManager
         layout.ensureLayout(for: tv.textContainer)
