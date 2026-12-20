@@ -12,6 +12,7 @@ struct SourceManagerView: View {
     @State private var toast: String?
     @State private var testResults: [String: String] = [:]
     @State private var testing = false
+    @State private var qrImporting = false
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -79,7 +80,15 @@ struct SourceManagerView: View {
                                     action: { showImporter = true })
                 }
             }
-            if let toast {
+            if qrImporting {
+                HStack(spacing: 10) {
+                    ProgressView()
+                    Text("扫码导入中…").font(.subheadline)
+                }
+                .padding(14)
+                .glassSurface(cornerRadius: 20)
+                .padding(.bottom, 16)
+            } else if let toast {
                 GlassToast(message: toast)
                     .padding(.bottom, 16)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -125,6 +134,8 @@ struct SourceManagerView: View {
     }
 
     private func importFromCode(_ code: String) async {
+        qrImporting = true
+        defer { qrImporting = false }
         do {
             let parsed = try await SourceImportParser.parse(code)
             let existing = Set(sources.map(\.id))
@@ -151,7 +162,7 @@ struct SourceManagerView: View {
                 imported += 1
             }
             try? context.save()
-            toast = "已导入 \(imported) 个书源，跳过 \(skipped) 个重复"
+            toast = "导入 \(imported) / 更新 0 / 跳过 \(skipped)"
         } catch {
             toast = error.localizedDescription
         }
