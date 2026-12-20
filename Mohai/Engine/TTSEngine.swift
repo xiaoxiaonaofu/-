@@ -3,6 +3,11 @@ import AVFoundation
 import MediaPlayer
 import SwiftUI
 
+/// B12 带段落下标的 utterance，重复段落不串位。
+final class IndexedUtterance: AVSpeechUtterance {
+    var paragraphIndex = 0
+}
+
 @MainActor
 final class TTSEngine: NSObject, ObservableObject,
                        AVSpeechSynthesizerDelegate {
@@ -26,6 +31,7 @@ final class TTSEngine: NSObject, ObservableObject,
 
     private let synthesizer = AVSpeechSynthesizer()
     private var sleepTask: Task<Void, Never>?
+    var fadeMultiplier: Double = 1.0   // B16 独立非持久渐弱倍率
 
     override init() {
         super.init()
@@ -74,10 +80,11 @@ final class TTSEngine: NSObject, ObservableObject,
         guard paragraphs.indices.contains(index) else { return }
         currentParagraph = index
         for i in index..<paragraphs.count {
-            let utterance = AVSpeechUtterance(string: paragraphs[i])
+            let utterance = IndexedUtterance(string: paragraphs[i])
+            utterance.paragraphIndex = i
             utterance.rate = Float(min(max(rate, 0.3), 0.8))
             utterance.pitchMultiplier = Float(pitch)
-            utterance.volume = Float(volume)
+            utterance.volume = Float(volume * fadeMultiplier)
             utterance.voice = AVSpeechSynthesisVoice(identifier: voiceId)
                 ?? AVSpeechSynthesisVoice(language: "zh-CN")
             synthesizer.speak(utterance)
@@ -108,6 +115,10 @@ final class TTSEngine: NSObject, ObservableObject,
         sleepDeadline = nil
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
     }
+    func applyRateChange() {
+        // B17 改 rate 重排队列使新速度立即生效
+        if isPlaying { speak(from: currentParagraph) }
+    }
     func jump(to index: Int) {
         guard paragraphs.indices.contains(index) else { return }
         speak(from: index)
@@ -116,6 +127,7 @@ final class TTSEngine: NSObject, ObservableObject,
     func setSleepTimer(minutes: Int?) {
         sleepTask?.cancel()
         guard let minutes else {
+            fadeMultiplier = 1.0   // B16 取消也恢复
             sleepDeadline = nil; sleepRemaining = nil
             return
         }
@@ -123,20 +135,17 @@ final class TTSEngine: NSObject, ObservableObject,
         sleepTask = Task { @MainActor in
             var remaining = minutes * 60
             sleepRemaining = remaining
-            let startVolume = volume
+            defer { fadeMultiplier = 1.0 }
             while remaining > 0 {
                 try? await Task.sleep(for: .seconds(1))
                 guard !Task.isCancelled else { return }
                 remaining -= 1
                 sleepRemaining = remaining
                 if remaining <= 10 {
-                    // 最后 10 秒线性渐弱（当前句音量下次 enqueue 生效，
-                    // 同时调低 synthesizer 正在播的音量近似）
-                    volume = startVolume * Double(remaining) / 10.0
+                    fadeMultiplier = Double(remaining) / 10.0
                 }
             }
             pause()
-            volume = startVolume
             sleepDeadline = nil; sleepRemaining = nil
         }
     }
@@ -184,7 +193,9 @@ final class TTSEngine: NSObject, ObservableObject,
                 as? UInt,
               let type = AVAudioSession.InterruptionType(rawValue: raw)
         else { return }
-        if type == .ended {
+        if type == .began {
+            Task { @MainActor in self.isPlaying = false }
+        } else if type == .ended {
             let options = note.userInfo?[AVAudioSessionInterruptionOptionKey]
                 as? UInt ?? 0
             if AVAudioSession.InterruptionOptions(rawValue: options)
@@ -197,22 +208,20 @@ final class TTSEngine: NSObject, ObservableObject,
     nonisolated func speechSynthesizer(
         _ synthesizer: AVSpeechSynthesizer,
         didStart utterance: AVSpeechUtterance) {
-        let spoken = utterance.speechString
+        let index = (utterance as? IndexedUtterance)?.paragraphIndex ?? 0
         Task { @MainActor in
-            if let index = paragraphs.firstIndex(of: spoken) {
-                currentParagraph = index
-                onParagraph?(index)
-                updateNowPlaying()
-            }
+            currentParagraph = index
+            onParagraph?(index)
+            updateNowPlaying()
         }
     }
 
     nonisolated func speechSynthesizer(
         _ synthesizer: AVSpeechSynthesizer,
         didFinish utterance: AVSpeechUtterance) {
-        let spoken = utterance.speechString
+        let index = (utterance as? IndexedUtterance)?.paragraphIndex ?? -1
         Task { @MainActor in
-            if spoken == paragraphs.last {
+            if index == paragraphs.count - 1 {
                 isPlaying = false
                 if autoNext { onChapterFinished?() }
             }

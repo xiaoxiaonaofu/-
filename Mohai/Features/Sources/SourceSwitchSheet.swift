@@ -26,8 +26,11 @@ struct SourceSwitchSheet: View {
                         .foregroundStyle(.orange)
                 }
                 ForEach(candidates) { candidate in
-                    Button {
-                        Task { await applySwitch(candidate) }
+                    NavigationLink {
+                        SourceSwitchPreview(book: book, candidate: candidate,
+                                            sources: enabledLegadoSources()) {
+                            Task { await applySwitch(candidate) }
+                        }
                     } label: {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(candidate.sourceName)
@@ -52,6 +55,21 @@ struct SourceSwitchSheet: View {
         .task { await searchCandidates() }
     }
 
+    static func normalizedTitle(_ t: String) -> String {
+        t.filter { !$0.isWhitespace && !$0.isPunctuation }
+    }
+    /// B8/B9 换源进度映射：标题精确匹配优先，未命中比例。
+    static func mappedChapterIndex(currentTitle: String,
+                                   tocTitles: [String],
+                                   oldRatio: Double) -> Int {
+        if !currentTitle.isEmpty,
+           let hit = tocTitles.firstIndex(where: {
+               normalizedTitle($0) == normalizedTitle(currentTitle)
+           }) { return hit }
+        return min(max(0, Int(oldRatio * Double(tocTitles.count))),
+                   max(0, tocTitles.count - 1))
+    }
+
     private func enabledLegadoSources() -> [LegadoSource] {
         let descriptor = FetchDescriptor<BookSource>(
             predicate: #Predicate { $0.enabled })
@@ -74,6 +92,11 @@ struct SourceSwitchSheet: View {
         let title = book.title
         let author = book.author
         candidates = []
+        // B11 grade 字典搜索前 fetch 一次
+        let grades = Dictionary(
+            uniqueKeysWithValues: ((try? context.fetch(
+                FetchDescriptor<BookSource>())) ?? [])
+                .map { ($0.id, $0.grade) })
         let failures = await LegadoEngine().searchStreaming(
             sources: sources, keyword: title, concurrency: 8,
             timeout: 20) { batch in
@@ -91,10 +114,6 @@ struct SourceSwitchSheet: View {
                 // 优先级：测速档位好的源排前面
                 let gradeOrder = ["swift": 0, "good": 1, "fair": 2,
                                   "slow": 3, "untested": 4, "dead": 5]
-                let grades = Dictionary(
-                    uniqueKeysWithValues: ((try? context.fetch(
-                        FetchDescriptor<BookSource>())) ?? [])
-                        .map { ($0.id, $0.grade) })
                 candidates.sort {
                     (gradeOrder[grades[$0.sourceId] ?? "untested"] ?? 4)
                         < (gradeOrder[grades[$1.sourceId] ?? "untested"] ?? 4)
@@ -123,13 +142,22 @@ struct SourceSwitchSheet: View {
                 errorMessage = "这个来源没解析出目录，换一个试试"
                 return
             }
+            // B9 先按当前章标题精确匹配（去空白标点），未命中再比例
+            let bookIdForTitle = book.id
+            let curIdx = book.chapterIndex
+            let curTitle = ((try? context.fetch(FetchDescriptor<Chapter>(
+                predicate: #Predicate {
+                    $0.bookId == bookIdForTitle && $0.index == curIdx
+                }))) ?? []).first?.title ?? ""
             let oldRatio = book.totalChapters > 0
                 ? Double(book.chapterIndex) / Double(book.totalChapters) : 0
             book.sourceId = candidate.sourceId
             book.bookURL = candidate.bookURL
             book.totalChapters = toc.count
-            book.chapterIndex = min(
-                max(0, Int(oldRatio * Double(toc.count))), toc.count - 1)
+            book.chapterIndex = Self.mappedChapterIndex(
+                currentTitle: curTitle, tocTitles: toc.map(\.title),
+                oldRatio: oldRatio)
+            book.chapterOffset = 0
             let bookId = book.id
             let oldDescriptor = FetchDescriptor<Chapter>(
                 predicate: #Predicate { $0.bookId == bookId })
@@ -146,6 +174,77 @@ struct SourceSwitchSheet: View {
             onSwitched?()
         } catch {
             errorMessage = "换源失败：\(error.localizedDescription)"
+        }
+    }
+}
+
+/// B10 换源目录预览：总章数/当前章匹配高亮/前30章+搜索，确认才 apply。
+struct SourceSwitchPreview: View {
+    let book: Book
+    let candidate: SearchResult
+    let sources: [LegadoSource]
+    var onConfirm: () -> Void
+    @Environment(\.modelContext) private var context
+    @State private var toc: [ChapterInfo] = []
+    @State private var errorMessage: String?
+    @State private var searchText = ""
+    @State private var currentTitle = ""
+
+    private func norm(_ t: String) -> String {
+        t.filter { !$0.isWhitespace && !$0.isPunctuation }
+    }
+    private var shown: [ChapterInfo] {
+        let base = searchText.isEmpty ? Array(toc.prefix(30))
+            : toc.filter { $0.title.contains(searchText) }
+        return Array(base.prefix(30))
+    }
+    var body: some View {
+        List {
+            if let errorMessage {
+                Label(errorMessage, systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange)
+            } else if toc.isEmpty {
+                HStack { ProgressView(); Text("正在加载目录…") }
+            } else {
+                Text("共 \(toc.count) 章 · 当前章：\(currentTitle)")
+                    .font(.caption).foregroundStyle(.secondary)
+                ForEach(shown) { chapter in
+                    Text(chapter.title)
+                        .foregroundStyle(
+                            norm(chapter.title) == norm(currentTitle)
+                                && !currentTitle.isEmpty
+                                ? Color.accentColor : .primary)
+                        .fontWeight(norm(chapter.title) == norm(currentTitle)
+                                    && !currentTitle.isEmpty
+                                    ? .bold : .regular)
+                }
+            }
+        }
+        .searchable(text: $searchText, prompt: "搜索章节")
+        .navigationTitle(candidate.sourceName)
+        .navigationBarTitleDisplayMode(.inline)
+        .safeAreaInset(edge: .bottom) {
+            Button("换到这个源") { onConfirm() }
+                .buttonStyle(.borderedProminent)
+                .disabled(toc.isEmpty)
+                .padding()
+        }
+        .task {
+            let bookId = book.id, idx = book.chapterIndex
+            currentTitle = ((try? context.fetch(FetchDescriptor<Chapter>(
+                predicate: #Predicate {
+                    $0.bookId == bookId && $0.index == idx
+                }))) ?? []).first?.title ?? ""
+            guard let source = sources.first(where: {
+                $0.bookSourceUrl == candidate.sourceId
+            }) else { errorMessage = "找不到这个来源的原始数据"; return }
+            do {
+                toc = try await LegadoEngine()
+                    .tableOfContents(source: source, bookURL: candidate.bookURL)
+                if toc.isEmpty { errorMessage = "这个来源没解析出目录" }
+            } catch {
+                errorMessage = "目录加载失败：\(error.localizedDescription)"
+            }
         }
     }
 }

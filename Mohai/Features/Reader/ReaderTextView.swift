@@ -58,6 +58,7 @@ struct ReaderTextView: UIViewRepresentable {
     /// 必须用 UIKit pan 才能跟手。
     var onPageDrag: ((CGFloat, CGFloat, Bool) -> Void)? = nil
     var revision: Int = 0
+    var isPrimary: Bool = true   // B22 仅当前页/滚动正文注册 TTS 高亮
 
     func makeUIView(context: Context) -> UITextView {
         let view = UITextView()
@@ -78,7 +79,7 @@ struct ReaderTextView: UIViewRepresentable {
         view.showsVerticalScrollIndicator = false
         view.delegate = context.coordinator
         view.attributedText = attributedText
-        TTSHighlight.textView = view
+        if isPrimary { TTSHighlight.textView = view }
         context.coordinator.onSelection = onSelection
         context.coordinator.onScrollProgress = onScrollProgress
         context.coordinator.onScrollMetrics = onScrollMetrics
@@ -111,9 +112,15 @@ struct ReaderTextView: UIViewRepresentable {
     func updateUIView(_ view: UITextView, context: Context) {
         view.isScrollEnabled = scrollable
         if !scrollable {
-            view.textContainer.size = CGSize(
-                width: view.bounds.width, height: .greatestFiniteMagnitude)
-            view.contentOffset = .zero
+            let target = CGSize(width: view.bounds.width,
+                                height: .greatestFiniteMagnitude)
+            if view.textContainer.size != target {
+                view.textContainer.size = target
+            }
+            if view.contentOffset != .zero { view.contentOffset = .zero }
+        }
+        if isPrimary, TTSHighlight.textView !== view {
+            TTSHighlight.textView = view
         }
         if context.coordinator.lastRevision != revision {
             context.coordinator.lastRevision = revision
@@ -148,9 +155,13 @@ struct ReaderTextView: UIViewRepresentable {
             let x = gesture.translation(in: view).x
             switch gesture.state {
             case .changed: onPageDrag?(x, gesture.velocity(in: view).x, false)
-            case .ended, .cancelled, .failed:
+            case .ended:
                 lastPanEndAt = .now; lastPanX = x
                 onPageDrag?(x, gesture.velocity(in: view).x, true)
+            case .cancelled, .failed:
+                // B2 来电/控制中心打断：只弹回不判翻页
+                lastPanEndAt = .now; lastPanX = 0
+                onPageDrag?(0, 0, true)
             default: break
             }
         }
@@ -237,6 +248,11 @@ struct CurlPageView: UIViewControllerRepresentable {
         controller.view.clipsToBounds = true
         controller.dataSource = context.coordinator
         controller.delegate = context.coordinator
+        // B1 禁用 PVC 内置全页 tap，三区全走 handleEdgeTap
+        for gesture in controller.view.gestureRecognizers ?? []
+        where gesture is UITapGestureRecognizer {
+            gesture.isEnabled = false
+        }
         context.coordinator.parent = self
         // 记录翻页手势位移：边界处没有下一页，didFinishAnimating 的
         // completed 恒为 false，只能用位移区分「轻拖回弹」和「真翻过」。
@@ -319,7 +335,7 @@ struct CurlPageView: UIViewControllerRepresentable {
                 onMeasure: parent.onMeasure,
                 contentInsets: parent.contentInsets,
                 tapMode: parent.tapMode,
-                revision: index)
+                revision: index, isPrimary: index == parent.pageIndex)
             let host = ReaderPageHostingController(rootView: view)
             host.pageIndex = index
             host.view.backgroundColor = .clear
@@ -415,6 +431,7 @@ struct ReaderPageView: View {
     var tapMode: String = "zones"
     var onPageDrag: ((CGFloat, CGFloat, Bool) -> Void)? = nil
     var revision: Int = 0
+    var isPrimary: Bool = true
 
     private var hardwareTopInset: CGFloat {
         (UIApplication.shared.connectedScenes.first as? UIWindowScene)?
@@ -434,7 +451,7 @@ struct ReaderPageView: View {
                                onSelection: onSelection,
                                onEdgeTap: onEdgeTap, tapMode: tapMode,
                                onPageDrag: onPageDrag,
-                               revision: revision)
+                               revision: revision, isPrimary: isPrimary)
                     .frame(width: w, height: h, alignment: .topLeading)
                     .clipped()
                     .offset(x: contentInsets.leading + 22,

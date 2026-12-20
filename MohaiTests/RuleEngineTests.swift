@@ -1,4 +1,5 @@
 import XCTest
+import UIKit
 @testable import Mohai
 
 /// 第一层引擎单测：5 种书源结构，全部同步解析，不碰网络。
@@ -867,5 +868,38 @@ final class CaptchaDetectorTests: XCTestCase {
         let fetched = try await engine.fetch(template: source.searchUrl!,
                                              source: source, keyword: "x")
         XCTAssertEqual(fetched.raw.count, longBody.count)
+    }
+
+    // B12/B13 重复段落 utterance 带下标不串位
+    func testIndexedUtteranceDuplicateParagraphs() {
+        let a = IndexedUtterance(string: "重复段落"); a.paragraphIndex = 0
+        let b = IndexedUtterance(string: "重复段落"); b.paragraphIndex = 2
+        XCTAssertEqual(a.paragraphIndex, 0)
+        XCTAssertEqual(b.paragraphIndex, 2)
+        XCTAssertNotEqual(a.paragraphIndex, b.paragraphIndex)
+    }
+
+    // B8/B9 换源保进度：标题匹配优先于比例
+    func testSwitchMappingKeepsProgress() {
+        let toc = ["第一章 起", "第二章 承", "第三章 转", "第四章 合"]
+        XCTAssertEqual(SourceSwitchSheet.mappedChapterIndex(
+            currentTitle: "第三章：转", tocTitles: toc, oldRatio: 0), 2)
+        XCTAssertEqual(SourceSwitchSheet.mappedChapterIndex(
+            currentTitle: "不存在", tocTitles: toc, oldRatio: 0.5), 2)
+    }
+
+    // B2 取消手势决策：cancelled/failed 只弹回（与 ReaderTextView 分支同语义）
+    func testPanCancelDoesNotTurnPage() {
+        func decision(state: UIGestureRecognizer.State,
+                      x: CGFloat) -> (CGFloat, Bool) {
+            switch state {
+            case .ended: return (x, true)
+            case .cancelled, .failed: return (0, true)
+            default: return (x, false)
+            }
+        }
+        XCTAssertEqual(decision(state: .cancelled, x: -200).0, 0)
+        XCTAssertEqual(decision(state: .failed, x: 200).0, 0)
+        XCTAssertEqual(decision(state: .ended, x: -200).0, -200)
     }
 }

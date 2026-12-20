@@ -11,6 +11,8 @@ struct RootView: View {
     @State private var backupFiles: [String] = []
     @AppStorage("faceIDLock") private var faceIDLock = false
     @State private var unlocked = false
+    @State private var lockUnavailable: String?
+    @Environment(\.scenePhase) private var scenePhase
 
     private func refreshBackups() {
         let dir = FileManager.default.urls(
@@ -36,16 +38,9 @@ struct RootView: View {
     }
 
     var body: some View {
-        if faceIDLock, !unlocked {
-            VStack(spacing: 16) {
-                Image(systemName: "faceid").font(.largeTitle)
-                Text("墨海阅读已锁定")
-                Button("用 Face ID 解锁") { unlock() }
-                    .buttonStyle(.borderedProminent)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .task { unlock() }
-        } else {
+        // B20 TabView 常驻，锁屏 overlay 不替换层级（保导航状态）
+        ZStack {
+        Group {
         VStack(spacing: 0) {
             if !backupFiles.isEmpty {
                 HStack {
@@ -105,11 +100,42 @@ struct RootView: View {
             Task { @MainActor in CloudSync.shared.sync(context: context) }
         }
         }
+        if faceIDLock, !unlocked {
+            VStack(spacing: 16) {
+                Image(systemName: "faceid").font(.largeTitle)
+                Text("墨海阅读已锁定")
+                if let lockUnavailable {
+                    Text(lockUnavailable).font(.caption)
+                        .foregroundStyle(.orange)
+                        .multilineTextAlignment(.center)
+                }
+                Button("用 Face ID 解锁") { unlock() }
+                    .buttonStyle(.borderedProminent)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(.ultraThinMaterial)
+            .task { unlock() }
+        } else if faceIDLock, scenePhase == .inactive {
+            // B20 任务切换器隐私遮罩
+            Rectangle().fill(.ultraThinMaterial)
+                .ignoresSafeArea()
+                .overlay(Image(systemName: "faceid").font(.largeTitle))
+        }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { unlocked = false }
+        }
     }
     private func unlock() {
         let ctx = LAContext()
         var err: NSError?
-        guard ctx.canEvaluatePolicy(.deviceOwnerAuthentication, error: &err) else { unlocked = true; return }
+        guard ctx.canEvaluatePolicy(.deviceOwnerAuthentication, error: &err) else {
+            // B20 不静默放行，明示不可用
+            lockUnavailable = "未设密码锁，Face ID 锁不可用："
+                + (err?.localizedDescription ?? "未知原因")
+            return
+        }
+        lockUnavailable = nil
         ctx.evaluatePolicy(.deviceOwnerAuthentication,
                            localizedReason: "解锁墨海阅读") { ok, _ in
             DispatchQueue.main.async { if ok { unlocked = true } }

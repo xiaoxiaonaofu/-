@@ -31,26 +31,38 @@ struct BookshelfView: View {
 
     private struct FullTextHit: Identifiable {
         let id: String; let title: String; let snippet: String
+        let bookId: String; let chapterIndex: Int
     }
-    private var fullTextHits: [FullTextHit] {
-        guard searchText.count >= 2 else { return [] }
+    @State private var fullTextHits: [FullTextHit] = []
+    // B21 防抖 300ms + 后台 fetch，body 不再主线程 fetch
+    private func refreshFullTextHits() async {
         let keyword = searchText
-        var descriptor = FetchDescriptor<Chapter>(
-            predicate: #Predicate { $0.content.contains(keyword) })
-        descriptor.fetchLimit = 50
-        let chapters = (try? context.fetch(descriptor)) ?? []
-        return chapters.map { chapter in
-            let bookTitle = books.first { $0.id == chapter.bookId }?.title ?? ""
-            let ns = chapter.content as NSString
-            let r = ns.range(of: keyword)
-            let start = max(0, r.location - 20)
-            let len = min(ns.length - start, keyword.count + 40)
-            return FullTextHit(
-                id: chapter.id,
-                title: "\(bookTitle) · \(chapter.title)",
-                snippet: r.location == NSNotFound ? ""
-                    : ns.substring(with: NSRange(location: start, length: len)))
-        }
+        guard keyword.count >= 2 else { fullTextHits = []; return }
+        try? await Task.sleep(for: .milliseconds(300))
+        guard !Task.isCancelled, keyword == searchText else { return }
+        let container = context.container
+        let bookTitles = Dictionary(
+            uniqueKeysWithValues: books.map { ($0.id, $0.title) })
+        let hits: [FullTextHit] = await Task.detached {
+            let bg = ModelContext(container)
+            var descriptor = FetchDescriptor<Chapter>(
+                predicate: #Predicate { $0.content.contains(keyword) })
+            descriptor.fetchLimit = 50
+            let chapters = (try? bg.fetch(descriptor)) ?? []
+            return chapters.map { chapter in
+                let ns = chapter.content as NSString
+                let r = ns.range(of: keyword)
+                let start = max(0, r.location - 20)
+                let len = min(ns.length - start, keyword.count + 40)
+                return FullTextHit(
+                    id: chapter.id,
+                    title: "\(bookTitles[chapter.bookId] ?? "") · \(chapter.title)",
+                    snippet: r.location == NSNotFound ? ""
+                        : ns.substring(with: NSRange(location: start, length: len)),
+                    bookId: chapter.bookId, chapterIndex: chapter.index)
+            }
+        }.value
+        if keyword == searchText { fullTextHits = hits }
     }
 
     var body: some View {
@@ -67,10 +79,17 @@ struct BookshelfView: View {
                     )
                 } else if !searchText.isEmpty, !fullTextHits.isEmpty {
                     List(fullTextHits, id: \.id) { hit in
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(hit.title).font(.subheadline.weight(.medium))
-                            Text(hit.snippet).font(.caption)
-                                .foregroundStyle(.secondary).lineLimit(2)
+                        if let book = books.first(where: { $0.id == hit.bookId }) {
+                            NavigationLink {
+                                ReaderView(book: book,
+                                           startChapter: hit.chapterIndex)
+                            } label: {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(hit.title).font(.subheadline.weight(.medium))
+                                    Text(hit.snippet).font(.caption)
+                                        .foregroundStyle(.secondary).lineLimit(2)
+                                }
+                            }
                         }
                     }
                     .listStyle(.plain)
@@ -83,6 +102,7 @@ struct BookshelfView: View {
             .background(NavigationPopFix())
             .navigationTitle("书架")
             .searchable(text: $searchText, prompt: "搜书名、作者或已缓存正文")
+            .task(id: searchText) { await refreshFullTextHits() }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {

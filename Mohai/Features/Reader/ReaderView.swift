@@ -4,6 +4,7 @@ import UIKit
 import UniformTypeIdentifiers
 import CoreText
 import AVFoundation
+import MediaPlayer
 
 /// reader.log：每次进阅读页覆盖写，真机卡死时用「文件」App 导出定位。
 private let readerLogQueue = DispatchQueue(label: "mohai.readerlog")
@@ -81,6 +82,9 @@ struct ReaderView: View {
     @StateObject private var dragState = ReaderDragState()
     @State private var lastVolume: Float = AVAudioSession.sharedInstance().outputVolume
     @State private var autoScrollTick = 0
+    @State private var scrollOverscrollSince: Date?
+    @State private var pendingTTSRestart = false
+    @State private var volumeBaselineReady = false
     @State private var turnLockedUntil = Date.distantPast // 单击/拖动翻页互斥锁，防双触发跳多页
     @State private var scrollProgress = 0.0
     @State private var annotateText: String?
@@ -131,11 +135,12 @@ struct ReaderView: View {
     }
     @Namespace private var glassNamespace
 
-    init(book: Book) {
-        readerLog("init chapter=\(book.chapterIndex)", reset: true)
+    init(book: Book, startChapter: Int? = nil) {
+        readerLog("init chapter=\(startChapter ?? book.chapterIndex)", reset: true)
         self.book = book
-        _chapterIndex = State(initialValue: max(0, book.chapterIndex))
-        _scrollInitial = State(initialValue: book.chapterOffset)
+        _chapterIndex = State(initialValue: max(0, startChapter ?? book.chapterIndex))
+        _scrollInitial = State(initialValue: startChapter == nil
+                                ? book.chapterOffset : 0)
     }
 
     private var theme: ReadingTheme { ReadingTheme.resolved(themeId, dark: colorScheme == .dark) }
@@ -343,13 +348,19 @@ struct ReaderView: View {
             }
             if volumeKeyPaging, entryReady, !showMenu {
                 let v = AVAudioSession.sharedInstance().outputVolume
-                if v > lastVolume + 0.01 { animatedTurn(-1) }
-                else if v < lastVolume - 0.01 { animatedTurn(1) }
+                if !volumeBaselineReady {
+                    volumeBaselineReady = true   // B18 首 tick 只同步基线
+                } else if !(ttsEngine?.isPlaying ?? false) {
+                    if v > lastVolume + 0.01 { animatedTurn(-1) }
+                    else if v < lastVolume - 0.01 { animatedTurn(1) }
+                }
                 lastVolume = v
             }
-            if autoScroll, entryReady, !showMenu, scenePhase == .active {
+            if autoScroll, entryReady, !showMenu, scenePhase == .active,
+               !(ttsEngine?.isPlaying ?? false) {
                 if pageMode == "scroll" {
-                    if let tv = TTSHighlight.textView, tv.isScrollEnabled {
+                    if let tv = TTSHighlight.textView, tv.isScrollEnabled,
+                       !tv.isDragging, !tv.isDecelerating {
                         tv.setContentOffset(
                             CGPoint(x: 0, y: tv.contentOffset.y + 36),
                             animated: true)
@@ -443,10 +454,15 @@ struct ReaderView: View {
         }
         .sheet(isPresented: $showSwitchSource) {
             SourceSwitchSheet(book: book) {
-                chapterIndex = 0
+                // B8 换源保进度：用 applySwitch 映射好的 chapterIndex/offset
+                chapterIndex = book.chapterIndex
+                scrollInitial = book.chapterOffset
+                restoredProgress = false
                 pageIndex = 0
                 pageCache.removeAll()
                 pages = []
+                chaptersLoaded = false
+                loadChaptersIfNeeded()
                 repaginate(size: lastSize)
                 loadCurrentChapter()
             }
@@ -466,10 +482,29 @@ struct ReaderView: View {
         .onChange(of: ttsEngine?.currentParagraph) { _, _ in
             updateTTSHighlight()
         }
+        .onChange(of: contentRevision) { _, _ in
+            // B15 规则/字体变化重建正文后按当前段比例重启 TTS
+            if showTTSBar, let engine = ttsEngine, engine.isPlaying,
+               !processedBody.isEmpty {
+                let ratio = engine.paragraphs.isEmpty ? 0
+                    : Double(engine.currentParagraph)
+                        / Double(engine.paragraphs.count)
+                pendingTTSRestart = false
+                engine.start(text: processedBody, book: book.title,
+                             chapter: chapterTitle)
+                let idx = Int(ratio * Double(max(0, engine.paragraphs.count - 1)))
+                if idx > 0 { engine.jump(to: idx) }
+            }
+        }
         .overlay {
             if !showMenu, entryReady { EdgeTouchBlocker() }
         }
         .background { ZoomEdgeOnlyLimiter() }
+        .background {
+            if volumeKeyPaging {
+                HiddenVolumeView().frame(width: 1, height: 1).opacity(0.01)
+            }
+        }
     }
 
     @State private var lastSize: CGSize = .zero
@@ -609,6 +644,11 @@ struct ReaderView: View {
                 scrollAttributed = attributed.pages.first ?? NSAttributedString()
                 readerLog("bodyReady chapter=\(forChapter) chars=\(body.count) ms=\(ms)")
                 if pageMode == "scroll", !body.isEmpty { scheduleEntryReady() }
+                if pendingTTSRestart, showTTSBar, !body.isEmpty {
+                    pendingTTSRestart = false
+                    tts.start(text: body, book: book.title,
+                              chapter: chapterTitle)
+                }
                 launchLog("reader body ready chars=\(body.count) ms=\(ms)")
                 repaginate(size: fallbackPageSize(), keepProgress: keepProgress)
             }
@@ -864,9 +904,7 @@ struct ReaderView: View {
             if !showMenu { menuTab = nil }
             return
         }
-        // 仿真模式 UIPageViewController 自带点按翻页，这里再 turnPage
-        // 会一次单击翻两页；左右区交给 PVC，中间区出菜单。
-        if pageMode == "curl", zone != 0 { return }
+        // B1 PVC 内置 tap 已禁用，三区统一走 animatedTurn→turnPage
         switch zone {
         case -1: animatedTurn(-1)
         case 1: animatedTurn(1)
@@ -880,6 +918,7 @@ struct ReaderView: View {
     private func handleCoverDrag(_ x: CGFloat, velocity: CGFloat = 0, ended: Bool, width: CGFloat) {
         guard !showMenu else { dragState.offset = 0; return }
         if !ended {
+            guard Date.now >= turnLockedUntil else { return }
             dragState.offset = x
             return
         }
@@ -896,12 +935,14 @@ struct ReaderView: View {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
                 turnPage(1)
                 dragState.offset = 0
+                turnLockedUntil = .now
             }
         } else if goPrev {
             withAnimation(.easeOut(duration: 0.28)) { dragState.offset = width }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
                 turnPage(-1)
                 dragState.offset = 0
+                turnLockedUntil = .now
             }
         } else {
             withAnimation(Motion.standard) { dragState.offset = 0 }
@@ -913,9 +954,15 @@ struct ReaderView: View {
         // 互斥锁：一次单击只推进一页。覆盖三页叠放时多个 UITextView
         // 的 tap/pan 可能重复回调，动画未完的二次触发也必须丢弃。
         guard Date.now >= turnLockedUntil else { return }
+        // B4 越界不播飞出，直接跨章/toast
+        guard pages.indices.contains(pageIndex + delta) else {
+            turnPage(delta)
+            return
+        }
         turnLockedUntil = Date.now.addingTimeInterval(0.45)
         guard pageMode == "cover" || pageMode == "slide" else {
             turnPage(delta)
+            turnLockedUntil = .now   // B3 无动画立即解锁
             return
         }
         let width = lastSize.width > 0 ? lastSize.width : 390
@@ -925,6 +972,7 @@ struct ReaderView: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
             turnPage(delta)
             dragState.offset = 0
+            turnLockedUntil = .now   // B3 动画完成立即解锁
         }
     }
 
@@ -948,6 +996,7 @@ struct ReaderView: View {
     }
 
     private func turnPage(_ delta: Int) {
+        autoScrollTick = 0   // B19 手动翻页清零自动滚动计数
         let next = pageIndex + delta
         if pages.indices.contains(next) {
             if pageMode == "fade" {
@@ -991,11 +1040,25 @@ struct ReaderView: View {
         guard contentState == .ready,
               Date.now.timeIntervalSince(lastChapterChange) > 0.8 else { return }
         let maxOffset = metrics.contentSizeH - metrics.boundsH
-        if metrics.contentOffsetY < -60, previousChapterIndex != nil {
-            crossChapter(forward: false)
-        } else if metrics.contentOffsetY > maxOffset + 60,
-                  nextChapterIndex != nil {
-            crossChapter(forward: true)
+        let overscroll = metrics.contentOffsetY < -60
+            || metrics.contentOffsetY > maxOffset + 60
+        guard overscroll else { scrollOverscrollSince = nil; return }
+        // B7 越界须持续 0.25s，强力回弹瞬间越界不误跨章
+        if scrollOverscrollSince == nil {
+            scrollOverscrollSince = .now
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.26) {
+                if let since = scrollOverscrollSince,
+                   Date.now.timeIntervalSince(since) >= 0.25 {
+                    scrollOverscrollSince = nil
+                    if metrics.contentOffsetY < -60,
+                       previousChapterIndex != nil {
+                        crossChapter(forward: false)
+                    } else if metrics.contentOffsetY > maxOffset + 60,
+                              nextChapterIndex != nil {
+                        crossChapter(forward: true)
+                    }
+                }
+            }
         }
     }
 
@@ -1243,8 +1306,9 @@ struct ReaderView: View {
             return
         }
         // 翻页：找段落所在页，不在当前页先翻过去
-        if let target = pages.firstIndex(where: {
-            $0.string.contains(paragraph)
+        let order = Array(pageIndex..<pages.count) + Array(0..<pageIndex)
+        if let target = order.first(where: {
+            pages[$0].string.contains(paragraph)
         }), target != pageIndex {
             pageIndex = target
         }
@@ -1274,7 +1338,7 @@ struct ReaderView: View {
             }
             Menu {
                 ForEach([0.3, 0.4, 0.5, 0.6, 0.7, 0.8], id: \.self) { r in
-                    Button(String(format: "%.1f", r)) { tts.rate = r }
+                    Button(String(format: "%.1f", r)) { tts.rate = r; tts.applyRateChange() }
                 }
             } label: { Image(systemName: "gauge.with.dots.needle.33percent") }
             Menu {
@@ -1312,13 +1376,17 @@ struct ReaderView: View {
     }
 
     private func followTTSParagraph(_ index: Int) {
-        guard tts.paragraphs.indices.contains(index) else { return }
-        let prefix = tts.paragraphs.prefix(index)
-            .reduce(0) { $0 + $1.count + 1 }
+        // B14 与高亮统一 paragraphRanges 顺序查找，从当前页向后找
+        guard tts.paragraphRanges.indices.contains(index) else { return }
+        let target = tts.paragraphRanges[index].location
+        guard target != NSNotFound else { return }
         var accumulated = 0
-        for (page, text) in pages.enumerated() {
-            accumulated += text.length
-            if prefix < accumulated {
+        var pageStarts: [Int] = []
+        for text in pages { pageStarts.append(accumulated); accumulated += text.length }
+        let order = Array(pageIndex..<pages.count) + Array(0..<pageIndex)
+        for page in order {
+            let start = pageStarts[page]
+            if target >= start, target < start + pages[page].length {
                 if page != pageIndex { pageIndex = page }
                 break
             }
@@ -1344,14 +1412,8 @@ struct ReaderView: View {
                     followTTSParagraph(index)
                 }
                 tts.onChapterFinished = {
+                    pendingTTSRestart = true   // B15 正文构建完成回调重启
                     crossChapter(forward: true)
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                        if showTTSBar {
-                            tts.start(text: processedBody,
-                                      book: book.title,
-                                      chapter: chapterTitle)
-                        }
-                    }
                 }
                 tts.start(text: processedBody, book: book.title,
                           chapter: chapterTitle)
@@ -2026,7 +2088,8 @@ struct CoverPagerView: View {
                 ReaderPageView(attributedText: pages[pageIndex + 1],
                                background: background, onMeasure: onMeasure,
                                contentInsets: insets, tapMode: tapMode,
-                               revision: contentRevision ^ (pageIndex + 1))
+                               revision: contentRevision ^ (pageIndex + 1),
+                               isPrimary: false)
                     .offset(x: isSlide ? size.width + dragState.offset : 0)
                     .id("next-\(pageIndex + 1)").allowsHitTesting(false)
             }
@@ -2034,7 +2097,8 @@ struct CoverPagerView: View {
                 ReaderPageView(attributedText: pages[pageIndex - 1],
                                background: background, onMeasure: onMeasure,
                                contentInsets: insets, tapMode: tapMode,
-                               revision: contentRevision ^ (pageIndex - 1))
+                               revision: contentRevision ^ (pageIndex - 1),
+                               isPrimary: false)
                     .offset(x: isSlide ? dragState.offset - size.width : 0)
                     .id("prev-\(pageIndex - 1)").allowsHitTesting(false)
             }
@@ -2046,9 +2110,20 @@ struct CoverPagerView: View {
                                onPageDrag: onPageDrag,
                                revision: contentRevision ^ pageIndex)
                     .offset(x: dragState.offset)
-                    .shadow(color: .black.opacity(0.25), radius: 12, x: -6)
+                    .shadow(color: .black.opacity(dragState.offset != 0 ? 0.25 : 0), radius: 12, x: -6)
                     .id("cur-\(pageIndex)")
             }
         }
     }
+}
+
+/// B18 隐藏 MPVolumeView 压制系统音量 HUD（音量键翻页时）。
+struct HiddenVolumeView: UIViewRepresentable {
+    func makeUIView(context: Context) -> MPVolumeView {
+        let view = MPVolumeView(frame: .zero)
+        view.showsRouteButton = false
+        view.alpha = 0.01
+        return view
+    }
+    func updateUIView(_ view: MPVolumeView, context: Context) {}
 }
