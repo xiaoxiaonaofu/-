@@ -342,16 +342,7 @@ struct ReaderView: View {
             }
             refreshProcessedBody()
             Self.registerImportedFonts()
-            // 旧版遗留值归一化：sans / 苹方 与「系统黑体」是同一效果
-            if customFontName == "sans" || customFontName == "PingFangSC-Regular" {
-                customFontName = ""
-            }
-            // 存的字体本机加载不了（导入文件被删等）→ 回系统字体，不静默假显示
-            let storedFont: UIFont? = customFontName.isEmpty
-                ? nil : UIFont(name: customFontName, size: 17)
-            if !customFontName.isEmpty, storedFont == nil {
-                customFontName = ""
-            }
+            normalizeCustomFontName()
             originalBrightness = UIScreen.main.brightness
             if brightness >= 0 { UIScreen.main.brightness = brightness }
             lastChapterChange = .now
@@ -637,6 +628,18 @@ struct ReaderView: View {
         guard !isTransitioning else { return }
         if diff > 1, lastSize.width > 0 {
             repaginate(size: lastSize, keepProgress: true)
+        }
+    }
+
+    private func normalizeCustomFontName() {
+        if customFontName == "sans"
+            || customFontName == "PingFangSC-Regular" {
+            customFontName = ""
+            return
+        }
+        if !customFontName.isEmpty,
+           UIFont(name: customFontName, size: 17) == nil {
+            customFontName = ""
         }
     }
 
