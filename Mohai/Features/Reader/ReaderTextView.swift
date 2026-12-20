@@ -449,7 +449,7 @@ struct CurlPageView: UIViewControllerRepresentable {
                 parent.onReachStart?()
             }
             panTranslationX = 0
-            parent?.onTransitionEnd?()
+            parent.onTransitionEnd?()
         }
     }
 }
