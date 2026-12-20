@@ -469,6 +469,7 @@ struct ReaderView: View {
         .overlay {
             if !showMenu, entryReady { EdgeTouchBlocker() }
         }
+        .background { ZoomEdgeOnlyLimiter() }
     }
 
     @State private var lastSize: CGSize = .zero

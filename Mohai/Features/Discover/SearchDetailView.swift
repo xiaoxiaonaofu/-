@@ -151,8 +151,9 @@ struct SearchDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .navigationDestination(isPresented: $showReader) {
             if let shelfBook {
-                // 同书架入口：zoom 全屏右滑返回绕过左边缘限制，阅读页不用
                 ReaderView(book: shelfBook)
+                    .navigationTransition(.zoom(sourceID: "reader",
+                                                in: zoomNamespace))
             }
         }
         .sheet(isPresented: $showDiagnosis) {

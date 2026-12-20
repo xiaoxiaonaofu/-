@@ -337,10 +337,11 @@ struct BookDetailView: View {
         .background(theme.background)
         .navigationBarTitleDisplayMode(.inline)
         .navigationDestination(isPresented: $showReader) {
-            // 阅读页不用 zoom 转场：zoom 的交互手势全屏任意位置
-            // 右滑都能返回，绕过 PopDelegate 的 x<24 限制。
-            // 用系统 push/pop + 左边缘 24pt 限制保住规则。
+            // A-1 恢复 zoom：全屏 pan 由 ZoomEdgeOnlyLimiter 禁用，
+            // 只认左边缘 24pt interactivePop，zoom 跟手缩回封面。
             ReaderView(book: book)
+                .navigationTransition(.zoom(sourceID: book.id,
+                                            in: zoomNamespace))
         }
     }
 }

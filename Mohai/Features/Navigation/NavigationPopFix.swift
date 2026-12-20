@@ -45,3 +45,53 @@ struct NavigationPopFix: UIViewControllerRepresentable {
         }
     }
 }
+
+/// A-2 zoom 转场交互手势限制器：zoom 的全屏 pan 返回手势挂在
+/// navigationController.view 上，会绕过 PopDelegate 的 x<24。
+/// 阅读页出现时禁用 nav.view 上「是 UIPan 但不是 ScreenEdgePan」
+/// 的手势，只保留 interactivePopGestureRecognizer（左边缘 24pt）；
+/// 离开时恢复，详情页全屏右滑返回不受影响。
+struct ZoomEdgeOnlyLimiter: UIViewControllerRepresentable {
+    func makeUIViewController(context: Context) -> UIViewController { Probe() }
+    func updateUIViewController(_ vc: UIViewController, context: Context) {}
+
+    final class Probe: UIViewController {
+        private var disabledGestures: [UIGestureRecognizer] = []
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            applyLimit()
+        }
+
+        override func viewWillDisappear(_ animated: Bool) {
+            super.viewWillDisappear(animated)
+            restoreGestures()
+        }
+
+        private func applyLimit() {
+            guard let nav = navigationController else { return }
+            let all = nav.view.gestureRecognizers ?? []
+            // F-7 取证：打印 nav.view 全部手势类名与禁用项到 reader.log
+            readerLog("navGestures=" + all.map {
+                String(describing: type(of: $0))
+            }.joined(separator: ","))
+            for gesture in all
+            where gesture is UIPanGestureRecognizer
+                && !(gesture is UIScreenEdgePanGestureRecognizer)
+                && gesture !== nav.interactivePopGestureRecognizer {
+                if gesture.isEnabled {
+                    gesture.isEnabled = false
+                    disabledGestures.append(gesture)
+                    readerLog("navGestureDisabled="
+                        + String(describing: type(of: gesture)))
+                }
+            }
+            nav.interactivePopGestureRecognizer?.isEnabled = true
+        }
+
+        private func restoreGestures() {
+            for gesture in disabledGestures { gesture.isEnabled = true }
+            disabledGestures.removeAll()
+        }
+    }
+}
