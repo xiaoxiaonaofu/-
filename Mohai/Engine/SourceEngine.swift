@@ -71,6 +71,8 @@ enum SourceEngineError: LocalizedError, Sendable {
     case partiallyCompatible(String)
     case xpathUnsupported
     case jsRequired
+    /// 站点返回验证码/人机挑战页（参数为类型与命中标记）。
+    case captchaRequired(String)
     case httpStatus(Int)
     case timeout
     case ruleMiss(field: String)
@@ -85,6 +87,8 @@ enum SourceEngineError: LocalizedError, Sendable {
             return "该源使用 XPath 规则，当前版本不支持"
         case .jsRequired:
             return "该源需要 JS 渲染 / 登录，当前版本不支持"
+        case .captchaRequired(let detail):
+            return "站点需要验证码（\(detail)），暂不支持自动处理，请通过该源登录页完成验证后重试"
         case .httpStatus(let code):
             return "HTTP \(code)，站点可能反爬"
         case .timeout:
@@ -200,6 +204,107 @@ enum CompatibilityChecker {
             issues.append(.init(field: "searchUrl", reason: "缺少搜索与发现入口"))
         }
         return issues
+    }
+}
+
+// MARK: - 验证码 / 人机挑战检测
+// 只认强标记：挑战组件（reCAPTCHA/hCaptcha/Turnstile/Cloudflare）、
+// 滑块验证、带输入框的图形验证码、安全验证拦截语。
+// 裸词「验证码」不触发——正文里出现这个词是正常内容，不能误报。
+// definitive=true 的组件型挑战无论页面长短都算命中；短语型标记
+// 由调用方结合 HTTP 状态/页面长度再决定是否抛错（见 LegadoEngine.fetch）。
+
+enum CaptchaDetector {
+    enum Kind: String, Sendable {
+        case image, slider, recaptcha, hcaptcha, turnstile, cloudflare, generic
+
+        var label: String {
+            switch self {
+            case .image: return "图形验证码"
+            case .slider: return "滑块验证"
+            case .recaptcha: return "reCAPTCHA"
+            case .hcaptcha: return "hCaptcha"
+            case .turnstile: return "Turnstile"
+            case .cloudflare: return "Cloudflare 挑战"
+            case .generic: return "安全验证"
+            }
+        }
+    }
+
+    struct Detection: Sendable {
+        let kind: Kind
+        let marker: String
+        /// 组件型挑战（页面本身就是拦截页），可无条件抛错。
+        let definitive: Bool
+    }
+
+    static func detect(in raw: String, status: Int? = nil) -> Detection? {
+        let lower = raw.lowercased()
+
+        // Cloudflare 挑战页
+        if lower.contains("/cdn-cgi/challenge")
+            || (lower.contains("just a moment") && lower.contains("cloudflare"))
+            || (lower.contains("attention required") && lower.contains("cloudflare"))
+            || lower.contains("checking your browser before accessing") {
+            return Detection(kind: .cloudflare, marker: "Cloudflare challenge",
+                             definitive: true)
+        }
+        // Turnstile / hCaptcha / reCAPTCHA 组件（脚本引用 alone 不算，
+        // 很多站全站挂隐形脚本但内容可读；要看到组件容器/sitekey）
+        if lower.contains("cf-turnstile")
+            || lower.contains("challenges.cloudflare.com/turnstile") {
+            return Detection(kind: .turnstile, marker: "cf-turnstile",
+                             definitive: true)
+        }
+        if lower.contains("h-captcha") && lower.contains("data-sitekey") {
+            return Detection(kind: .hcaptcha, marker: "h-captcha",
+                             definitive: true)
+        }
+        if lower.contains("g-recaptcha") && lower.contains("data-sitekey")
+            && !lower.contains("data-size=\"invisible\"")
+            && !lower.contains("data-size='invisible'") {
+            return Detection(kind: .recaptcha, marker: "g-recaptcha",
+                             definitive: true)
+        }
+        // 滑块验证
+        for marker in ["滑动验证", "拖动滑块", "滑块验证", "请完成滑块",
+                       "slide to verify", "drag the slider"] {
+            if lower.contains(marker) {
+                return Detection(kind: .slider, marker: marker,
+                                 definitive: false)
+            }
+        }
+        // 图形验证码：明确的输入提示，或 captcha 字段 + 输入框/验证码图
+        for marker in ["请输入验证码", "输入验证码", "验证码不能为空",
+                       "验证码错误", "enter the captcha", "captcha code"] {
+            if lower.contains(marker) {
+                return Detection(kind: .image, marker: marker,
+                                 definitive: false)
+            }
+        }
+        if lower.range(of: #"(name|id|class)\s*=\s*["'][^"']*captcha"#,
+                       options: .regularExpression) != nil,
+           lower.contains("<input") || lower.contains("captcha") {
+            return Detection(kind: .image, marker: "captcha 字段",
+                             definitive: false)
+        }
+        // 通用安全验证拦截语
+        for marker in ["请完成安全验证", "人机验证", "访问验证",
+                       "verify you are human", "are you a robot",
+                       "异常访问", "请求过于频繁"] {
+            if lower.contains(marker) {
+                // 「异常访问/请求过于频繁」单独出现可能只是限流提示，
+                // 需同时带验证语境才算验证码
+                if (marker == "异常访问" || marker == "请求过于频繁")
+                    && !lower.contains("验证") && !lower.contains("captcha") {
+                    continue
+                }
+                return Detection(kind: .generic, marker: marker,
+                                 definitive: false)
+            }
+        }
+        _ = status
+        return nil
     }
 }
 

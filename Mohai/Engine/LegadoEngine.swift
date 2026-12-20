@@ -160,10 +160,19 @@ struct LegadoEngine: SourceEngineProtocol {
         } catch let error as URLError where error.code == .timedOut {
             throw SourceEngineError.timeout
         }
+        let raw = Self.decode(data)
+        // 验证码/人机挑战：组件型挑战无条件抛 typed error；
+        // 短语型标记只在拦截状态或短页面（挑战页通常很短）时抛，
+        // 长正文页里出现「请输入验证码」等词不误报。
+        if let detection = CaptchaDetector.detect(in: raw, status: status),
+           detection.definitive || status >= 400 || raw.count < 20000 {
+            throw SourceEngineError.captchaRequired(
+                "\(detection.kind.label)：\(detection.marker)")
+        }
         if status >= 400 {
             throw SourceEngineError.httpStatus(status)
         }
-        return Fetched(url: url.absoluteString, raw: Self.decode(data))
+        return Fetched(url: url.absoluteString, raw: raw)
     }
 
     static func decode(_ data: Data) -> String {

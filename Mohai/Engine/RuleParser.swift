@@ -197,8 +197,33 @@ struct RuleEngine {
     }
 
     private func splitTopLevel(_ text: String, by separator: String) -> [String] {
-        // 第一层不处理括号/引号内的分隔符，书源规则里极少出现。
-        text.components(separatedBy: separator)
+        // 只切顶层分隔符：[]/()/{} 内（如 JSONPath 过滤器 [?(@.a||@.b)]、
+        // 模板 {$.x||默认值}）与括号内引号中的分隔符不切。
+        var parts: [String] = []
+        var depth = 0
+        var quote: Character?
+        var start = text.startIndex
+        var i = text.startIndex
+        while i < text.endIndex {
+            let c = text[i]
+            if let q = quote {
+                if c == q { quote = nil }
+            } else if depth > 0 && (c == "'" || c == "\"") {
+                quote = c
+            } else if c == "[" || c == "(" || c == "{" {
+                depth += 1
+            } else if c == "]" || c == ")" || c == "}" {
+                depth = max(0, depth - 1)
+            } else if depth == 0 && text[i...].hasPrefix(separator) {
+                parts.append(String(text[start..<i]))
+                i = text.index(i, offsetBy: separator.count)
+                start = i
+                continue
+            }
+            i = text.index(after: i)
+        }
+        parts.append(String(text[start...]))
+        return parts
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
     }
@@ -496,24 +521,39 @@ struct RuleEngine {
     }
 
     // MARK: @json: JSONPath 子集
-    // 支持 $.a.b、$.a[0]、$.a[*]、$..title、$['a']；过滤器 [?(...)] 不支持。
+    // 支持 $.a.b、$.a[0]、$.a[*]、$..title、$..*、$['a']、
+    // 切片 $[0:2]/$[-2:]/$[::2]、并集 $[0,2]/$['a','b']、
+    // 过滤器 $[?(@.x=='y')]（== != > < >= <= =~ in nin contains
+    // startsWith endsWith、@.a.b/@['a']/@.arr[*]、@.length、
+    // && || ! 括号、存在性 [?(@.x)]）、$.list.length()。
+    // 不支持的过滤器写法记 issue，不静默返回空。
 
     func jsonPath(_ path: String, field: String, in context: RuleContext) -> [Any] {
         guard case .json(let root) = context else {
             collector.add(field: field, reason: "JSONPath 规则用于 HTML 响应")
             return []
         }
-        if path.contains("[?(") {
-            collector.add(field: field, reason: "JSONPath 过滤器第一层不支持")
-            return []
-        }
         var current: [Any] = [root]
-        var rest = path
+        var rest = path.trimmingCharacters(in: .whitespaces)
         if rest.hasPrefix("$") { rest = String(rest.dropFirst()) }
         while !rest.isEmpty {
             if rest.hasPrefix("..") {
                 rest = String(rest.dropFirst(2))
+                if rest.hasPrefix("[") {
+                    // $..[?(...)]：对全部后代（含自身）再走括号分支
+                    current = current.flatMap { Self.allValues($0) }
+                    continue
+                }
+                if rest.hasPrefix("*") {
+                    rest = String(rest.dropFirst())
+                    current = current.flatMap { Self.allValues($0).dropFirst() }
+                    continue
+                }
                 let key = String(rest.prefix(while: { $0 != "." && $0 != "[" }))
+                guard !key.isEmpty else {
+                    collector.add(field: field, reason: "JSONPath 无法解析：\(path)")
+                    return []
+                }
                 rest = String(rest.dropFirst(key.count))
                 current = current.flatMap { recursiveValues($0, key: key) }
             } else if rest.hasPrefix(".") {
@@ -525,25 +565,73 @@ struct RuleEngine {
                     current = current.flatMap { childrenValues($0) }
                 } else {
                     let key = String(rest.prefix(while: { $0 != "." && $0 != "[" }))
+                    guard !key.isEmpty else {
+                        collector.add(field: field, reason: "JSONPath 无法解析：\(path)")
+                        return []
+                    }
                     rest = String(rest.dropFirst(key.count))
-                    current = current.compactMap { ($0 as? [String: Any])?[key] }
+                    if key == "length()" {
+                        current = current.map { Self.lengthValue($0) }
+                    } else {
+                        current = current.compactMap { Self.childValue($0, key: key) }
+                    }
                 }
             } else if rest.hasPrefix("[") {
-                guard let close = rest.firstIndex(of: "]") else { break }
+                guard let close = Self.matchingBracket(rest) else {
+                    collector.add(field: field, reason: "JSONPath 无法解析：\(path)")
+                    return []
+                }
                 let inner = String(rest[rest.index(after: rest.startIndex)..<close])
+                    .trimmingCharacters(in: .whitespaces)
                 rest = String(rest[rest.index(after: close)...])
                 if inner == "*" {
                     current = current.flatMap { childrenValues($0) }
-                } else if let idx = Int(inner) {
-                    current = current.compactMap { value in
-                        guard let array = value as? [Any] else { return nil }
-                        let i = idx < 0 ? array.count + idx : idx
-                        return array.indices.contains(i) ? array[i] : nil
+                } else if inner.hasPrefix("?(") && inner.hasSuffix(")") {
+                    let expr = String(inner.dropFirst(2).dropLast())
+                    var filtered: [Any] = []
+                    for value in current {
+                        // 数组过滤元素；对象/标量过滤自身
+                        // （$.book[?(@.price<10)] 写法）
+                        let candidates = (value as? [Any]) ?? [value]
+                        for candidate in candidates {
+                            var parser = JSONPathFilterParser(
+                                text: expr, candidate: candidate, root: root)
+                            guard let hit = parser.parse() else {
+                                collector.add(
+                                    field: field,
+                                    reason: "JSONPath 过滤器不支持：[?(\(expr))]")
+                                return []
+                            }
+                            if hit { filtered.append(candidate) }
+                        }
                     }
+                    current = filtered
+                } else if inner.hasPrefix("(") {
+                    collector.add(field: field,
+                                  reason: "JSONPath 脚本表达式不支持：[\(inner)]")
+                    return []
+                } else if Self.isSlice(inner) {
+                    current = current.flatMap { Self.sliceValues($0, spec: inner) }
+                } else if inner.contains(",") {
+                    // 并集 $[0,2] / $['a','b']
+                    let parts = Self.splitUnion(inner)
+                    current = current.flatMap { value -> [Any] in
+                        parts.compactMap { part in
+                            if let idx = Int(part) {
+                                return Self.indexValue(value, idx)
+                            }
+                            return Self.childValue(
+                                value,
+                                key: part.trimmingCharacters(
+                                    in: CharacterSet(charactersIn: "'\"")))
+                        }
+                    }
+                } else if let idx = Int(inner) {
+                    current = current.compactMap { Self.indexValue($0, idx) }
                 } else {
                     let key = inner.trimmingCharacters(
                         in: CharacterSet(charactersIn: "'\""))
-                    current = current.compactMap { ($0 as? [String: Any])?[key] }
+                    current = current.compactMap { Self.childValue($0, key: key) }
                 }
             } else {
                 collector.add(field: field, reason: "JSONPath 无法解析：\(path)")
@@ -554,6 +642,126 @@ struct RuleEngine {
             collector.add(field: field, reason: "JSONPath 未命中：\(path)")
         }
         return current
+    }
+
+    /// 字典按键取值；数组/字符串的 length 伪属性取长度。
+    static func childValue(_ value: Any, key: String) -> Any? {
+        if let dict = value as? [String: Any] { return dict[key] }
+        if key == "length" {
+            if let array = value as? [Any] { return array.count }
+            if let text = value as? String { return text.count }
+        }
+        return nil
+    }
+
+    static func indexValue(_ value: Any, _ idx: Int) -> Any? {
+        guard let array = value as? [Any] else { return nil }
+        let i = idx < 0 ? array.count + idx : idx
+        return array.indices.contains(i) ? array[i] : nil
+    }
+
+    static func lengthValue(_ value: Any) -> Any {
+        if let array = value as? [Any] { return array.count }
+        if let dict = value as? [String: Any] { return dict.count }
+        if let text = value as? String { return text.count }
+        return 0
+    }
+
+    /// 自身 + 全部后代值（文档序，字典按键排序保确定性）。
+    static func allValues(_ value: Any) -> [Any] {
+        var out: [Any] = [value]
+        if let array = value as? [Any] {
+            for item in array { out += allValues(item) }
+        } else if let dict = value as? [String: Any] {
+            for key in dict.keys.sorted() {
+                if let item = dict[key] { out += allValues(item) }
+            }
+        }
+        return out
+    }
+
+    private static func matchingBracket(_ text: String) -> String.Index? {
+        var depth = 0
+        var quote: Character?
+        var i = text.startIndex
+        while i < text.endIndex {
+            let c = text[i]
+            if let q = quote {
+                if c == q { quote = nil }
+            } else if c == "'" || c == "\"" {
+                quote = c
+            } else if c == "[" {
+                depth += 1
+            } else if c == "]" {
+                depth -= 1
+                if depth == 0 { return i }
+            }
+            i = text.index(after: i)
+        }
+        return nil
+    }
+
+    private static func isSlice(_ inner: String) -> Bool {
+        // [0:2] / [-2:] / [::2]，引号内冒号不算
+        var quote: Character?
+        for c in inner {
+            if let q = quote {
+                if c == q { quote = nil }
+            } else if c == "'" || c == "\"" {
+                quote = c
+            } else if c == ":" {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func sliceValues(_ value: Any, spec: String) -> [Any] {
+        guard let array = value as? [Any] else { return [] }
+        let parts = spec.split(separator: ":", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+        func bound(_ index: Int) -> Int? {
+            guard parts.indices.contains(index), !parts[index].isEmpty
+            else { return nil }
+            return Int(parts[index])
+        }
+        let step = bound(2) ?? 1
+        guard step != 0 else { return [] }
+        let count = array.count
+        func normalize(_ i: Int) -> Int { i < 0 ? count + i : i }
+        var indexes: [Int] = []
+        if step > 0 {
+            var i = max(0, min(bound(0).map(normalize) ?? 0, count))
+            let end = max(0, min(bound(1).map(normalize) ?? count, count))
+            while i < end { indexes.append(i); i += step }
+        } else {
+            var i = min(count - 1, bound(0).map(normalize) ?? (count - 1))
+            let end = bound(1).map(normalize) ?? -1
+            while i > end && i >= 0 { indexes.append(i); i += step }
+        }
+        return indexes.compactMap { array.indices.contains($0) ? array[$0] : nil }
+    }
+
+    private static func splitUnion(_ inner: String) -> [String] {
+        var parts: [String] = []
+        var quote: Character?
+        var current = ""
+        for c in inner {
+            if let q = quote {
+                current.append(c)
+                if c == q { quote = nil }
+            } else if c == "'" || c == "\"" {
+                quote = c
+                current.append(c)
+            } else if c == "," {
+                parts.append(current.trimmingCharacters(in: .whitespaces))
+                current = ""
+            } else {
+                current.append(c)
+            }
+        }
+        parts.append(current.trimmingCharacters(in: .whitespaces))
+        return parts.filter { !$0.isEmpty }
     }
 
     private func childrenValues(_ value: Any) -> [Any] {
@@ -593,6 +801,421 @@ struct RuleEngine {
             }
             return "\(value)"
         }
+    }
+}
+
+// MARK: - JSONPath 过滤器 [?(...)]
+// 语法：|| / && / ! / 括号、比较 == != > < >= <= =~ in nin contains
+// startsWith endsWith、操作数 @.a.b / @['a'] / @.arr[*] / @.length /
+// $.rootKey、字面量 'str' / 123 / true / false / null / [1,'a'] /
+// 正则字面量 /pat/i。缺失字段：存在性为假，一切比较（含 !=）为假。
+// 不支持的写法返回 nil，上层记 issue。
+
+struct JSONPathFilterParser {
+    enum Value: Equatable {
+        case missing
+        case null
+        case bool(Bool)
+        case number(Double)
+        case string(String)
+        case array([Value])
+        case object
+
+        init(_ raw: Any) {
+            switch raw {
+            case is NSNull:
+                self = .null
+            case let text as String:
+                self = .string(text)
+            case let array as [Any]:
+                self = .array(array.map(Value.init))
+            case is [String: Any]:
+                self = .object
+            case let number as NSNumber:
+                // JSON 布尔是 NSNumber 子类，objCType 'c' 区分
+                if String(cString: number.objCType) == "c" {
+                    self = .bool(number.boolValue)
+                } else {
+                    self = .number(number.doubleValue)
+                }
+            case let bool as Bool:
+                self = .bool(bool)
+            case let int as Int:
+                self = .number(Double(int))
+            case let double as Double:
+                self = .number(double)
+            default:
+                self = .string("\(raw)")
+            }
+        }
+
+        var exists: Bool { self != .missing }
+    }
+
+    let chars: [Character]
+    var pos = 0
+    let candidate: Any
+    let root: Any
+
+    init(text: String, candidate: Any, root: Any) {
+        self.chars = Array(text)
+        self.candidate = candidate
+        self.root = root
+    }
+
+    mutating func parse() -> Bool? {
+        guard let value = parseOr() else { return nil }
+        skipSpaces()
+        return pos == chars.count ? value : nil
+    }
+
+    mutating func skipSpaces() {
+        while pos < chars.count && chars[pos] == " " { pos += 1 }
+    }
+
+    func peek() -> Character? {
+        var i = pos
+        while i < chars.count && chars[i] == " " { i += 1 }
+        return i < chars.count ? chars[i] : nil
+    }
+
+    mutating func consume(_ text: String) -> Bool {
+        skipSpaces()
+        let target = Array(text)
+        guard pos + target.count <= chars.count,
+              Array(chars[pos..<(pos + target.count)]) == target
+        else { return false }
+        pos += target.count
+        return true
+    }
+
+    mutating func consumeWord(_ word: String) -> Bool {
+        skipSpaces()
+        let target = Array(word)
+        guard pos + target.count <= chars.count,
+              Array(chars[pos..<(pos + target.count)]) == target
+        else { return false }
+        let after = pos + target.count
+        if after < chars.count {
+            let c = chars[after]
+            if c.isLetter || c.isNumber || c == "_" { return false }
+        }
+        pos = after
+        return true
+    }
+
+    // MARK: 布尔层
+
+    mutating func parseOr() -> Bool? {
+        guard var left = parseAnd() else { return nil }
+        while consume("||") {
+            guard let right = parseAnd() else { return nil }
+            left = left || right
+        }
+        return left
+    }
+
+    mutating func parseAnd() -> Bool? {
+        guard var left = parseUnary() else { return nil }
+        while consume("&&") {
+            guard let right = parseUnary() else { return nil }
+            left = left && right
+        }
+        return left
+    }
+
+    mutating func parseUnary() -> Bool? {
+        if consume("!") && peek() != "=" {
+            guard let inner = parseUnary() else { return nil }
+            return !inner
+        }
+        if peek() == "(" {
+            _ = consume("(")
+            guard let inner = parseOr(), consume(")") else { return nil }
+            return inner
+        }
+        guard let left = parseOperand() else { return nil }
+        // 比较运算符
+        for op in ["==", "!=", ">=", "<=", "=~", ">", "<"] where consume(op) {
+            guard let right = parseOperand() else { return nil }
+            return compare(left, op, right)
+        }
+        for op in ["nin", "in", "contains", "startsWith", "endsWith"]
+        where consumeWord(op) {
+            guard let right = parseOperand() else { return nil }
+            return compare(left, op, right)
+        }
+        // 单操作数：存在性（@.x）；布尔字面量按自身
+        if left.count == 1, case .bool(let b) = left[0] { return b }
+        return left.contains { $0.exists }
+    }
+
+    func compare(_ left: [Value], _ op: String, _ right: [Value]) -> Bool {
+        for a in left {
+            for b in right where compareOne(a, op, b) { return true }
+        }
+        return false
+    }
+
+    func compareOne(_ a: Value, _ op: String, _ b: Value) -> Bool {
+        guard a.exists, b.exists else { return false }
+        switch op {
+        case "==":
+            return a == b
+        case "!=":
+            return a != b
+        case ">", "<", ">=", "<=":
+            if case .number(let x) = a, case .number(let y) = b {
+                return apply(op, x, y)
+            }
+            if case .string(let x) = a, case .string(let y) = b {
+                switch op {
+                case ">": return x > y
+                case "<": return x < y
+                case ">=": return x >= y
+                default: return x <= y
+                }
+            }
+            // 数字与数字字符串混比（书源常见 "price":"9.9"）
+            if let x = numeric(a), let y = numeric(b) { return apply(op, x, y) }
+            return false
+        case "=~":
+            guard case .string(let text) = a,
+                  case .string(let pattern) = b else { return false }
+            return regexMatch(text, pattern: pattern)
+        case "in":
+            guard case .array(let list) = b else { return false }
+            return list.contains(a)
+        case "nin":
+            guard case .array(let list) = b else { return false }
+            return !list.contains(a)
+        case "contains":
+            if case .string(let text) = a, case .string(let part) = b {
+                return text.contains(part)
+            }
+            if case .array(let list) = a { return list.contains(b) }
+            return false
+        case "startsWith":
+            guard case .string(let text) = a,
+                  case .string(let part) = b else { return false }
+            return text.hasPrefix(part)
+        case "endsWith":
+            guard case .string(let text) = a,
+                  case .string(let part) = b else { return false }
+            return text.hasSuffix(part)
+        default:
+            return false
+        }
+    }
+
+    func numeric(_ value: Value) -> Double? {
+        switch value {
+        case .number(let n): return n
+        case .string(let s): return Double(s)
+        default: return nil
+        }
+    }
+
+    func apply(_ op: String, _ x: Double, _ y: Double) -> Bool {
+        switch op {
+        case ">": return x > y
+        case "<": return x < y
+        case ">=": return x >= y
+        default: return x <= y
+        }
+    }
+
+    func regexMatch(_ text: String, pattern: String) -> Bool {
+        // pattern 形如 /pat/i 或纯 pat
+        var body = pattern
+        var options: NSRegularExpression.Options = []
+        if body.hasPrefix("/"), let last = body.lastIndex(of: "/"),
+           last != body.startIndex {
+            let flags = String(body[body.index(after: last)...])
+            body = String(body[body.index(after: body.startIndex)..<last])
+            if flags.contains("i") { options.insert(.caseInsensitive) }
+            if flags.contains("m") { options.insert(.anchorsMatchLines) }
+            if flags.contains("s") { options.insert(.dotMatchesLineSeparators) }
+        }
+        guard let regex = try? NSRegularExpression(pattern: body, options: options)
+        else { return false }
+        return regex.firstMatch(
+            in: text, range: NSRange(text.startIndex..., in: text)) != nil
+    }
+
+    // MARK: 操作数
+
+    mutating func parseOperand() -> [Value]? {
+        skipSpaces()
+        guard pos < chars.count else { return nil }
+        let c = chars[pos]
+        switch c {
+        case "@":
+            pos += 1
+            return parsePath(from: candidate)
+        case "$":
+            pos += 1
+            return parsePath(from: root)
+        case "'", "\"":
+            guard let text = parseString() else { return nil }
+            return [.string(text)]
+        case "/":
+            // 正则字面量 /pat/flags，原样存为字符串供 =~ 解析
+            var text = "/"
+            pos += 1
+            var closed = false
+            while pos < chars.count {
+                let ch = chars[pos]
+                text.append(ch)
+                pos += 1
+                if ch == "\\" && pos < chars.count {
+                    text.append(chars[pos])
+                    pos += 1
+                } else if ch == "/" {
+                    closed = true
+                    break
+                }
+            }
+            guard closed else { return nil }
+            while pos < chars.count && chars[pos].isLetter {
+                text.append(chars[pos])
+                pos += 1
+            }
+            return [.string(text)]
+        case "[":
+            // 列表字面量 ['a', 1, true]
+            pos += 1
+            var values: [Value] = []
+            if consume("]") { return [.array(values)] }
+            while true {
+                guard let item = parseOperand(), item.count == 1 else { return nil }
+                values.append(item[0])
+                if consume("]") { break }
+                guard consume(",") else { return nil }
+            }
+            return [.array(values)]
+        default:
+            if c.isNumber || c == "-" {
+                var text = ""
+                if c == "-" { text.append(c); pos += 1 }
+                while pos < chars.count
+                        && (chars[pos].isNumber || chars[pos] == "."
+                            || chars[pos] == "e" || chars[pos] == "E"
+                            || chars[pos] == "+" || chars[pos] == "-") {
+                    // +/- 只允许紧跟 e/E
+                    if (chars[pos] == "+" || chars[pos] == "-")
+                        && !(text.hasSuffix("e") || text.hasSuffix("E")) { break }
+                    text.append(chars[pos])
+                    pos += 1
+                }
+                guard let number = Double(text) else { return nil }
+                return [.number(number)]
+            }
+            if consumeWord("true") { return [.bool(true)] }
+            if consumeWord("false") { return [.bool(false)] }
+            if consumeWord("null") { return [.null] }
+            return nil
+        }
+    }
+
+    mutating func parseString() -> String? {
+        skipSpaces()
+        guard pos < chars.count, chars[pos] == "'" || chars[pos] == "\""
+        else { return nil }
+        let quote = chars[pos]
+        pos += 1
+        var text = ""
+        while pos < chars.count && chars[pos] != quote {
+            if chars[pos] == "\\" && pos + 1 < chars.count {
+                pos += 1
+                switch chars[pos] {
+                case "n": text.append("\n")
+                case "t": text.append("\t")
+                default: text.append(chars[pos])
+                }
+            } else {
+                text.append(chars[pos])
+            }
+            pos += 1
+        }
+        guard pos < chars.count else { return nil }
+        pos += 1
+        return text
+    }
+
+    /// @ 后的路径：.a.b / ['a'] / [0] / [*] / .length()；可为空（@ 本身）。
+    mutating func parsePath(from start: Any) -> [Value]? {
+        var current: [Any?] = [start]
+        while true {
+            skipSpaces()
+            guard pos < chars.count else { break }
+            if chars[pos] == "." {
+                // .. 递归下降在过滤器内不支持
+                if pos + 1 < chars.count && chars[pos + 1] == "." { return nil }
+                pos += 1
+                if pos < chars.count && chars[pos] == "*" {
+                    pos += 1
+                    current = current.flatMap { value -> [Any?] in
+                        guard let value else { return [nil] }
+                        if let array = value as? [Any] { return array.map { $0 } }
+                        if let dict = value as? [String: Any] {
+                            return dict.keys.sorted().compactMap { dict[$0] }
+                        }
+                        return [nil]
+                    }
+                    continue
+                }
+                var key = ""
+                while pos < chars.count
+                        && (chars[pos].isLetter || chars[pos].isNumber
+                            || chars[pos] == "_" || chars[pos] == "-") {
+                    key.append(chars[pos])
+                    pos += 1
+                }
+                guard !key.isEmpty else { return nil }
+                if key == "length" && consume("(") {
+                    guard consume(")") else { return nil }
+                    current = current.map { $0.map(RuleEngine.lengthValue) }
+                    continue
+                }
+                current = current.map { value in
+                    value.flatMap { RuleEngine.childValue($0, key: key) }
+                }
+            } else if chars[pos] == "[" {
+                pos += 1
+                skipSpaces()
+                if consume("*") {
+                    guard consume("]") else { return nil }
+                    current = current.flatMap { value -> [Any?] in
+                        guard let value else { return [nil] }
+                        if let array = value as? [Any] { return array.map { $0 } }
+                        if let dict = value as? [String: Any] {
+                            return dict.keys.sorted().compactMap { dict[$0] }
+                        }
+                        return [nil]
+                    }
+                } else if peek() == "'" || peek() == "\"" {
+                    guard let key = parseString(), consume("]") else { return nil }
+                    current = current.map { value in
+                        value.flatMap { RuleEngine.childValue($0, key: key) }
+                    }
+                } else {
+                    var text = ""
+                    if peek() == "-" { text.append("-"); pos += 1 }
+                    while pos < chars.count && chars[pos].isNumber {
+                        text.append(chars[pos])
+                        pos += 1
+                    }
+                    guard let index = Int(text), consume("]") else { return nil }
+                    current = current.map { value in
+                        value.flatMap { RuleEngine.indexValue($0, index) }
+                    }
+                }
+            } else {
+                break
+            }
+        }
+        return current.map { $0.map(Value.init) ?? .missing }
     }
 }
 

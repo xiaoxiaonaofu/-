@@ -536,3 +536,336 @@ final class TemplateAndClassTests: XCTestCase {
         XCTAssertEqual(values, ["第一章"])
     }
 }
+
+/// XPath 扩展：轴 / 并集 / 复合谓词 / 位置语义 / 外层函数。
+final class XPathEngineTests: XCTestCase {
+    let root = HTMLParser.parse("""
+    <html><body><div id="list">
+     <ul class="books">
+      <li class="book hot"><a href="/b/1">山海拾遗录</a><span class="price">9</span></li>
+      <li class="book"><a href="/b/2">长夜有光</a><span class="price">20</span></li>
+      <li class="book"><a href="/b/3">雾桥镇</a><span class="price">5</span></li>
+     </ul>
+     <ul class="other">
+      <li class="book"><a href="/b/4">人间烟火集</a><span class="price">7</span></li>
+      <li class="book"><a href="/b/5">青梅煮酒</a><span class="price">12</span></li>
+     </ul></div><p class="note">备注</p></body></html>
+    """)
+
+    private func xp(_ expr: String) -> [String]? {
+        guard let result = XPathQuery.evaluate(expr, roots: [root]) else {
+            return nil
+        }
+        return result.strings ?? result.nodes.map(\.allText)
+    }
+
+    func testAxes() {
+        XCTAssertEqual(xp("//a[@href='/b/2']/ancestor::ul/@class"), ["books"])
+        XCTAssertEqual(xp("//a[@href='/b/2']/../@class"), ["book"])
+        XCTAssertEqual(
+            xp("//li[a='山海拾遗录']/following-sibling::li[1]/a/text()"),
+            ["长夜有光"])
+        XCTAssertEqual(
+            xp("//li[a='雾桥镇']/preceding-sibling::li[1]/a/text()"),
+            ["长夜有光"])
+        XCTAssertEqual(xp("//div[@id='list']/descendant::a/@href"),
+                       ["/b/1", "/b/2", "/b/3", "/b/4", "/b/5"])
+        XCTAssertEqual(xp("//ul[@class='books']/child::li[3]/a/text()"),
+                       ["雾桥镇"])
+    }
+
+    func testCompoundPredicates() {
+        XCTAssertEqual(
+            xp("//li[contains(@class,'book') and span>8]/a/text()"),
+            ["山海拾遗录", "长夜有光", "青梅煮酒"])
+        XCTAssertEqual(xp("//li[span<6 or span>15]/a/text()"),
+                       ["长夜有光", "雾桥镇"])
+        XCTAssertEqual(xp("//li[not(contains(@class,'hot'))]/a/text()")?.count, 4)
+        XCTAssertEqual(xp("//a[starts-with(@href,'/b/1')]/text()"), ["山海拾遗录"])
+        XCTAssertEqual(xp("//li[a[contains(@href,'/b/4')]]/span/text()"), ["7"])
+        XCTAssertEqual(xp("//li[normalize-space(a)='雾桥镇']/span/text()"), ["5"])
+        XCTAssertEqual(xp("//ul[count(li)>2]/@class"), ["books"])
+        XCTAssertEqual(xp("//li[@class!='book']/a/text()"), ["山海拾遗录"])
+    }
+
+    func testPositionSemantics() {
+        // //li[2] 按 XPath 语义在每个父节点内计；(//li)[2] 全局计
+        XCTAssertEqual(xp("//ul/li[2]/a/text()"), ["长夜有光", "青梅煮酒"])
+        XCTAssertEqual(xp("(//li)[2]/a/text()"), ["长夜有光"])
+        XCTAssertEqual(xp("//ul/li[last()]/a/text()"), ["雾桥镇", "青梅煮酒"])
+        XCTAssertEqual(
+            xp("//ul[@class='books']/li[position() mod 2 = 1]/a/text()"),
+            ["山海拾遗录", "雾桥镇"])
+    }
+
+    func testUnionAndFunctions() {
+        XCTAssertEqual(xp("//p[@class='note']/text() | //li[1]/a/text()"),
+                       ["备注", "山海拾遗录", "人间烟火集"])
+        XCTAssertEqual(xp("count(//li)"), ["5"])
+        XCTAssertEqual(xp("string(//li[1]/a)"), ["山海拾遗录"])
+    }
+
+    func testUnsupportedReturnsNil() {
+        XCTAssertNil(XPathQuery.evaluate("//li/bogus::a", roots: [root]))
+        XCTAssertNil(XPathQuery.evaluate("//li[unknown-fn(@class)]",
+                                         roots: [root]))
+    }
+}
+
+/// JSONPath 过滤器 / 切片 / 并集。
+final class JSONPathFilterTests: XCTestCase {
+    let json = #"{"data":{"list":[{"title":"甲","price":9,"tags":["玄幻","热血"],"isbn":"1"},{"title":"乙","price":20,"tags":["都市"]},{"title":"丙","price":5,"tags":["玄幻"]}],"total":3}}"#
+
+    private func jp(_ rule: String) -> [String] {
+        RuleEngine(baseURL: "", collector: IssueCollector())
+            .strings(rule: rule, field: "t", in: RuleContext.from(json))
+    }
+
+    func testFilterComparisons() {
+        XCTAssertEqual(jp("$.data.list[?(@.price==9)].title"), ["甲"])
+        XCTAssertEqual(jp("$.data.list[?(@.price<10)].title"), ["甲", "丙"])
+        XCTAssertEqual(jp("$.data.list[?(@.title=='乙')].price"), ["20"])
+        XCTAssertEqual(jp("$.data.list[?(@.price>4 && @.price<10)].title"),
+                       ["甲", "丙"])
+        XCTAssertEqual(jp("$.data.list[?(@.price<6 || @.price>15)].title"),
+                       ["乙", "丙"])
+    }
+
+    func testFilterExistenceAndSets() {
+        XCTAssertEqual(jp("$.data.list[?(@.isbn)].title"), ["甲"])
+        XCTAssertEqual(jp("$.data.list[?(!@.isbn)].title"), ["乙", "丙"])
+        // 缺失字段 != 也不命中
+        XCTAssertEqual(jp("$.data.list[?(@.isbn!='1')].title"), [])
+        XCTAssertEqual(jp("$.data.list[?(@.title in ['甲','丙'])].price"),
+                       ["9", "5"])
+        XCTAssertEqual(jp("$.data.list[?(@.title nin ['甲','丙'])].title"),
+                       ["乙"])
+    }
+
+    func testFilterRegexContainsLength() {
+        XCTAssertEqual(jp(#"$.data.list[?(@.title =~ /^[甲乙]$/)].title"#),
+                       ["甲", "乙"])
+        XCTAssertEqual(jp("$.data.list[?(@.tags contains '玄幻')].title"),
+                       ["甲", "丙"])
+        XCTAssertEqual(jp("$.data.list[?(@.tags[*]=='热血')].title"), ["甲"])
+        XCTAssertEqual(jp("$.data.list[?(@.tags.length>1)].title"), ["甲"])
+    }
+
+    func testSliceUnionLength() {
+        XCTAssertEqual(jp("$.data.list[0:2].title"), ["甲", "乙"])
+        XCTAssertEqual(jp("$.data.list[-1:].title"), ["丙"])
+        XCTAssertEqual(jp("$.data.list[0,2].title"), ["甲", "丙"])
+        XCTAssertEqual(jp("$..title"), ["甲", "乙", "丙"])
+        XCTAssertEqual(jp("$.data.list.length()"), ["3"])
+        XCTAssertEqual(jp("@json:$.data.list[?(@.price>=20)].title"), ["乙"])
+    }
+
+    func testUnsupportedFilterIssue() {
+        let collector = IssueCollector()
+        _ = RuleEngine(baseURL: "", collector: collector).strings(
+            rule: "$.data.list[?(@.price ~~ 9)].title",
+            field: "t", in: RuleContext.from(json))
+        XCTAssertTrue(collector.issues.contains {
+            $0.reason.contains("过滤器不支持")
+        })
+    }
+}
+
+/// java 加密桥：摘要 / HMAC / AES（已知向量）/ DES（CommonCrypto）。
+final class JavaCryptoTests: XCTestCase {
+    func testDigests() {
+        XCTAssertEqual(JavaCrypto.digestHex(algorithm: "SHA1", "abc"),
+                       "a9993e364706816aba3e25717850c26c9cd0d89d")
+        XCTAssertEqual(
+            JavaCrypto.digestHex(algorithm: "SHA-256", "abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        XCTAssertNil(JavaCrypto.digestHex(algorithm: "SHA512", "abc"))
+    }
+
+    func testHMAC() {
+        XCTAssertEqual(
+            JavaCrypto.hmacHex(
+                algorithm: "HmacSHA256", key: "key",
+                data: "The quick brown fox jumps over the lazy dog"),
+            "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8")
+        XCTAssertEqual(
+            JavaCrypto.hmacHex(
+                algorithm: "HmacSHA1", key: "key",
+                data: "The quick brown fox jumps over the lazy dog"),
+            "de7c9b85b8b78aa6bc8a7a36f70a90701c9db4d9")
+        XCTAssertNotNil(JavaCrypto.hmacBase64(
+            algorithm: "HmacSHA256", key: "key", data: "data"))
+    }
+
+    func testAESKnownVectors() {
+        // FIPS-197 AES-128（32 字符 hex key 按 hex 解码）
+        let ecb = JavaCrypto.crypt(
+            encrypt: true, transformation: "AES/ECB/NoPadding",
+            key: "000102030405060708090a0b0c0d0e0f", iv: nil,
+            data: Data(JavaCrypto.bytesFromHex(
+                "00112233445566778899aabbccddeeff")!))
+        XCTAssertEqual(ecb.map { JavaCrypto.hex(Array($0)) },
+                       "69c4e0d86a7b0430d8cdb78070b4c55a")
+        // NIST SP 800-38A CBC-AES128 首块
+        let cbc = JavaCrypto.crypt(
+            encrypt: true, transformation: "AES/CBC/NoPadding",
+            key: "2b7e151628aed2a6abf7158809cf4f3c",
+            iv: "000102030405060708090a0b0c0d0e0f",
+            data: Data(JavaCrypto.bytesFromHex(
+                "6bc1bee22e409f96e93d7e117393172a")!))
+        XCTAssertEqual(cbc.map { JavaCrypto.hex(Array($0)) },
+                       "7649abac8119b246cee98e9b12e9197d")
+    }
+
+    func testAESRoundTrips() {
+        for transformation in ["AES/CBC/PKCS5Padding", "AES/ECB/PKCS7Padding",
+                               "AES/CTR/NoPadding", "AES/CFB/NoPadding",
+                               "AES/OFB/NoPadding"] {
+            let key = "1234567890123456"
+            let iv = "abcdefghijklmnop"
+            let encrypted = JavaCrypto.encryptBase64(
+                transformation: transformation, key: key, iv: iv,
+                plain: "墨海阅读正文测试")
+            XCTAssertNotNil(encrypted, transformation)
+            XCTAssertEqual(
+                encrypted.flatMap {
+                    JavaCrypto.decryptString(transformation: transformation,
+                                             key: key, iv: iv, cipher: $0)
+                }, "墨海阅读正文测试", transformation)
+            // decryptStr 也认 hex 密文
+            let hexEncrypted = JavaCrypto.encryptHex(
+                transformation: transformation, key: key, iv: iv,
+                plain: "hello")
+            XCTAssertEqual(
+                hexEncrypted.flatMap {
+                    JavaCrypto.decryptString(transformation: transformation,
+                                             key: key, iv: iv, cipher: $0)
+                }, "hello", transformation)
+        }
+        XCTAssertNil(JavaCrypto.encryptBase64(
+            transformation: "AES/CBC/PKCS5Padding", key: "short",
+            iv: nil, plain: "x"))
+        XCTAssertNil(JavaCrypto.encryptBase64(
+            transformation: "AES/GCM/NoPadding", key: "1234567890123456",
+            iv: nil, plain: "x"))
+    }
+
+    #if canImport(CommonCrypto)
+    func testDESKnownVector() {
+        // DES key=0123456789ABCDEF 明文同值 → 56CC09E7CFDC4CEF
+        let cipher = JavaCrypto.crypt(
+            encrypt: true, transformation: "DES/ECB/NoPadding",
+            key: "0123456789abcdef", iv: nil,
+            data: Data(JavaCrypto.bytesFromHex("0123456789abcdef")!))
+        XCTAssertEqual(cipher.map { JavaCrypto.hex(Array($0)) },
+                       "56cc09e7cfdc4cef")
+        let encrypted = JavaCrypto.encryptBase64(
+            transformation: "DESede/CBC/PKCS5Padding",
+            key: "123456789012345678901234", iv: "abcdefgh",
+            plain: "三重DES测试")
+        XCTAssertEqual(
+            encrypted.flatMap {
+                JavaCrypto.decryptString(
+                    transformation: "DESede/CBC/PKCS5Padding",
+                    key: "123456789012345678901234", iv: "abcdefgh",
+                    cipher: $0)
+            }, "三重DES测试")
+    }
+    #endif
+
+    func testCryptoBridgeNotFlaggedUnsupported() throws {
+        let src = try JSONDecoder().decode(LegadoSource.self, from: Data(#"""
+        {"bookSourceUrl":"https://crypto.example.com","bookSourceName":"加密源",
+         "searchUrl":"/s?k={{key}}",
+         "ruleContent":{"content":"@js:java.createSymmetricCrypto('AES/CBC/PKCS5Padding','1234567890123456','abcdefghijklmnop').decryptStr(result) + java.sha256Encode('x') + java.HMacHex('HmacSHA256','k','d')"}}
+        """#.utf8))
+        let issues = CompatibilityChecker.check(src)
+        XCTAssertFalse(issues.contains {
+            $0.reason.contains("不支持的 java")
+        }, "\(issues)")
+    }
+
+    #if canImport(JavaScriptCore)
+    func testCryptoJSBridgeRoundTrip() throws {
+        let src = try JSONDecoder().decode(LegadoSource.self, from: Data(#"""
+        {"bookSourceUrl":"https://crypto-bridge.example.com","bookSourceName":"加密桥源",
+         "searchUrl":"/s?k={{key}}",
+         "ruleSearch":{"bookList":"class.item","name":"tag.a@text",
+                       "author":"@js:java.sha256Encode('abc').substring(0,8)",
+                       "bookUrl":"tag.a@href"},
+         "ruleContent":{"content":"@js:var c=java.createSymmetricCrypto('AES/CBC/PKCS5Padding','1234567890123456','abcdefghijklmnop');c.decryptStr(c.encryptBase64('正文内容'))"}}
+        """#.utf8))
+        let engine = LegadoEngine()
+        let results = engine.parseSearch(
+            raw: "<div class=\"item\"><a href=\"/b/1\">某书</a></div>",
+            source: src, keyword: "x", page: 1, collector: IssueCollector())
+        XCTAssertEqual(results.first?.author, "ba7816bf")
+        let content = engine.parseContent(
+            raw: "<div>ignored</div>", source: src,
+            collector: IssueCollector())
+        XCTAssertEqual(content.text, "正文内容")
+    }
+    #endif
+}
+
+/// 验证码检测：强标记命中、裸词不误报、fetch 抛 typed error。
+final class CaptchaDetectorTests: XCTestCase {
+    func testDetection() {
+        XCTAssertNil(CaptchaDetector.detect(
+            in: "<p>他输入了验证码，故事继续。</p>"))
+        XCTAssertEqual(CaptchaDetector.detect(
+            in: "<form>请输入验证码<input name='captcha'></form>")?.kind,
+            .image)
+        XCTAssertEqual(CaptchaDetector.detect(
+            in: "<div>请拖动滑块完成滑动验证</div>")?.kind, .slider)
+        XCTAssertEqual(CaptchaDetector.detect(
+            in: "<title>Just a moment...</title>cloudflare")?.definitive,
+            true)
+        XCTAssertEqual(CaptchaDetector.detect(
+            in: "<div class='g-recaptcha' data-sitekey='x'></div>")?.kind,
+            .recaptcha)
+        // 全站挂 reCAPTCHA 脚本但内容可读：不误报
+        XCTAssertNil(CaptchaDetector.detect(
+            in: "<script src='https://www.google.com/recaptcha/api.js'></script><p>正文</p>"))
+        XCTAssertEqual(CaptchaDetector.detect(
+            in: "<div class='cf-turnstile' data-sitekey='x'></div>")?.kind,
+            .turnstile)
+        XCTAssertEqual(CaptchaDetector.detect(
+            in: "<p>请完成安全验证后继续访问</p>")?.kind, .generic)
+    }
+
+    func testFetchThrowsCaptcha() async throws {
+        let source = LegadoSource(bookSourceUrl: "https://cap.example.com",
+                                  bookSourceName: "验证码源",
+                                  searchUrl: "/s?k={{key}}")
+        var engine = LegadoEngine()
+        engine.requestHandler = { _ in
+            (Data("<form>请输入验证码<input name='captcha'></form>".utf8), 200)
+        }
+        do {
+            _ = try await engine.fetch(template: source.searchUrl!,
+                                       source: source, keyword: "x")
+            XCTFail("应抛 captchaRequired")
+        } catch SourceEngineError.captchaRequired(let detail) {
+            XCTAssertTrue(detail.contains("图形验证码"))
+        }
+
+        // 403 + Cloudflare 挑战：报验证码而非泛泛 HTTP 403
+        engine.requestHandler = { _ in
+            (Data("<title>Just a moment...</title>cloudflare".utf8), 403)
+        }
+        do {
+            _ = try await engine.fetch(template: source.searchUrl!,
+                                       source: source, keyword: "x")
+            XCTFail("应抛 captchaRequired")
+        } catch SourceEngineError.captchaRequired {
+        }
+
+        // 长正文里出现「请输入验证码」不误报
+        let longBody = String(repeating: "正文里写道请输入验证码的故事。", count: 2000)
+        engine.requestHandler = { _ in (Data(longBody.utf8), 200) }
+        let fetched = try await engine.fetch(template: source.searchUrl!,
+                                             source: source, keyword: "x")
+        XCTAssertEqual(fetched.raw.count, longBody.count)
+    }
+}
