@@ -61,15 +61,9 @@ struct ReaderTextView: UIViewRepresentable {
     var onScrollProgress: ((Double) -> Void)? = nil
     var onScrollMetrics: ((ReaderScrollMetrics) -> Void)? = nil
     var onEdgeTap: ((Int) -> Void)? = nil   // -1 左 / 0 中 / 1 右，不拦截长按选中
-    var tapMode: String = "zones"           // zones 三区 / full 全屏下一页
     var initialScrollProgress: Double = 0
-    /// 分页模式横拖（位移，是否结束）：UITextView 会吞 SwiftUI 手势，
-    /// 必须用 UIKit pan 才能跟手。
-    var onPageDrag: ((CGFloat, CGFloat, Bool) -> Void)? = nil
     var revision: Int = 0
     var isPrimary: Bool = true   // B22 仅当前页/滚动正文注册 TTS 高亮
-    /// v1.3 淡入：pan 让位长按选词 + minimumDistance  emulation，防选词误翻。
-    var deferPanToSelection: Bool = false
     /// v1.4 偏移渲染：整章单一排版 + contentOffset 定位 + 按内容高裁剪。
     var offsetPaging: Bool = false
     var pageStartY: CGFloat = 0
@@ -167,27 +161,12 @@ struct ReaderTextView: UIViewRepresentable {
         context.coordinator.onScrollProgress = onScrollProgress
         context.coordinator.onScrollMetrics = onScrollMetrics
         context.coordinator.onEdgeTap = onEdgeTap
-        context.coordinator.tapMode = tapMode
         let tap = UITapGestureRecognizer(
             target: context.coordinator,
             action: #selector(Coordinator.handleTap(_:)))
         tap.cancelsTouchesInView = false
         tap.delegate = context.coordinator
         view.addGestureRecognizer(tap)
-        if !scrollable {
-            let pan = UIPanGestureRecognizer(
-                target: context.coordinator,
-                action: #selector(Coordinator.handlePagePan(_:)))
-            pan.delegate = context.coordinator
-            pan.cancelsTouchesInView = false
-            context.coordinator.deferPan = deferPanToSelection
-            if deferPanToSelection,
-               let lp = view.gestureRecognizers?.first(where: { $0 is UILongPressGestureRecognizer }) {
-                pan.require(toFail: lp)   // v1.3 淡入：选词优先
-            }
-            view.addGestureRecognizer(pan)
-        }
-        context.coordinator.onPageDrag = onPageDrag
         if scrollable, initialScrollProgress > 0 {
             DispatchQueue.main.async {
                 let maxOffset = max(0, view.contentSize.height - view.bounds.height)
@@ -217,7 +196,6 @@ struct ReaderTextView: UIViewRepresentable {
         if isPrimary, TTSHighlight.textView !== view {
             TTSHighlight.textView = view
         }
-        context.coordinator.deferPan = deferPanToSelection
         if !scrollable {
             // v1.3 灰字取证：闸门是否漏更新 / 文本色 / 内容长度是否对齐
             let oldRev: Int = context.coordinator.lastRevision
@@ -261,8 +239,6 @@ struct ReaderTextView: UIViewRepresentable {
         context.coordinator.onScrollProgress = onScrollProgress
         context.coordinator.onScrollMetrics = onScrollMetrics
         context.coordinator.onEdgeTap = onEdgeTap
-        context.coordinator.tapMode = tapMode
-        context.coordinator.onPageDrag = onPageDrag
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -273,49 +249,18 @@ struct ReaderTextView: UIViewRepresentable {
         var onScrollProgress: ((Double) -> Void)?
         var onScrollMetrics: ((ReaderScrollMetrics) -> Void)?
         var onEdgeTap: ((Int) -> Void)?
-        var tapMode: String = "zones"
-        var onPageDrag: ((CGFloat, CGFloat, Bool) -> Void)?
         var lastRevision: Int = Int.min
         /// v1.5 偏移渲染每帧闸门：仅 revision/startY/可用高变化才重排/复核/定位，
         /// 跟手拖拽每帧不再 ensureLayout+enumerate（满帧根因之一）。
         var lastOffRevision: Int = Int.min
         var lastStartY: CGFloat = -1
         var lastH: CGFloat = -1
-        var deferPan = false   // v1.3 淡入 minimumDistance emulation
-        var lastPanEndAt = Date.distantPast
-        var lastPanX: CGFloat = 0
-
-        @objc func handlePagePan(_ gesture: UIPanGestureRecognizer) {
-            guard let view = gesture.view else { return }
-            let x = gesture.translation(in: view).x
-            // v1.3 淡入：位移<12 不跟手（minimumDistance emulation），防选词误触
-            if deferPan, abs(x) < 12, gesture.state != .ended { return }
-            switch gesture.state {
-            case .began, .changed: onPageDrag?(x, gesture.velocity(in: view).x, false)
-            case .ended:
-                lastPanEndAt = .now; lastPanX = x
-                onPageDrag?(x, gesture.velocity(in: view).x, true)
-            case .cancelled, .failed:
-                // B2 来电/控制中心打断：只弹回不判翻页
-                lastPanEndAt = .now; lastPanX = 0
-                onPageDrag?(0, 0, true)
-            default: break
-            }
-        }
 
         @objc func handleTap(_ gesture: UITapGestureRecognizer) {
-            // 滑动结束紧接着的 tap 回调丢弃，防一次手势翻两页
-            if Date.now.timeIntervalSince(lastPanEndAt) < 0.35,
-               abs(lastPanX) > 10 { return }
             guard let view = gesture.view else { return }
             let location = gesture.location(in: view)
             if location.x < 24 { return }
             let x = location.x, w = view.bounds.width
-            if tapMode == "full" {
-                if x < w * 0.10 { onEdgeTap?(-1); return }
-                if x > w * 0.35 && x < w * 0.65 { onEdgeTap?(0); return }
-                onEdgeTap?(1); return
-            }
             let third = w / 3
             onEdgeTap?(x < third ? -1 : (x > third * 2 ? 1 : 0))
         }
@@ -368,7 +313,7 @@ struct ReaderTextView: UIViewRepresentable {
 
 /// 必须用 GeometryReader 给出确定尺寸再 frame 锁死：UITextView 在
 /// UIHostingController 里测量时拿到不受限宽度，会按自然宽度撑开被裁。
-/// 全屏铺满（含灵动岛区域）让翻页特效覆盖整屏，文字按 contentInsets
+/// 全屏铺满（含灵动岛区域）让仿真卷角覆盖整屏，文字按 contentInsets
 /// 回到安全区内。
 struct ReaderPageView: View {
     let attributedText: NSAttributedString
@@ -378,11 +323,8 @@ struct ReaderPageView: View {
     /// 实测文字框尺寸（已扣 padding 与安全区），供分页器对齐真实渲染框。
     var onMeasure: ((CGSize) -> Void)? = nil
     var contentInsets: EdgeInsets = EdgeInsets()
-    var tapMode: String = "zones"
-    var onPageDrag: ((CGFloat, CGFloat, Bool) -> Void)? = nil
     var revision: Int = 0
     var isPrimary: Bool = true
-    var deferPanToSelection: Bool = false
     /// v1.4 偏移渲染参数。
     var offsetPaging: Bool = false
     var pageStartY: CGFloat = 0
@@ -405,10 +347,8 @@ struct ReaderPageView: View {
                 background.ignoresSafeArea()
                 ReaderTextView(attributedText: attributedText,
                                onSelection: onSelection,
-                               onEdgeTap: onEdgeTap, tapMode: tapMode,
-                               onPageDrag: onPageDrag,
+                               onEdgeTap: onEdgeTap,
                                revision: revision, isPrimary: isPrimary,
-                               deferPanToSelection: deferPanToSelection,
                                offsetPaging: offsetPaging,
                                pageStartY: pageStartY,
                                pageAvailableHeight: h,

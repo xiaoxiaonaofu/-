@@ -34,7 +34,7 @@ private struct TTSBarObserver<Content: View>: View {
     var body: some View { content() }
 }
 
-/// 阅读页：仿真/覆盖/滚动三种翻页共用页模型，玻璃胶囊菜单，
+/// 阅读页：仿真卷角 / 上下滚动两种方式，玻璃胶囊菜单，
 /// 底部抽屉设置，沉浸模式。只打磨阅读页，不动其他模块。
 struct ReaderView: View {
     let book: Book
@@ -57,13 +57,12 @@ struct ReaderView: View {
     @AppStorage("reader.paragraphSpacing") private var paragraphSpacing = 4.0
     @AppStorage("readerIndentChars") private var indentChars = 2.0
     @AppStorage("textAlignment") private var textAlignment = "justify"
-    @AppStorage("tapMode") private var tapMode = "zones"   // zones / full
     @AppStorage("fontWeight") private var fontWeight = 0.3
+    @AppStorage("pageMode") private var pageMode = "curl"   // curl / scroll
     @AppStorage("customFontName") private var customFontName = ""
-    @AppStorage("pageMode") private var pageMode = "cover"
     @AppStorage("showReaderHUD") private var showReaderHUD = true
     @AppStorage("hudTopOffset") private var hudTopOffset = 6.0
-    @AppStorage("hudBottomOffset") private var hudBottomOffset = 0.0   // curl / cover / scroll
+    @AppStorage("hudBottomOffset") private var hudBottomOffset = 0.0
     @AppStorage("chineseMode") private var chineseMode = "off"
     @AppStorage("readerBrightness") private var brightness = -1.0
     @AppStorage("volumeKeyPaging") private var volumeKeyPaging = false
@@ -75,8 +74,7 @@ struct ReaderView: View {
     @State private var pages: [NSAttributedString] = []
     /// v1.5 本章曾渲染过正文： thereafter 不再掉灰骨架（灰字根因门控）。
     @State private var everHadPages = false
-    /// v1.4 偏移渲染：整章全文 + 行框切片（startY/height/charRange）。
-    @AppStorage("offsetPaging") private var offsetPaging = true
+    /// v1.4 行框切片（startY/height/charRange），供进度/TTS 定位。
     @State private var pageSlices: [ReaderPaginator.PageSlice] = []
     @State private var fullAttributed = NSAttributedString()
     @State private var slicesCache: [String: [ReaderPaginator.PageSlice]] = [:]
@@ -220,10 +218,9 @@ struct ReaderView: View {
         notes.filter { $0.chapterIndex == chapterIndex }.map(\.selectedText)
     }
     private var progress: Double {
+        if pageMode == "scroll" { return scrollProgress }
         guard !pages.isEmpty else { return 0 }
-        return pageMode == "scroll"
-            ? scrollProgress
-            : Double(pageIndex + 1) / Double(pages.count)
+        return Double(pageIndex + 1) / Double(pages.count)
     }
 
     private var hudPageText: String {
@@ -489,8 +486,11 @@ struct ReaderView: View {
             if !volumeBaselineReady {
                 volumeBaselineReady = true
             } else if !(ttsEngine?.isPlaying ?? false) {
-                if v > lastVolume + 0.01 { turnPage(-1) }
-                else if v < lastVolume - 0.01 { turnPage(1) }
+                if v > lastVolume + 0.01 {
+                    pageMode == "scroll" ? scrollByScreen(-1) : turnPage(-1)
+                } else if v < lastVolume - 0.01 {
+                    pageMode == "scroll" ? scrollByScreen(1) : turnPage(1)
+                }
             }
             lastVolume = v
         }
@@ -579,6 +579,7 @@ struct ReaderView: View {
     }
 
     private func readerDidAppear() {
+        if pageMode != "curl", pageMode != "scroll" { pageMode = "curl" }
         if !didStartReaderLog {
             didStartReaderLog = true
             readerLog("appear chapter=\(chapterIndex) mode=\(pageMode)")
@@ -681,7 +682,7 @@ struct ReaderView: View {
                 processedBody = body
                 scrollAttributed = attributed.pages.first ?? NSAttributedString()
                 readerLog("bodyReady chapter=\(forChapter) chars=\(body.count) ms=\(ms)")
-                if pageMode == "scroll", !body.isEmpty { scheduleEntryReady() }
+                if !body.isEmpty { scheduleEntryReady() }
                 if pendingTTSRestart, showTTSBar, !body.isEmpty {
                     pendingTTSRestart = false
                     tts.start(text: body, book: book.title,
@@ -711,7 +712,7 @@ struct ReaderView: View {
         try? context.save()
     }
 
-    // MARK: 三种翻页（共用页模型，切换不丢进度）
+    // MARK: 仿真卷角 / 上下滚动
 
     @ViewBuilder
     private func readerContent(size: CGSize, insets rawInsets: EdgeInsets)
@@ -744,8 +745,7 @@ struct ReaderView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background { ReaderNavGestureLayer() }
         } else {
-        switch pageMode {
-        case "scroll":
+        if pageMode == "scroll" {
             ReaderTextView(
                 attributedText: scrollAttributed,
                 scrollable: true,
@@ -753,7 +753,6 @@ struct ReaderView: View {
                 onScrollProgress: { scrollProgress = $0 },
                 onScrollMetrics: handleScrollMetrics,
                 onEdgeTap: handleEdgeTap,
-                tapMode: tapMode,
                 initialScrollProgress: scrollInitial,
                 revision: chapterIndex ^ processedBody.count
                     ^ Int(fontSize * 10) ^ theme.id.hashValue)
@@ -762,18 +761,17 @@ struct ReaderView: View {
                 .padding(.top, rawInsets.top + 20)
                 .padding(.bottom, rawInsets.bottom + 16)
                 .ignoresSafeArea(edges: .top)
-        default:   // v1.8 覆盖唯一实现；平移/淡入/仿真重构中映射覆盖
-            CoverUIKitView(pages: pages, pageIndex: pageIndex,
-                           contentRevision: contentRevision,
-                           background: theme.background, insets: insets,
-                           tapMode: tapMode,
-                           offsetPaging: offsetPaging,
-                           fullAttributed: fullAttributed,
-                           pageSlices: pageSlices,
-                           onCommit: { turnPage($0) },
-                           onMiddleTap: { handleEdgeTap(0) },
-                           onSelection: handleSelection,
-                           onMeasure: handleMeasure)
+        } else {
+            CurlPageView(pages: pages, pageIndex: $pageIndex,
+                         chapterIndex: chapterIndex,
+                         contentRevision: contentRevision,
+                         background: theme.background, insets: insets,
+                         fullAttributed: fullAttributed,
+                         pageSlices: pageSlices,
+                         onEdgeTap: handleEdgeTap,
+                         onSelection: handleSelection,
+                         onMeasure: handleMeasure,
+                         onSlices: adoptLiveSlices)
         }
         }
     }
@@ -929,24 +927,28 @@ struct ReaderView: View {
     }
 
     private func handleEdgeTap(_ zone: Int) {
-        // 菜单开着时点外面只关菜单，不翻页
         if showMenu {
             closeMenu()
             return
         }
-        if pageMode == "scroll" {
-            withAnimation(Motion.menu) { showMenu.toggle() }
-            if !showMenu { menuTab = nil }
-            return
+        if pageMode != "scroll" {
+            switch zone {
+            case -1: turnPage(-1); return
+            case 1: turnPage(1); return
+            default: break
+            }
         }
-        // B1 PVC 内置 tap 已禁用，三区统一走 animatedTurn→turnPage
-        switch zone {
-        case -1: turnPage(-1)
-        case 1: turnPage(1)
-        default:
-            withAnimation(Motion.menu) { showMenu.toggle() }
-            if !showMenu { menuTab = nil }
-        }
+        withAnimation(Motion.menu) { showMenu.toggle() }
+        if !showMenu { menuTab = nil }
+    }
+
+    /// 音量键滚动一屏（到顶/到底由越界跨章处理）。
+    private func scrollByScreen(_ delta: Int) {
+        guard let tv = TTSHighlight.textView, tv.isScrollEnabled else { return }
+        let maxOffset = max(0, tv.contentSize.height - tv.bounds.height)
+        let target = min(maxOffset, max(0, tv.contentOffset.y
+            + CGFloat(delta) * tv.bounds.height * 0.9))
+        tv.setContentOffset(CGPoint(x: 0, y: target), animated: true)
     }
 
     private func flushStats() {
@@ -969,7 +971,7 @@ struct ReaderView: View {
     }
 
     private func turnPage(_ delta: Int) {
-        autoScrollTick = 0   // B19 手动翻页清零自动滚动计数
+        autoScrollTick = 0
         let next = pageIndex + delta
         if pages.indices.contains(next) {
             pageIndex = next
@@ -982,7 +984,7 @@ struct ReaderView: View {
 
     /// 跨章：前进落新章第一页，后退落上一章最后一页；到头 toast。
     private func crossChapter(forward: Bool) {
-        // 防仿真翻页 dataSource 预取误触发 / 连点重复跨章
+        // 防重复跨章
         guard Date.now.timeIntervalSince(lastChapterChange) > 0.8 else { return }
         if forward {
             guard let next = nextChapterIndex else {
@@ -1111,7 +1113,7 @@ struct ReaderView: View {
     }
     /// v1.4 渲染端同源切片回传：仅当变化时更新，防 updateUIView 循环。
     func adoptLiveSlices(_ s: [ReaderPaginator.PageSlice]) {
-        guard offsetPaging, !s.isEmpty, fullAttributed.length > 0 else { return }
+        guard !s.isEmpty, fullAttributed.length > 0 else { return }
         let same = s.count == pageSlices.count
             && zip(s, pageSlices).allSatisfy {
                 abs($0.startY - $1.startY) < 0.5 && abs($0.height - $1.height) < 0.5
@@ -1614,7 +1616,7 @@ struct ReaderView: View {
         return groups.map { (volume: $0.0, chapters: $0.1) }
     }
 
-    // MARK: 设置抽屉（排版 / 主题 / 翻页，实时生效）
+    // MARK: 设置抽屉（排版 / 主题 / 阅读，实时生效）
 
     @State private var settingsTab = "排版"
     @State private var showFontImporter = false
@@ -1724,34 +1726,21 @@ struct ReaderView: View {
                                 }), in: 0.05...1)
                         }
                     case "翻页":
-                        Section("翻页方式") {
-                            Picker("翻页方式", selection: $pageMode) {
-                                Label("仿真翻页（重构中）", systemImage: "book.pages").tag("curl")
-                                Label("覆盖翻页", systemImage: "rectangle.on.rectangle").tag("cover")
-                                Label("平移翻页（重构中）", systemImage: "arrow.left.arrow.right").tag("slide")
-                                Label("淡入翻页（重构中）", systemImage: "circle.lefthalf.filled").tag("fade")
+                        Section("阅读方式") {
+                            Picker("阅读方式", selection: $pageMode) {
+                                Label("仿真翻页", systemImage: "book.pages").tag("curl")
                                 Label("上下滚动", systemImage: "arrow.up.and.down").tag("scroll")
                             }
                             .pickerStyle(.inline)
                             .labelsHidden()
-                        }
-                        Section("点击区域") {
-                            Picker("点击区域", selection: $tapMode) {
-                                Text("三区（左/中/右）").tag("zones")
-                                Text("全屏点击（中间呼菜单，左缘上一页）").tag("full")
-                            }
-                            .pickerStyle(.inline)
-                            .labelsHidden()
-                            Text("全屏模式：单击任意处下一页，点屏幕顶部呼出菜单，向左滑回上一页")
-                                .font(.caption).foregroundStyle(.secondary)
+                            Toggle("音量键翻页/滚动", isOn: $volumeKeyPaging)
+                            Toggle("自动翻页/滚动", isOn: $autoScroll)
                         }
                     default:
                         Section("状态条位置") {
                             Toggle("阅读状态栏（章节 / 页码 / 时间 / 电量）",
                                    isOn: $showReaderHUD)
-                            Toggle("音量键翻页", isOn: $volumeKeyPaging)
-                            Toggle("自动滚动 / 自动翻页", isOn: $autoScroll)
-                            Toggle("暖光护眼（暖色滤镜）", isOn: $warmLight)
+                                                        Toggle("暖光护眼（暖色滤镜）", isOn: $warmLight)
                             HStack {
                                 Text("顶部")
                                 Slider(value: $hudTopOffset,
@@ -1967,14 +1956,13 @@ struct ReaderView: View {
 }
 
 
-/// 翻页分段：最初版白胶囊，点按一击切换，也可拖动跟手。
 struct PageModeSegmented: View {
     @Binding var pageMode: String
     var isDark: Bool
     @State private var dragCenterX: CGFloat?
     @State private var isDragging = false
 
-    private let items = [("仿真·重构中", "curl"), ("覆盖", "cover"), ("平移·重构中", "slide"), ("淡入·重构中", "fade"), ("滚动", "scroll")]
+    private let items = [("仿真", "curl"), ("滚动", "scroll")]
     private var selectedIndex: Int {
         items.firstIndex { $0.1 == pageMode } ?? 0
     }
