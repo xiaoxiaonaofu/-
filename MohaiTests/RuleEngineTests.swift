@@ -147,7 +147,7 @@ final class RuleEngineTests: XCTestCase {
         {"bookSourceUrl":"https://lack.example.com","bookSourceName":"缺字段源",
          "searchUrl":"/search?key={{key}}",
          "ruleSearch":{"bookList":"class.item",
-                       "name":"tag.a@text"}}
+                       "name":"tag.a@text","bookUrl":"tag.a@href"}}
         """)
         let html = """
         <div class="item"><a href="/b/1">只有书名</a></div>
