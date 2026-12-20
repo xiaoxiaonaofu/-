@@ -135,56 +135,41 @@ enum ReaderPaginator {
         let attributed = typography.attributedText(
             title: title, body: body, foreground: foreground,
             highlights: highlights)
-        let storage = NSTextStorage(attributedString: attributed)
-        let layout = NSLayoutManager()
-        storage.addLayoutManager(layout)
-
         var pages: [NSAttributedString] = []
-        var glyphIndex = 0
-        let totalGlyphs = layout.numberOfGlyphs
-        let maxPages = 2000
+        var offset = 0
+        let fullNS = attributed.string as NSString
+        var remaining = attributed
         var guardCount = 0
-        while glyphIndex < totalGlyphs {
+        while remaining.length > 0 {
             guardCount += 1
-            if guardCount > maxPages {
-                pages = [attributed]
-                break
-            }
-            let container = NSTextContainer(size: size)
-            container.lineFragmentPadding = 0
-            layout.addTextContainer(container)
-            let glyphRange = layout.glyphRange(for: container)
-            if glyphRange.length == 0 {
-                layout.removeTextContainer(
-                    at: layout.textContainers.count - 1)
-                pages = [attributed]
-                break
-            }
-            let charRange = layout.characterRange(
-                forGlyphRange: glyphRange, actualGlyphRange: nil)
-            guard charRange.length > 0 else {
-                pages = [attributed]; break
-            }
-            let sub = NSMutableAttributedString(
-                attributedString: attributed.attributedSubstring(from: charRange))
-            let full = attributed.string as NSString
-            let atParaStart = charRange.location == 0
-                || full.character(at: charRange.location - 1) == 10
+            if guardCount > 2000 { pages = [attributed]; break }
+            let atParaStart = offset == 0 || fullNS.character(at: offset - 1) == 10
+            let work = NSMutableAttributedString(attributedString: remaining)
             if !atParaStart {
-                let s = sub.string as NSString
-                let nl = s.range(of: "\n")
-                let firstParaLen = nl.location == NSNotFound ? sub.length : nl.location
-                sub.enumerateAttribute(.paragraphStyle,
-                                       in: NSRange(location: 0, length: firstParaLen),
-                                       options: []) { v, range, _ in
+                let s = work.string as NSString
+                let nl = s.range(of: "\n").location
+                let len = nl == NSNotFound ? work.length : nl
+                work.enumerateAttribute(.paragraphStyle,
+                    in: NSRange(location: 0, length: len), options: []) { v, r, _ in
                     guard let ps = v as? NSParagraphStyle else { return }
                     let m = ps.mutableCopy() as! NSMutableParagraphStyle
                     m.firstLineHeadIndent = 0
-                    sub.addAttribute(.paragraphStyle, value: m, range: range)
+                    work.addAttribute(.paragraphStyle, value: m, range: r)
                 }
             }
-            pages.append(sub)
-            glyphIndex = glyphRange.location + glyphRange.length
+            let storage = NSTextStorage(attributedString: work)
+            let layout = NSLayoutManager()
+            storage.addLayoutManager(layout)
+            let container = NSTextContainer(size: size)
+            container.lineFragmentPadding = 0
+            layout.addTextContainer(container)
+            let gr = layout.glyphRange(for: container)
+            let cr = layout.characterRange(forGlyphRange: gr, actualGlyphRange: nil)
+            guard cr.length > 0 else { pages.append(work); break }
+            pages.append(work.attributedSubstring(from: cr))
+            offset += cr.length
+            remaining = remaining.attributedSubstring(from:
+                NSRange(location: cr.length, length: remaining.length - cr.length))
         }
         return pages.isEmpty ? [attributed] : pages
     }

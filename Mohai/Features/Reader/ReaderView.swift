@@ -306,7 +306,6 @@ struct ReaderView: View {
                         .padding(.bottom, 96)
                 }
             }
-            .sensoryFeedback(.impact(weight: .light), trigger: pageIndex)  // G4 翻页触感
             .onChange(of: geometry.size) { _, size in
                 // 转场期间也要记录尺寸，只跳过重排；
                 // 否则转场结束后尺寸不再变化，永远没人触发首次分页 → 白屏卡死。
@@ -361,9 +360,6 @@ struct ReaderView: View {
             if pages.indices.contains(new) {
                 statChars += pages[new].length
             }
-        }
-        .onChange(of: pageMode) { _, _ in
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
         }
         .onChange(of: typography) { _, _ in
             refreshProcessedBody(keepProgress: true)
@@ -461,6 +457,21 @@ struct ReaderView: View {
         }
         .overlay {
             if !showMenu, entryReady { EdgeTouchBlocker() }
+        }
+        .overlay(alignment: .topLeading) {
+            // E 返回钮：菜单开时置于手势层之上，转场中也可点，一次回书架
+            if showMenu {
+                Button { dismiss() } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 17, weight: .semibold))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("返回书架")
+                .padding(.leading, 8)
+                .padding(.top, 8)
+            }
         }
         .background { ZoomEdgeOnlyLimiter() }
         .background {
@@ -974,17 +985,12 @@ struct ReaderView: View {
         let goPrev = x > 70 || (x > 20 && velocity > 500)
         if goNext || goPrev {
             turnAnimationToken += 1
-            let token = turnAnimationToken
             let delta = goNext ? 1 : -1
-            withAnimation(.easeOut(duration: 0.22)) {
-                dragState.offset = goNext ? -width : width
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
-                guard token == turnAnimationToken else { return }
-                turnPage(delta)
-                var t = Transaction(); t.animation = nil
-                withTransaction(t) { dragState.offset = 0 }
-            }
+            // B 立即落页，装饰动画独立可打断
+            turnPage(delta)
+            var t = Transaction(); t.animation = nil
+            withTransaction(t) { dragState.offset = goNext ? width * 0.25 : -width * 0.25 }
+            withAnimation(.easeOut(duration: 0.18)) { dragState.offset = 0 }
         } else {
             withAnimation(.easeOut(duration: 0.22)) { dragState.offset = 0 }
         }
@@ -2043,8 +2049,6 @@ struct PageModeSegmented: View {
                     let index = min(items.count - 1, max(0, Int((x - 3) / segW)))
                     if pageMode != items[index].1 {
                         pageMode = items[index].1
-                        UIImpactFeedbackGenerator(style: .light)
-                            .impactOccurred()
                     }
                 }
                 .onEnded { _ in
