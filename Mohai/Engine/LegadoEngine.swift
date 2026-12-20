@@ -83,12 +83,13 @@ struct LegadoEngine: SourceEngineProtocol {
         }
         for (k, v) in headers { request.setValue(v, forHTTPHeaderField: k) }
         // 关键词必须真的进了请求，否则会把首页推荐当搜索结果
-        let inURL = url.absoluteString.contains(encodedKey)
-            || url.absoluteString.contains(keyword)
+        // 三种形态任一命中放行：原文 / UTF-8 编码 / GBK(GB18030) 编码（老站）
+        let forms = [keyword, encodedKey, Self.percentEncodedGBK(keyword)]
+            .filter { !$0.isEmpty }
+        let inURL = forms.contains { url.absoluteString.contains($0) }
         let bodyText = request.httpBody.flatMap {
             String(data: $0, encoding: .utf8) } ?? ""
-        let inBody = bodyText.contains(encodedKey)
-            || bodyText.contains(keyword)
+        let inBody = forms.contains { bodyText.contains($0) }
         guard keyword.isEmpty || inURL || inBody else { return nil }
         // 登录页拿到的 Cookie 持久化后自动带上
         if request.value(forHTTPHeaderField: "Cookie") == nil,
@@ -96,6 +97,25 @@ struct LegadoEngine: SourceEngineProtocol {
             request.setValue(cookie, forHTTPHeaderField: "Cookie")
         }
         return request
+    }
+
+    static func percentEncodedGBK(_ text: String) -> String {
+        #if canImport(Darwin)
+        let enc = String.Encoding(
+            rawValue: CFStringConvertEncodingToNSStringEncoding(
+                CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))
+        guard let data = text.data(using: enc) else { return "" }
+        return data.map { byte in
+            let scalar = UnicodeScalar(byte)
+            if CharacterSet.alphanumerics.contains(scalar)
+                || "-_.~".unicodeScalars.contains(scalar) {
+                return String(scalar)
+            }
+            return String(format: "%%%02X", byte)
+        }.joined()
+        #else
+        return ""
+        #endif
     }
 
     func fetch(template: String, source: LegadoSource,
