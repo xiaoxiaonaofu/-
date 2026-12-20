@@ -73,7 +73,7 @@ struct SearchDetailView: View {
                         }
                         .buttonStyle(.borderedProminent)
                         .padding(.top, 6)
-                        .fullScreenCover(isPresented: $showReader) {
+                        .navigationDestination(isPresented: $showReader) {
                             ReaderView(book: shelfBook)
                         }
                     } else {

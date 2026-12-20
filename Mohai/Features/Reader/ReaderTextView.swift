@@ -114,11 +114,6 @@ struct ReaderTextView: UIViewRepresentable {
 
         @objc func handlePagePan(_ gesture: UIPanGestureRecognizer) {
             guard let view = gesture.view else { return }
-            // 左边缘 10pt 是退出区，不参与翻页拖动
-            if gesture.state == .began,
-               gesture.location(in: view).x < 10 {
-                return
-            }
             let x = gesture.translation(in: view).x
             switch gesture.state {
             case .changed: onPageDrag?(x, false)
@@ -129,10 +124,22 @@ struct ReaderTextView: UIViewRepresentable {
 
         @objc func handleTap(_ gesture: UITapGestureRecognizer) {
             guard let view = gesture.view else { return }
-            if tapMode == "full" { onEdgeTap?(1); return }
-            let x = gesture.location(in: view).x
-            let third = view.bounds.width / 3
+            let location = gesture.location(in: view)
+            if location.x < 24 { return }
+            let x = location.x, w = view.bounds.width
+            if tapMode == "full" {
+                if x < w * 0.10 { onEdgeTap?(-1); return }
+                if x > w * 0.35 && x < w * 0.65 { onEdgeTap?(0); return }
+                onEdgeTap?(1); return
+            }
+            let third = w / 3
             onEdgeTap?(x < third ? -1 : (x > third * 2 ? 1 : 0))
+        }
+
+        func gestureRecognizer(_ g: UIGestureRecognizer,
+                               shouldReceive touch: UITouch) -> Bool {
+            guard let view = g.view else { return false }
+            return touch.location(in: view).x >= 24
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,

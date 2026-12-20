@@ -79,7 +79,7 @@ struct ReaderView: View {
         _replaceRules = Query(filter: #Predicate<ReplaceRule> { $0.enabled })
     }
 
-    private var theme: ReadingTheme { ReadingTheme.named(themeId) }
+    private var theme: ReadingTheme { ReadingTheme.resolved(themeId, dark: colorScheme == .dark) }
     private var isDark: Bool { colorScheme == .dark }
     /// 玻璃 tint 透明度：深色下减半，避免发浊。
     private var glassTintOpacity: Double { isDark ? 0.06 : 0.12 }
@@ -236,7 +236,7 @@ struct ReaderView: View {
         .toolbarBackground(.hidden, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
         .statusBarHidden(!showMenu)
-        .preferredColorScheme(theme.isDark ? .dark : .light)
+        .preferredColorScheme(themeId == ReadingTheme.autoId ? nil : (theme.isDark ? .dark : .light))
         .sheet(isPresented: $showTOC) { tocSheet }
         .sheet(isPresented: $showSettings) { settingsSheet }
         .alert("写批注", isPresented: Binding(
@@ -259,6 +259,9 @@ struct ReaderView: View {
             refreshProcessedBody()
             repaginate(size: lastSize, keepProgress: true)
         }
+        .onChange(of: colorScheme) { _, _ in
+            repaginate(size: lastSize, keepProgress: true)
+        }
         .onChange(of: themeId) { _, _ in
             refreshProcessedBody()
             repaginate(size: lastSize, keepProgress: true)
@@ -268,6 +271,7 @@ struct ReaderView: View {
             repaginate(size: lastSize, keepProgress: true)
         }
         .onChange(of: chapterIndex) { _, _ in
+            pages = []
             pageIndex = 0
             scrollProgress = scrollInitial
             book.chapterOffset = 0
@@ -302,7 +306,7 @@ struct ReaderView: View {
                 loadCurrentChapter()
             }
         }
-        .overlay { ExitEdgeView { dismiss() } }
+        .overlay { EdgeTouchBlocker() }
     }
 
     @State private var lastSize: CGSize = .zero
@@ -368,7 +372,7 @@ struct ReaderView: View {
                 tapMode: tapMode,
                 initialScrollProgress: scrollInitial,
                 revision: chapterIndex ^ processedBody.count
-                    ^ Int(fontSize * 10) ^ themeId.hashValue)
+                    ^ Int(fontSize * 10) ^ theme.id.hashValue)
                 .id(chapterIndex)
                 .padding(.horizontal, 22)
                 .padding(.top, rawInsets.top + 20)
@@ -647,7 +651,7 @@ struct ReaderView: View {
     // MARK: 分页与预加载
 
     private func cacheKey(size: CGSize) -> String {
-        "\(chapterIndex)|\(processedBody.count)|\(Int(measuredTextSize.width))x\(Int(measuredTextSize.height))|\(Int(size.width))x\(Int(size.height))|\(fontSize)|\(lineSpacing)|\(paragraphSpacing)|\(indentChars)|\(textAlignment)|\(fontWeight)|\(customFontName)|\(themeId)|\(chineseMode)|\(highlights.count)|\(replaceRules.count)"
+        "\(chapterIndex)|\(processedBody.count)|\(Int(measuredTextSize.width))x\(Int(measuredTextSize.height))|\(Int(size.width))x\(Int(size.height))|\(fontSize)|\(lineSpacing)|\(paragraphSpacing)|\(indentChars)|\(textAlignment)|\(fontWeight)|\(customFontName)|\(theme.id)|\(showReaderHUD)|\(chineseMode)|\(highlights.count)|\(replaceRules.count)"
     }
 
     private func repaginate(size: CGSize, keepProgress: Bool = false) {
@@ -668,6 +672,7 @@ struct ReaderView: View {
                      height: max(80, size.height - 56))
         paginateToken += 1
         let token = paginateToken
+        let forChapter = chapterIndex
         let title = chapterTitle
         let body = processedBody
         let typo = typography
@@ -679,7 +684,7 @@ struct ReaderView: View {
                 typography: typo, foreground: foreground,
                 highlights: marks))
             DispatchQueue.main.async {
-                guard token == paginateToken else { return }
+                guard token == paginateToken, forChapter == chapterIndex else { return }
                 pageCache[key] = box.pages
                 pageCacheOrder.removeAll { $0 == key }
                 pageCacheOrder.append(key)
@@ -1065,6 +1070,40 @@ struct ReaderView: View {
                     switch settingsTab {
                     case "主题":
                         Section("主题") {
+                            Button {
+                                withAnimation(Motion.standard) {
+                                    themeId = ReadingTheme.autoId
+                                }
+                            } label: {
+                                HStack {
+                                    Label("跟随系统",
+                                          systemImage: "circle.lefthalf.filled")
+                                    Spacer()
+                                    Text("浅色·\(ReadingTheme.named(ReadingTheme.autoLightId).name) / 深色·\(ReadingTheme.named(ReadingTheme.autoDarkId).name)")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                    if themeId == ReadingTheme.autoId {
+                                        Image(systemName: "checkmark")
+                                            .foregroundStyle(Color.accentColor)
+                                    }
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            if themeId == ReadingTheme.autoId {
+                                Picker("日间主题", selection: Binding(
+                                    get: { ReadingTheme.autoLightId },
+                                    set: { UserDefaults.standard.set($0, forKey: "autoLightThemeId") })) {
+                                    ForEach(ReadingTheme.all.filter { !$0.isDark }) {
+                                        Text($0.name).tag($0.id)
+                                    }
+                                }
+                                Picker("夜间主题", selection: Binding(
+                                    get: { ReadingTheme.autoDarkId },
+                                    set: { UserDefaults.standard.set($0, forKey: "autoDarkThemeId") })) {
+                                    ForEach(ReadingTheme.all.filter { $0.isDark }) {
+                                        Text($0.name).tag($0.id)
+                                    }
+                                }
+                            }
                             LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 12)],
                                       spacing: 12) {
                                 ForEach(ReadingTheme.all) { item in
@@ -1118,8 +1157,8 @@ struct ReaderView: View {
                         }
                         Section("点击区域") {
                             Picker("点击区域", selection: $tapMode) {
-                                Text("三区：左上一页 / 中菜单 / 右下一页").tag("zones")
-                                Text("全屏点击下一页").tag("full")
+                                Text("三区（左/中/右）").tag("zones")
+                                Text("全屏点击（中间呼菜单，左缘上一页）").tag("full")
                             }
                             .pickerStyle(.inline)
                             .labelsHidden()
@@ -1415,68 +1454,6 @@ struct PageModeSegmented: View {
 }
 
 /// 唯一退出手势：左边缘 24pt 内起手右滑退出，其余穿透给翻页。
-struct ExitEdgeView: UIViewRepresentable {
-    var onExit: () -> Void
-    final class EdgeView: UIView {
-        override func hitTest(_ point: CGPoint,
-                              with event: UIEvent?) -> UIView? {
-            point.x < 24 ? self : nil
-        }
-    }
-    func makeUIView(context: Context) -> UIView {
-        let view = EdgeView()
-        view.backgroundColor = .clear
-        view.isUserInteractionEnabled = true
-        let pan = UIScreenEdgePanGestureRecognizer(
-            target: context.coordinator,
-            action: #selector(Coordinator.handle(_:)))
-        pan.edges = .left
-        pan.delegate = context.coordinator
-        pan.cancelsTouchesInView = false
-        view.addGestureRecognizer(pan)
-        context.coordinator.onExit = onExit
-        return view
-    }
-    func updateUIView(_ view: UIView, context: Context) {
-        context.coordinator.onExit = onExit
-    }
-    func makeCoordinator() -> Coordinator { Coordinator() }
-    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
-        var onExit: (() -> Void)?
-        private var fired = false
-        @objc func handle(_ gesture: UIPanGestureRecognizer) {
-            guard let view = gesture.view else { return }
-            let t = gesture.translation(in: view)
-            switch gesture.state {
-            case .began:
-                fired = false
-            case .changed:
-                if !fired, t.x > 70, abs(t.y) < 60 {
-                    fired = true
-                    onExit?()
-                }
-            case .ended, .cancelled:
-                if !fired, t.x > 50, abs(t.y) < 60 {
-                    fired = true
-                    onExit?()
-                }
-            default:
-                break
-            }
-        }
-        func gestureRecognizer(
-            _ g: UIGestureRecognizer,
-            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer)
-            -> Bool { true }
-        func gestureRecognizer(
-            _ g: UIGestureRecognizer,
-            shouldReceive touch: UITouch) -> Bool {
-            guard let view = g.view else { return false }
-            return touch.location(in: view).x < 24
-        }
-    }
-}
-
 struct HUDPlacementPreview: View {
     let top: Double
     let bottom: Double

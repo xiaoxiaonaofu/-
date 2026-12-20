@@ -1,4 +1,9 @@
 import Foundation
+/// XPath 纯 Swift 子集（非 libxml2）。
+/// 支持：//tag、/a/b、*、[@attr='v']、[contains(@attr,'v')]、
+/// [contains(text(),'v')]、[n]、[last()]，终点 text() / @attr。
+/// 不支持：轴（ancestor:: 等）、..、复杂谓词、函数（count/string 等）、
+/// 并集 |、命名空间——超出子集明确报错，不静默返回空。
 
 /// XPath 子集（纯 Swift，覆盖书源常用写法）：
 /// //tag、/a/b、*、[@attr='v']、[contains(@attr,'v')]、

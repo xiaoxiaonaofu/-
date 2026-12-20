@@ -20,7 +20,7 @@ struct RootView: View {
         }
         // 系统原生玻璃底栏；滚动收起在 iOS 26+ 由系统处理。
         .tint(Color(hex: 0x2E5C6B))
-        .preferredColorScheme(ReadingTheme.named(themeId).isDark ? .dark : .light)
+        .preferredColorScheme(themeId == ReadingTheme.autoId ? nil : (ReadingTheme.named(themeId).isDark ? .dark : .light))
         .task {
             #if DEBUG
             SampleData.seedIfNeeded(context)

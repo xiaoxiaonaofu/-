@@ -13,6 +13,7 @@ struct BookshelfView: View {
         }
     }
     @AppStorage("themeId") private var themeId = "xuanzhi"
+    @Environment(\.colorScheme) private var colorScheme
     @State private var isGrid = true
     @State private var searchText = ""
     @State private var showImporter = false
@@ -22,7 +23,7 @@ struct BookshelfView: View {
     @State private var toast: String?
     @Namespace private var zoomNamespace
 
-    private var theme: ReadingTheme { ReadingTheme.named(themeId) }
+    private var theme: ReadingTheme { ReadingTheme.resolved(themeId, dark: colorScheme == .dark) }
     private var filtered: [Book] {
         searchText.isEmpty ? books
             : books.filter { $0.title.contains(searchText) || $0.author.contains(searchText) }
@@ -250,9 +251,10 @@ struct BookshelfView: View {
 struct BookDetailView: View {
     let book: Book
     @AppStorage("themeId") private var themeId = "xuanzhi"
+    @Environment(\.colorScheme) private var colorScheme
     @Namespace private var zoomNamespace
     @State private var showReader = false
-    private var theme: ReadingTheme { ReadingTheme.named(themeId) }
+    private var theme: ReadingTheme { ReadingTheme.resolved(themeId, dark: colorScheme == .dark) }
 
     var body: some View {
         ScrollView {
@@ -296,7 +298,7 @@ struct BookDetailView: View {
                 .buttonStyle(.borderedProminent)
                 .tint(Color(hex: book.accentHex))
                 .padding(.horizontal, 20)
-                .fullScreenCover(isPresented: $showReader) {
+                .navigationDestination(isPresented: $showReader) {
                     ReaderView(book: book)
                 }
             }

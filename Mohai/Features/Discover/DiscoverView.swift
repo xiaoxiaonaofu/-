@@ -4,6 +4,7 @@ import SwiftData
 struct DiscoverView: View {
     @Query(sort: \BookSource.sortOrder) private var sources: [BookSource]
     @AppStorage("themeId") private var themeId = "xuanzhi"
+    @Environment(\.colorScheme) private var colorScheme
     @State private var keyword = ""
     @State private var results: [SearchResult] = []
     @State private var isSearching = false
@@ -51,7 +52,7 @@ struct DiscoverView: View {
                    uniquingKeysWith: { first, _ in first })
     }
 
-    private var theme: ReadingTheme { ReadingTheme.named(themeId) }
+    private var theme: ReadingTheme { ReadingTheme.resolved(themeId, dark: colorScheme == .dark) }
     private var enabledSources: [BookSource] { sources.filter(\.enabled) }
 
     var body: some View {

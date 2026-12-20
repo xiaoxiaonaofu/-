@@ -8,6 +8,11 @@ final class PopDelegate: NSObject, UIGestureRecognizerDelegate {
     func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
         (nav?.viewControllers.count ?? 0) > 1
     }
+    func gestureRecognizer(_ g: UIGestureRecognizer,
+                           shouldReceive touch: UITouch) -> Bool {
+        guard let view = g.view else { return false }
+        return touch.location(in: view).x < 24
+    }
 }
 
 struct NavigationPopFix: UIViewControllerRepresentable {

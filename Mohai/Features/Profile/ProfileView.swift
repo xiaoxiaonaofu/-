@@ -5,8 +5,9 @@ struct ProfileView: View {
     @Query private var sources: [BookSource]
     @Query private var books: [Book]
     @AppStorage("themeId") private var themeId = "xuanzhi"
+    @Environment(\.colorScheme) private var colorScheme
 
-    private var theme: ReadingTheme { ReadingTheme.named(themeId) }
+    private var theme: ReadingTheme { ReadingTheme.resolved(themeId, dark: colorScheme == .dark) }
 
     var body: some View {
         NavigationStack {
@@ -51,6 +52,8 @@ struct ProfileView: View {
 
                 Section("外观") {
                     Picker("阅读主题", selection: $themeId) {
+                        Label("跟随系统", systemImage: "circle.lefthalf.filled")
+                            .tag(ReadingTheme.autoId)
                         ForEach(ReadingTheme.all) { item in
                             Text(item.name).tag(item.id)
                         }

@@ -26,6 +26,18 @@ struct ReadingTheme: Identifiable, Hashable, Sendable {
     static func named(_ id: String) -> ReadingTheme {
         all.first { $0.id == id } ?? all[0]
     }
+
+    static let autoId = "auto"
+    static var autoLightId: String {
+        UserDefaults.standard.string(forKey: "autoLightThemeId") ?? "xuanzhi"
+    }
+    static var autoDarkId: String {
+        UserDefaults.standard.string(forKey: "autoDarkThemeId") ?? "moye"
+    }
+    static func resolved(_ id: String, dark: Bool) -> ReadingTheme {
+        guard id == autoId else { return named(id) }
+        return named(dark ? autoDarkId : autoLightId)
+    }
 }
 
 extension Color {
