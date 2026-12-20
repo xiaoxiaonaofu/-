@@ -325,6 +325,7 @@ struct SourceImportView: View {
     @State private var cellularWarning = false
     @State private var lastProgressAt = Date.now
     @State private var stalledHint = false
+    @State private var lastTotalProgress: Double = 0
 
     enum Phase: Equatable {
         case idle
@@ -381,11 +382,6 @@ struct SourceImportView: View {
                 if phase != .idle {
                     Section("进度") {
                         progressRow
-                        if stalledHint, phase.busy {
-                            Label("15 秒无进度，网络可能很慢，可继续等或取消重试",
-                                  systemImage: "clock.badge.exclamationmark")
-                                .font(.caption).foregroundStyle(.orange)
-                        }
                     }
                 }
             }
@@ -423,6 +419,9 @@ struct SourceImportView: View {
             .onChange(of: phase) { _, _ in
                 lastProgressAt = .now
                 stalledHint = false
+                if phase.busy || isDonePhase {
+                    lastTotalProgress = max(lastTotalProgress, computedTotalProgress)
+                }
             }
             .task {
                 while !Task.isCancelled {
@@ -436,49 +435,111 @@ struct SourceImportView: View {
         }
     }
 
+    private var isDonePhase: Bool {
+        if case .done = phase { return true }
+        return false
+    }
+
+    /// 总进度加权：下载 0–0.60 / 解析 0.60–0.75 / 写入 0.75–1.00，单调不回退。
+    private var computedTotalProgress: Double {
+        switch phase {
+        case .idle: return 0
+        case .downloading(let received, let total):
+            if total > 0 {
+                return 0.60 * min(1, Double(received) / Double(total))
+            }
+            // 拿不到总长度：按 0.5 封顶缓动
+            let mb = Double(received) / 1_048_576
+            return 0.5 * (mb / (mb + 5))
+        case .parsing: return 0.62
+        case .writing(let done, let total):
+            return 0.75 + 0.25 * Double(done) / Double(max(total, 1))
+        case .done: return 1
+        case .failed: return lastTotalProgress
+        }
+    }
+
+    private var totalProgress: Double {
+        max(lastTotalProgress, computedTotalProgress)
+    }
+
+    private var progressDetailText: String {
+        let pct = Int((totalProgress * 100).rounded())
+        switch phase {
+        case .idle: return ""
+        case .downloading(let received, let total):
+            let detail = total > 0
+                ? "下载 \(byteText(received)) / \(byteText(total))"
+                : "下载 \(byteText(received))"
+            return "总 \(pct)% · \(detail)\(stalledHint ? " · 网络较慢，仍在等待…" : "")"
+        case .parsing:
+            return "总 \(pct)% · 正在解析…"
+        case .writing(let done, let total):
+            return "总 \(pct)% · 写入 \(done)/\(total)"
+        case .done(let message):
+            return "总 100% · \(message)"
+        case .failed(let message):
+            return "总 \(pct)% · \(message)"
+        }
+    }
+
+    /// 单行固定布局：文字行 + 进度条行，高度恒定，原位刷新不跳动。
     @ViewBuilder
     private var progressRow: some View {
-        switch phase {
-        case .idle:
-            EmptyView()
-        case .downloading(let received, let total):
-            VStack(alignment: .leading, spacing: 6) {
-                Text("① 下载中 \(byteText(received))\(total > 0 ? " / \(byteText(total))" : "")")
-                if total > 0 {
-                    ProgressView(value: Double(received), total: Double(total))
-                } else {
-                    ProgressView()
-                }
-            }
-        case .parsing:
-            HStack(spacing: 10) {
-                ProgressView()
-                Text("② 解析中…")
-            }
-        case .writing(let done, let total):
-            VStack(alignment: .leading, spacing: 6) {
-                Text("③ 写入 \(done) / \(total)")
-                ProgressView(value: Double(done), total: Double(max(total, 1)))
-            }
-        case .done(let message):
-            Label(message, systemImage: "checkmark.circle.fill")
-                .foregroundStyle(.green)
-        case .failed(let message):
+        if phase != .idle {
             VStack(alignment: .leading, spacing: 8) {
-                Label(message, systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.orange)
-                if lastURL != nil || lastData != nil {
-                    Button("重试") {
-                        if let lastURL {
-                            urlText = lastURL
-                            startURLImport()
-                        } else if let lastData {
-                            startDataImport(lastData)
+                Text(progressDetailText)
+                    .font(.subheadline)
+                    .monospacedDigit()
+                    .contentTransition(.numericText())
+                    .lineLimit(2)
+                    .frame(height: 40, alignment: .topLeading)
+                    .foregroundStyle(progressTextColor)
+                HStack(spacing: 12) {
+                    ProgressView(value: totalProgress)
+                        .tint(progressBarColor)
+                    if phase.busy {
+                        Button("取消") {
+                            importTask?.cancel()
+                            phase = .failed("已取消")
                         }
+                        .buttonStyle(ImportPressStyle())
+                        .frame(width: 56)
+                    } else if case .failed = phase, lastURL != nil || lastData != nil {
+                        Button("重试") {
+                            lastTotalProgress = 0
+                            if let lastURL {
+                                urlText = lastURL
+                                startURLImport()
+                            } else if let lastData {
+                                startDataImport(lastData)
+                            }
+                        }
+                        .buttonStyle(ImportPressStyle())
+                        .frame(width: 56)
+                    } else {
+                        Color.clear.frame(width: 56, height: 1)
                     }
-                    .buttonStyle(ImportPressStyle())
                 }
+                .frame(height: 28)
             }
+            .animation(.easeInOut(duration: 0.2), value: totalProgress)
+        }
+    }
+
+    private var progressBarColor: Color {
+        switch phase {
+        case .done: return .green
+        case .failed: return .red
+        default: return .accentColor
+        }
+    }
+
+    private var progressTextColor: Color {
+        switch phase {
+        case .done: return .green
+        case .failed: return .red
+        default: return .primary
         }
     }
 
@@ -510,6 +571,7 @@ struct SourceImportView: View {
         guard URL(string: link) != nil else { return }
         lastURL = link
         lastData = nil
+        lastTotalProgress = 0
         phase = .downloading(received: 0, total: 0)
         importTask?.cancel()
         importTask = Task { @MainActor in
@@ -538,6 +600,7 @@ struct SourceImportView: View {
     private func startDataImport(_ data: Data) {
         lastData = data
         lastURL = nil
+        lastTotalProgress = 0
         importTask?.cancel()
         importTask = Task { @MainActor in
             await parseAndWrite(data)
@@ -611,7 +674,7 @@ struct SourceImportView: View {
         }
         try? context.save()
         let skippedTotal = outcome.duplicates + outcome.skipped
-        let message = "④ 导入 \(imported - updated) / 更新 \(updated) / 跳过 \(skippedTotal)"
+        let message = "导入 \(imported - updated) / 更新 \(updated) / 跳过 \(skippedTotal)"
         phase = .done(message)
         onDone?(message)
     }
