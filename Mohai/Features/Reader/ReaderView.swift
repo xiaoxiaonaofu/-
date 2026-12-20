@@ -343,39 +343,7 @@ struct ReaderView: View {
             }
         }
         .onReceive(Timer.publish(every: 1, on: .main, in: .common)
-            .autoconnect()) { _ in
-            if entryReady, scenePhase == .active,
-               Date.now.timeIntervalSince(lastPageTurnAt) < 180 {
-                statSeconds += 1
-            }
-            if volumeKeyPaging, entryReady, !showMenu {
-                let v = AVAudioSession.sharedInstance().outputVolume
-                if !volumeBaselineReady {
-                    volumeBaselineReady = true   // B18 首 tick 只同步基线
-                } else if !(ttsEngine?.isPlaying ?? false) {
-                    if v > lastVolume + 0.01 { animatedTurn(-1) }
-                    else if v < lastVolume - 0.01 { animatedTurn(1) }
-                }
-                lastVolume = v
-            }
-            if autoScroll, entryReady, !showMenu, scenePhase == .active,
-               !(ttsEngine?.isPlaying ?? false) {
-                if pageMode == "scroll" {
-                    if let tv = TTSHighlight.textView, tv.isScrollEnabled,
-                       !tv.isDragging, !tv.isDecelerating {
-                        tv.setContentOffset(
-                            CGPoint(x: 0, y: tv.contentOffset.y + 36),
-                            animated: true)
-                    }
-                } else {
-                    autoScrollTick += 1
-                    if autoScrollTick >= 8 {
-                        autoScrollTick = 0
-                        animatedTurn(1)
-                    }
-                }
-            }
-        }
+            .autoconnect()) { _ in handleSecondTick() }
         .onChange(of: pageIndex) { _, new in
             scheduleSaveProgress()
             lastPageTurnAt = .now
@@ -401,22 +369,7 @@ struct ReaderView: View {
             refreshProcessedBody(keepProgress: true)
             repaginate(size: lastSize, keepProgress: true)
         }
-        .onChange(of: chapterIndex) { _, _ in flushStats();
-            pages = []
-            processedBody = ""
-            scrollAttributed = NSAttributedString()
-            paginateFailed = false
-            pageIndex = 0
-            scrollProgress = scrollInitial
-            book.chapterOffset = 0
-            loadError = nil
-            lastChapterChange = .now
-            saveProgress()
-            refreshProcessedBody()
-            repaginate(size: lastSize)
-            loadCurrentChapter()
-            preloadNextChapters()
-        }
+        .onChange(of: chapterIndex) { _, _ in handleChapterChange() }
         .onChange(of: showMenu) { _, v in
             guard !isTransitioning else { return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
@@ -484,20 +437,7 @@ struct ReaderView: View {
         .onChange(of: ttsEngine?.currentParagraph) { _, _ in
             updateTTSHighlight()
         }
-        .onChange(of: contentRevision) { _, _ in
-            // B15 规则/字体变化重建正文后按当前段比例重启 TTS
-            if showTTSBar, let engine = ttsEngine, engine.isPlaying,
-               !processedBody.isEmpty {
-                let ratio = engine.paragraphs.isEmpty ? 0
-                    : Double(engine.currentParagraph)
-                        / Double(engine.paragraphs.count)
-                pendingTTSRestart = false
-                engine.start(text: processedBody, book: book.title,
-                             chapter: chapterTitle)
-                let idx = Int(ratio * Double(max(0, engine.paragraphs.count - 1)))
-                if idx > 0 { engine.jump(to: idx) }
-            }
-        }
+        .onChange(of: contentRevision) { _, _ in handleContentRevisionChange() }
         .overlay {
             if !showMenu, entryReady { EdgeTouchBlocker() }
         }
@@ -516,6 +456,73 @@ struct ReaderView: View {
     /// 旧版 @Query 全量 fetch，缓存全本的书（上千章带正文）在 push
     /// 转场期间同步物化，主线程被占满表现为点继续阅读卡死。
     /// 看门狗最多三次 5s/10s/20s；排出页即取消后续检查。
+    private func handleSecondTick() {
+        if entryReady, scenePhase == .active,
+           Date.now.timeIntervalSince(lastPageTurnAt) < 180 {
+            statSeconds += 1
+        }
+        if volumeKeyPaging, entryReady, !showMenu {
+            let v = AVAudioSession.sharedInstance().outputVolume
+            if !volumeBaselineReady {
+                volumeBaselineReady = true
+            } else if !(ttsEngine?.isPlaying ?? false) {
+                if v > lastVolume + 0.01 { animatedTurn(-1) }
+                else if v < lastVolume - 0.01 { animatedTurn(1) }
+            }
+            lastVolume = v
+        }
+        if autoScroll, entryReady, !showMenu, scenePhase == .active,
+           !(ttsEngine?.isPlaying ?? false) {
+            if pageMode == "scroll" {
+                if let tv = TTSHighlight.textView, tv.isScrollEnabled,
+                   !tv.isDragging, !tv.isDecelerating {
+                    tv.setContentOffset(
+                        CGPoint(x: 0, y: tv.contentOffset.y + 36),
+                        animated: true)
+                }
+            } else {
+                autoScrollTick += 1
+                if autoScrollTick >= 8 {
+                    autoScrollTick = 0
+                    animatedTurn(1)
+                }
+            }
+        }
+    }
+
+    private func handleChapterChange() {
+        flushStats()
+        if showTTSBar { tts.stop(); pendingTTSRestart = true }
+        pages = []
+        processedBody = ""
+        scrollAttributed = NSAttributedString()
+        paginateFailed = false
+        pageIndex = 0
+        scrollProgress = scrollInitial
+        book.chapterOffset = 0
+        loadError = nil
+        lastChapterChange = .now
+        saveProgress()
+        refreshProcessedBody()
+        repaginate(size: lastSize)
+        loadCurrentChapter()
+        preloadNextChapters()
+    }
+
+    private func handleContentRevisionChange() {
+        if showTTSBar, let engine = ttsEngine, engine.isPlaying,
+           !processedBody.isEmpty {
+            let ratio = engine.paragraphs.isEmpty ? 0
+                : Double(engine.currentParagraph)
+                    / Double(engine.paragraphs.count)
+            pendingTTSRestart = false
+            engine.start(text: processedBody, book: book.title,
+                         chapter: chapterTitle)
+            let idx = Int(ratio * Double(max(0, engine.paragraphs.count - 1)))
+            if idx > 0 { engine.jump(to: idx) }
+        }
+    }
+
     private func startReaderWatchdog() {
         Task { @MainActor in
             let steps: [(Int, Double)] = [(1, 5), (2, 5), (3, 10)]
