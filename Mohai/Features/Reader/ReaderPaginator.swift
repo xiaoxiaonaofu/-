@@ -25,20 +25,21 @@ struct ReaderTypography: Equatable {
         self.fontWeight = fontWeight
         self.customFontName = customFontName
         let weight = UIFont.Weight(rawValue: -0.4 + fontWeight)
-        if customFontName == "sans" {
-            font = UIFont.systemFont(ofSize: fontSize, weight: weight)
-        } else if !customFontName.isEmpty,
-                  let custom = UIFont(name: customFontName, size: fontSize) {
-            font = custom
+        // "" / "sans" = 系统黑体；中文没有 SF Serif，旧版 withDesign(.serif)
+        // 实际回退苹方，这里直接用系统字体，观感不变、语义诚实。
+        // 具名字体加载失败时同样落回系统字体（选项层已保证只列可用字体）。
+        let custom = customFontName.isEmpty || customFontName == "sans"
+            ? nil : UIFont(name: customFontName, size: fontSize)
+        font = custom ?? UIFont.systemFont(ofSize: fontSize, weight: weight)
+        // 标题跟随正文字体：同族加粗；TTF 无粗体变体时用 trait 合成，
+        // 不再永远用系统黑体，避免「选了楷体标题还是苹方」。
+        if let custom {
+            let boldDesc = custom.fontDescriptor.withSymbolicTraits(.traitBold)
+                ?? custom.fontDescriptor
+            titleFont = UIFont(descriptor: boldDesc, size: fontSize + 6)
         } else {
-            let base = UIFont.systemFont(ofSize: fontSize, weight: weight)
-            font = base.fontDescriptor.withDesign(.serif)
-                .map { UIFont(descriptor: $0, size: fontSize) } ?? base
+            titleFont = UIFont.systemFont(ofSize: fontSize + 6, weight: .bold)
         }
-        titleFont = UIFont.systemFont(ofSize: fontSize + 6, weight: .bold)
-            .fontDescriptor.withDesign(.serif)
-            .map { UIFont(descriptor: $0, size: fontSize + 6) }
-            ?? UIFont.systemFont(ofSize: fontSize + 6, weight: .bold)
     }
 
     static func == (l: ReaderTypography, r: ReaderTypography) -> Bool {

@@ -241,10 +241,12 @@ struct ReaderView: View {
                 }
             }
             .onChange(of: geometry.size) { _, size in
-                guard !isTransitioning else { return }
+                // 转场期间也要记录尺寸，只跳过重排；
+                // 否则转场结束后尺寸不再变化，永远没人触发首次分页 → 白屏卡死。
                 let widthChanged = abs(size.width - lastSize.width) > 2
                 let heightJumped = abs(size.height - lastSize.height) > 100
                 lastSize = size
+                guard !isTransitioning else { return }
                 guard widthChanged || heightJumped else { return }
                 repaginate(size: size)
             }
@@ -331,10 +333,24 @@ struct ReaderView: View {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
                 isTransitioning = false
                 statusBarHiddenState = !showMenu
-                if lastSize.width > 0 { repaginate(size: lastSize) }
+                // 无论转场期间有没有量到尺寸，这里都必须触发一次首排；
+                // 量不到就用屏幕尺寸兜底（repaginate 内部还会再扣边距）。
+                let size = lastSize.width > 0 ? lastSize
+                    : CGSize(width: UIScreen.main.bounds.width,
+                             height: UIScreen.main.bounds.height - 120)
+                repaginate(size: size)
             }
             refreshProcessedBody()
             Self.registerImportedFonts()
+            // 旧版遗留值归一化：sans / 苹方 与「系统黑体」是同一效果
+            if customFontName == "sans" || customFontName == "PingFangSC-Regular" {
+                customFontName = ""
+            }
+            // 存的字体本机加载不了（导入文件被删等）→ 回系统字体，不静默假显示
+            if !customFontName.isEmpty,
+               UIFont(name: customFontName, size: 17) == nil {
+                customFontName = ""
+            }
             originalBrightness = UIScreen.main.brightness
             if brightness >= 0 { UIScreen.main.brightness = brightness }
             lastChapterChange = .now
@@ -342,8 +358,16 @@ struct ReaderView: View {
             preloadNextChapters()
             Task { @MainActor in
                 try? await Task.sleep(for: .seconds(5))
-                if contentState != .ready, pages.isEmpty {
-                    loadTimedOut = true
+                if pages.isEmpty {
+                    if contentState != .ready {
+                        loadTimedOut = true
+                    } else {
+                        // 正文已缓存却没排出页：兜底再排一次，绝不留白屏
+                        let size = lastSize.width > 0 ? lastSize
+                            : CGSize(width: UIScreen.main.bounds.width,
+                                     height: UIScreen.main.bounds.height - 120)
+                        repaginate(size: size)
+                    }
                 }
             }
         }
@@ -605,11 +629,11 @@ struct ReaderView: View {
 
     /// 拿到实测尺寸后若与当前分页尺寸差 > 1pt，按实测重排一次。
     private func handleMeasure(_ size: CGSize) {
-        guard !isTransitioning else { return }
         guard size.width > 60, size.height > 60 else { return }
         let diff = max(abs(size.width - measuredTextSize.width),
                        abs(size.height - measuredTextSize.height))
-        measuredTextSize = size
+        measuredTextSize = size          // 转场期间也记录，只跳过重排
+        guard !isTransitioning else { return }
         if diff > 1, lastSize.width > 0 {
             repaginate(size: lastSize, keepProgress: true)
         }
@@ -1480,15 +1504,32 @@ struct ReaderView: View {
                         }
                         Section("字体") {
                             Picker("字体", selection: $customFontName) {
-                                Text("系统衬线（宋体风）").tag("")
-                                Text("系统黑体").tag("sans")
-                                Text("苹方").tag("PingFangSC-Regular")
-                                Text("楷体").tag("KaitiSC-Regular")
+                                Text("系统黑体").tag("")
+                                if UIFont(name: "SongtiSC-Regular", size: 17) != nil {
+                                    Text("宋体")
+                                        .font(.custom("SongtiSC-Regular", size: 17))
+                                        .tag("SongtiSC-Regular")
+                                }
+                                if UIFont(name: "KaitiSC-Regular", size: 17) != nil {
+                                    Text("楷体")
+                                        .font(.custom("KaitiSC-Regular", size: 17))
+                                        .tag("KaitiSC-Regular")
+                                }
+                                if UIFont(name: "LXGWWenKai-Regular", size: 17) != nil {
+                                    Text("霞鹜文楷")
+                                        .font(.custom("LXGWWenKai-Regular", size: 17))
+                                        .tag("LXGWWenKai-Regular")
+                                }
                                 ForEach(importedFontNames, id: \.self) { name in
-                                    Text(name).tag(name)
+                                    Text(name)
+                                        .font(.custom(name, size: 17))
+                                        .tag(name)
                                 }
                             }
                             Button("导入字体") { showFontImporter = true }
+                            Text("选项按本机实际可用字体列出，名字即用该字体渲染；标题跟随正文字体。")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
                         }
                         Section {
                             Button("恢复默认排版") {
@@ -1524,6 +1565,8 @@ struct ReaderView: View {
     }
 
     /// 已导入字体的 PostScript 名（Documents/Fonts 里收集）。
+    /// 必须取 PostScript 名而不是家族名：UIFont(name:) 只认前者，
+    /// 旧版取 kCTFontNameAttribute（家族名）导致导入后必然回退系统字体。
     private var importedFontNames: [String] {
         let directory = FileManager.default.urls(
             for: .documentDirectory, in: .userDomainMask)[0]
@@ -1535,11 +1578,11 @@ struct ReaderView: View {
             guard let descriptors = CTFontManagerCreateFontDescriptorsFromURL(
                 file as CFURL) as? [CTFontDescriptor] else { continue }
             for descriptor in descriptors {
-                if let name = CTFontDescriptorCopyAttribute(
-                    descriptor, kCTFontNameAttribute) as? String,
-                   !names.contains(name) {
-                    names.append(name)
-                }
+                guard let name = CTFontDescriptorCopyAttribute(
+                    descriptor, kCTFontPostScriptNameAttribute) as? String,
+                      UIFont(name: name, size: 17) != nil,
+                      !names.contains(name) else { continue }
+                names.append(name)
             }
         }
         return names
@@ -1577,11 +1620,18 @@ struct ReaderView: View {
         CTFontManagerRegisterFontsForURL(destination as CFURL, .process, &error)
         if let descriptors = CTFontManagerCreateFontDescriptorsFromURL(destination as CFURL)
             as? [UIFontDescriptor],
-           let name = descriptors.first?.postscriptName {
+           let name = descriptors.first?.postscriptName,
+           UIFont(name: name, size: 17) != nil {
+            // 中文字形检查：没有汉字的字体照样能选，但必须明说
+            let ctFont = CTFontCreateWithName(name as CFString, 17, nil)
+            var chars: [UniChar] = Array("墨海阅读".utf16)
+            var glyphs = [CGGlyph](repeating: 0, count: chars.count)
+            let hasCJK = CTFontGetGlyphsForCharacters(ctFont, &chars, &glyphs, chars.count)
             customFontName = name
-            showToast("已启用字体 \(name)")
+            showToast(hasCJK ? "已启用字体 \(name)"
+                             : "已启用 \(name)，但它不含中文字形，正文可能显示为方框")
         } else {
-            showToast("字体已导入，但没读到字体名")
+            showToast("这个文件不是可用字体（支持 ttf / otf）")
         }
     }
 }

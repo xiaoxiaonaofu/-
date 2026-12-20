@@ -16,6 +16,11 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Assemble bundled font (split for push size limit)
+        run: |
+          mkdir -p Mohai/Resources/Fonts
+          cat font-parts/part-* > Mohai/Resources/Fonts/LXGWWenKai-Regular.ttf
+          ls -la Mohai/Resources/Fonts/
       - name: Show Xcode version
         run: xcodebuild -version
       - name: Run unit tests
