@@ -80,15 +80,12 @@ struct ReaderView: View {
     @State private var showTOC = false
     @State private var showSwitchSource = false
     @State private var showSettings = false
-    @StateObject private var dragState = ReaderDragState()
+    @StateObject private var turn = ReaderTurnEngine()
     @State private var lastVolume: Float = AVAudioSession.sharedInstance().outputVolume
     @State private var autoScrollTick = 0
     @State private var scrollOverscrollSince: Date?
     @State private var pendingTTSRestart = false
     @State private var volumeBaselineReady = false
-    @State private var turnLockedUntil = Date.distantPast // 兼容保留
-    @State private var isTurning = false
-    @State private var tapQueue: [Int] = []
     @State private var lastTapTurnAt = Date.distantPast
     @State private var scrollProgress = 0.0
     @State private var annotateText: String?
@@ -450,6 +447,18 @@ struct ReaderView: View {
             updateTTSHighlight()
         }
         .onChange(of: contentRevision) { _, _ in handleContentRevisionChange() }
+        // v1.1 状态机落页消费：commit 后清 pending 并播放排队中的下一次。
+        .onChange(of: turn.pendingDelta) { _, d in
+            guard let d else { return }
+            turnPage(d)
+            turn.pendingDelta = nil
+            turn.drainNext()
+        }
+        .onChange(of: pageIndex) { _, _ in syncTurnEngine() }
+        .onChange(of: pageMode) { _, _ in syncTurnEngine() }
+        .onChange(of: pages.count) { _, _ in syncTurnEngine() }
+        .onChange(of: lastSize) { _, _ in syncTurnEngine() }
+        .onAppear { syncTurnEngine() }
         .overlay {
             if warmLight {
                 Color.orange.opacity(0.10).ignoresSafeArea()
@@ -514,7 +523,7 @@ struct ReaderView: View {
         flushStats()
         if showTTSBar { tts.stop(); pendingTTSRestart = true }
         pages = []
-        dragState.offset = 0; isTurning = false; tapQueue = []
+        turn.reset()
         processedBody = ""
         scrollAttributed = NSAttributedString()
         paginateFailed = false
@@ -782,7 +791,7 @@ struct ReaderView: View {
                     .id(pageIndex)
                     .transition(.opacity)
                     .gesture(DragGesture(minimumDistance: 12).onEnded { v in
-                        guard !isTurning else { return }
+                        guard !turn.isTurning else { return }
                         if v.translation.width < -60 { animatedTurn(1) }
                         else if v.translation.width > 60 { animatedTurn(-1) }
                     })
@@ -792,7 +801,7 @@ struct ReaderView: View {
                            isSlide: pageMode == "slide", size: size,
                            background: theme.background, insets: insets,
                            tapMode: tapMode, contentRevision: contentRevision,
-                           dragState: dragState,
+                           engine: turn,
                            onSelection: handleSelection,
                            onEdgeTap: handleEdgeTap,
                            onMeasure: handleMeasure,
@@ -975,70 +984,25 @@ struct ReaderView: View {
         }
     }
 
-    /// v1.0 覆盖/平移：跟手拖动，松手 settle 0.32s 落页，settle 期忽略新 drag。
+    /// v1.1 覆盖/平移跟手：委托统一状态机（与单击同一条 settle 通道）。
     private func handleCoverDrag(_ x: CGFloat, velocity: CGFloat = 0, ended: Bool, width: CGFloat) {
-        guard !showMenu, !isTurning else { return }
-        if !ended {
-            var t = Transaction(); t.animation = nil
-            withTransaction(t) { dragState.offset = x }
-            return
-        }
-        let goNext = x < -70 || (x < -20 && velocity < -500)
-        let goPrev = x > 70 || (x > 20 && velocity > 500)
-        if goNext || goPrev {
-            settleTurn(goNext ? 1 : -1, width: width)
-        } else {
-            withAnimation(Motion.turn) { dragState.offset = 0 }
-        }
+        guard !showMenu else { return }
+        turn.drag(x, velocity: velocity, ended: ended)
     }
 
-    /// settle：整页滑出到 ±width 后落页复位；期间 isTurning 锁 drag，tap 入队。
-    private func settleTurn(_ delta: Int, width: CGFloat) {
-        guard !isTurning else { enqueueTap(delta); return }
-        guard pages.indices.contains(pageIndex + delta) else {
-            turnPage(delta); return
-        }
-        isTurning = true
-        withAnimation(Motion.turn) {
-            dragState.offset = delta > 0 ? -width : width
-        } completion: {
-            turnPage(delta)
-            var t = Transaction(); t.animation = nil
-            withTransaction(t) { dragState.offset = 0 }
-            isTurning = false
-            drainTapQueue(width: width)
-        }
-    }
-
-    private func enqueueTap(_ delta: Int) {
-        if tapQueue.count < 2 { tapQueue.append(delta) }
-    }
-    private func drainTapQueue(width: CGFloat) {
-        guard !tapQueue.isEmpty else { return }
-        let delta = tapQueue.removeFirst()
-        if pageMode == "cover" || pageMode == "slide" {
-            settleTurn(delta, width: width)
-        } else { animatedTurn(delta) }
-    }
-
-    /// 单击翻页：settle 期入队（≤2）顺序播放，不丢不叠。
+    /// v1.1 单击/音量/自动滚动统一入口：与松手 settle 同通道、同时长。
     private func animatedTurn(_ delta: Int) {
         guard Date.now.timeIntervalSince(lastTapTurnAt) > 0.05 else { return }
         lastTapTurnAt = .now
-        if isTurning { enqueueTap(delta); return }
-        let width = lastSize.width > 0 ? lastSize.width : 390
-        if pageMode == "cover" || pageMode == "slide" {
-            settleTurn(delta, width: width)
-        } else if pageMode == "fade" || pageMode == "curl" {
-            isTurning = true
-            turnPage(delta)
-            DispatchQueue.main.asyncAfter(deadline: .now() + (pageMode == "fade" ? 0.28 : 0.5)) {
-                isTurning = false
-                drainTapQueue(width: width)
-            }
-        } else {
-            turnPage(delta)
-        }
+        turn.request(delta)
+    }
+
+    /// 同步状态机上下文（非 Published 字段，body/onChange 内赋值安全）。
+    private func syncTurnEngine() {
+        turn.width = lastSize.width > 0 ? lastSize.width : 390
+        turn.mode = pageMode
+        turn.pageIndex = pageIndex
+        turn.pageCount = pages.count
     }
 
     private func flushStats() {
@@ -2132,11 +2096,8 @@ struct HUDPlacementPreview: View {
     }
 }
 
-// MARK: 拖动状态隔离：每帧 offset 只重算 CoverPager 子树，
-// 不触发 ReaderView 全树 body（菜单/HUD/玻璃不重绘）。
-final class ReaderDragState: ObservableObject {
-    @Published var offset: CGFloat = 0
-}
+// MARK: v1.1 拖动/翻页状态机隔离：ReaderTurnEngine（ReaderTurnEngine.swift）持有
+// offset/isTurning/queue，每帧只重算 CoverPager 子树，不触发 ReaderView 全树 body。
 struct CoverPagerView: View {
     let pages: [NSAttributedString]
     let pageIndex: Int
@@ -2146,7 +2107,7 @@ struct CoverPagerView: View {
     let insets: EdgeInsets
     let tapMode: String
     let contentRevision: Int
-    @ObservedObject var dragState: ReaderDragState
+    @ObservedObject var engine: ReaderTurnEngine
     var onSelection: ((ReaderSelectionAction, String) -> Void)? = nil
     var onEdgeTap: ((Int) -> Void)? = nil
     var onMeasure: ((CGSize) -> Void)? = nil
@@ -2154,12 +2115,12 @@ struct CoverPagerView: View {
     var body: some View {
         ZStack {
             // v1.0-2 垫页只渲染目标页：左滑垫 next、右滑垫 prev、静止不垫。
-            if dragState.offset < 0, pages.indices.contains(pageIndex + 1) {
+            if engine.offset < 0, pages.indices.contains(pageIndex + 1) {
                 underlay(pageIndex + 1)
-                    .offset(x: isSlide ? size.width + dragState.offset : 0)
-            } else if dragState.offset > 0, pages.indices.contains(pageIndex - 1) {
+                    .offset(x: isSlide ? size.width + engine.offset : 0)
+            } else if engine.offset > 0, pages.indices.contains(pageIndex - 1) {
                 underlay(pageIndex - 1)
-                    .offset(x: isSlide ? dragState.offset - size.width : 0)
+                    .offset(x: isSlide ? engine.offset - size.width : 0)
             }
             if pages.indices.contains(pageIndex) {
                 ReaderPageView(attributedText: pages[pageIndex],
@@ -2168,7 +2129,7 @@ struct CoverPagerView: View {
                                contentInsets: insets, tapMode: tapMode,
                                onPageDrag: onPageDrag,
                                revision: contentRevision ^ pageIndex)
-                    .offset(x: dragState.offset)
+                    .offset(x: engine.offset)
                     .id("cur-\(pageIndex)")
             }
         }

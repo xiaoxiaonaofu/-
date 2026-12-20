@@ -388,6 +388,9 @@ struct BookDetailView: View {
     @State private var showCoverSearch = false
     @State private var exportURL: URL?
     @State private var exportError: String?
+    // v1.1 读书页→详情 侧滑返回门控：转场中详情整体模糊+不可点，返回钮禁用。
+    @State private var popProgress: Double = 1
+    @Environment(\.dismiss) private var dismiss
     private var theme: ReadingTheme { ReadingTheme.resolved(themeId, dark: colorScheme == .dark) }
 
     var body: some View {
@@ -510,6 +513,19 @@ struct BookDetailView: View {
             .frame(maxWidth: .infinity)
         }
         .background(theme.background)
+        .blur(radius: 18 * (1 - popProgress))
+        .allowsHitTesting(popProgress >= 1)
+        .background(PopProgressProbe(progress: $popProgress))
+        .navigationBarBackButtonHidden(true)
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Button { dismiss() } label: {
+                    Image(systemName: "chevron.left")
+                }
+                .disabled(popProgress < 1)
+                .accessibilityLabel("返回书架")
+            }
+        }
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showCoverSearch) { CoverSearchView(book: book) }
         .navigationDestination(isPresented: $showReader) {
