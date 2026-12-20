@@ -347,8 +347,9 @@ struct ReaderView: View {
                 customFontName = ""
             }
             // 存的字体本机加载不了（导入文件被删等）→ 回系统字体，不静默假显示
-            if !customFontName.isEmpty,
-               UIFont(name: customFontName, size: 17) == nil {
+            let storedFont: UIFont? = customFontName.isEmpty
+                ? nil : UIFont(name: customFontName, size: 17)
+            if !customFontName.isEmpty, storedFont == nil {
                 customFontName = ""
             }
             originalBrightness = UIScreen.main.brightness
@@ -1578,8 +1579,8 @@ struct ReaderView: View {
             guard let descriptors = CTFontManagerCreateFontDescriptorsFromURL(
                 file as CFURL) as? [CTFontDescriptor] else { continue }
             for descriptor in descriptors {
-                guard let name = CTFontDescriptorCopyAttribute(
-                    descriptor, kCTFontPostScriptNameAttribute) as? String,
+                let ctFont = CTFontCreateWithFontDescriptor(descriptor, 17, nil)
+                guard let name = CTFontCopyPostScriptName(ctFont) as String?,
                       UIFont(name: name, size: 17) != nil,
                       !names.contains(name) else { continue }
                 names.append(name)
