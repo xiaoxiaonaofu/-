@@ -246,7 +246,9 @@ struct ReaderView: View {
 
     var body: some View { AnyView(readerBody) }
 
-    private var readerBody: some View {
+    private var readerStage1: AnyView { AnyView(readerStage1Content) }
+
+    private var readerStage1Content: some View {
         GeometryReader { geometry in
             ZStack(alignment: .bottom) {
                 theme.background.ignoresSafeArea()
@@ -407,6 +409,10 @@ struct ReaderView: View {
             flushStats()
             if showTTSBar { tts.stop() }
         }
+    }
+
+    private var readerBody: some View {
+        readerStage1
         .sheet(isPresented: $showSwitchSource) {
             SourceSwitchSheet(book: book) {
                 // B8 换源保进度：用 applySwitch 映射好的 chapterIndex/offset
