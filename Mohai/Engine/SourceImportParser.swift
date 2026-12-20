@@ -3,12 +3,13 @@ import Foundation
 /// 二维码/链接书源导入解析：JSON 直解、legado:// 取 src、http 下载。
 enum SourceImportParser {
     enum ImportError: LocalizedError {
-        case downloadFailed, invalidJSON, unrecognized
+        case downloadFailed, invalidJSON, unrecognized, tooLarge
         var errorDescription: String? {
             switch self {
             case .downloadFailed: return "链接下载失败"
             case .invalidJSON: return "不是有效的书源 JSON"
             case .unrecognized: return "二维码内容无法识别"
+            case .tooLarge: return "文件超过 50MB，已中止下载"
             }
         }
     }
@@ -34,20 +35,126 @@ enum SourceImportParser {
         throw ImportError.unrecognized
     }
 
-    private static func download(_ link: String) async throws -> [LegadoSource] {
+    /// 流式下载：请求超时 30s、资源超时 120s，超过 50MB 中止。
+    /// 旧版 2MB 上限会把 21MB 的 3907 条大包直接判失败。
+    static func downloadData(_ link: String,
+                             onProgress: (@Sendable (Int64, Int64) -> Void)? = nil)
+        async throws -> Data {
         guard let url = URL(string: link) else {
             throw ImportError.downloadFailed
         }
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 30
+        config.timeoutIntervalForResource = 120
+        let session = URLSession(configuration: config)
         var request = URLRequest(url: url)
-        request.timeoutInterval = 20
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
-              (response as? HTTPURLResponse).map({ $0.statusCode < 400 }) ?? true,
-              data.count <= 2 * 1024 * 1024 else {
+        request.timeoutInterval = 30
+        let (bytes, response) = try await session.bytes(for: request)
+        if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
             throw ImportError.downloadFailed
         }
+        let expected = response.expectedContentLength
+        var data = Data()
+        if expected > 0 { data.reserveCapacity(Int(min(expected, 50 * 1024 * 1024))) }
+        for try await byte in bytes {
+            data.append(byte)
+            if data.count > 50 * 1024 * 1024 {
+                throw ImportError.tooLarge
+            }
+            if data.count % 262144 == 0 {
+                onProgress?(Int64(data.count), expected)
+            }
+        }
+        onProgress?(Int64(data.count), expected)
+        return data
+    }
+
+    private static func download(_ link: String) async throws -> [LegadoSource] {
+        let data = try await downloadData(link)
         let text = String(data: data, encoding: .utf8)
             ?? LegadoEngine.decode(data)
         return try decode(text)
+    }
+
+    /// 容错：rule 字典 / 已知字符串字段里的非字符串值（数字、布尔、
+    /// 对象、数组）转成 JSON 字符串，不再整条丢弃。
+    static func sanitize(_ item: Any) -> Any {
+        guard var dict = item as? [String: Any] else { return item }
+        let stringFields = ["bookSourceUrl", "bookSourceName", "bookSourceGroup",
+                            "searchUrl", "exploreUrl", "header", "loginUrl", "jsLib"]
+        for key in stringFields {
+            if let v = dict[key], !(v is String), !(v is NSNull) {
+                dict[key] = jsonString(v)
+            }
+        }
+        for key in ["ruleSearch", "ruleBookInfo", "ruleToc",
+                    "ruleContent", "ruleExplore"] {
+            if var rule = dict[key] as? [String: Any] {
+                for (k, v) in rule where !(v is String) && !(v is NSNull) {
+                    rule[k] = jsonString(v)
+                }
+                dict[key] = rule
+            } else if let v = dict[key], !(v is NSNull) {
+                dict[key] = [String: String]()
+                _ = v
+            }
+        }
+        return dict
+    }
+
+    private static func jsonString(_ value: Any) -> String {
+        if let s = value as? String { return s }
+        if let n = value as? NSNumber { return n.stringValue }
+        if let data = try? JSONSerialization.data(withJSONObject: value),
+           let s = String(data: data, encoding: .utf8) { return s }
+        return String(describing: value)
+    }
+
+    struct ParsedItem: Sendable {
+        let source: LegadoSource
+        let raw: String
+    }
+    struct ParseOutcome: Sendable {
+        var items: [ParsedItem] = []
+        var skipped = 0
+        var duplicates = 0
+    }
+
+    /// 批量解析（调用方放 Task.detached 跑，不占主线程）。
+    static func parseData(_ data: Data) throws -> ParseOutcome {
+        let text = String(data: data, encoding: .utf8)
+            ?? LegadoEngine.decode(data)
+        guard let jsonData = text.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: jsonData)
+        else { throw ImportError.invalidJSON }
+        var rawItems: [Any] = []
+        if let array = obj as? [Any] {
+            rawItems = array
+        } else if let dict = obj as? [String: Any] {
+            rawItems = (dict["bookSources"] as? [Any]) ?? [dict]
+        }
+        var outcome = ParseOutcome()
+        var seen = Set<String>()
+        for item in rawItems {
+            let sanitized = sanitize(item)
+            guard let itemData = try? JSONSerialization.data(
+                    withJSONObject: sanitized),
+                  let source = try? JSONDecoder().decode(
+                    LegadoSource.self, from: itemData),
+                  !source.bookSourceUrl.isEmpty else {
+                outcome.skipped += 1
+                continue
+            }
+            guard seen.insert(source.bookSourceUrl).inserted else {
+                outcome.duplicates += 1
+                continue
+            }
+            outcome.items.append(ParsedItem(
+                source: source,
+                raw: String(data: itemData, encoding: .utf8) ?? "{}"))
+        }
+        if outcome.items.isEmpty { throw ImportError.invalidJSON }
+        return outcome
     }
 
     static func decode(_ text: String) throws -> [LegadoSource] {
@@ -68,8 +175,9 @@ enum SourceImportParser {
         var seen = Set<String>()
         var result: [LegadoSource] = []
         for item in items {
+            let sanitized = sanitize(item)
             guard let itemData = try? JSONSerialization.data(
-                    withJSONObject: item),
+                    withJSONObject: sanitized),
                   let source = try? JSONDecoder().decode(
                     LegadoSource.self, from: itemData) else {
                 print("[SourceImport] skip undecodable item")

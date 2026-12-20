@@ -2,6 +2,7 @@ import SwiftUI
 import SwiftData
 import UIKit
 import UniformTypeIdentifiers
+import Network
 
 struct SourceManagerView: View {
     @Environment(\.modelContext) private var context
@@ -288,14 +289,44 @@ struct SourceDetailView: View {
     }
 }
 
-/// 书源导入：JSON 文件 / URL / 剪贴板 / 深链（legado://import/booksource?src=）。
+/// 导入页按钮按压态：按下缩小+变淡，松手回弹。
+struct ImportPressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.97 : 1)
+            .opacity(configuration.isPressed ? 0.6 : 1)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+    }
+}
+
+/// 书源导入：JSON 文件 / URL / 剪贴板。四阶段进度（下载→解析→写入→完成），
+/// 可取消，失败分类+重试。解析在后台，写入分批让出主线程。
 struct SourceImportView: View {
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
     var onDone: ((String) -> Void)? = nil
     @State private var urlText = ""
     @State private var showFilePicker = false
-    @State private var errorMessage: String?
+    @State private var phase: Phase = .idle
+    @State private var importTask: Task<Void, Never>?
+    @State private var lastURL: String?
+    @State private var lastData: Data?
+    @State private var cellularWarning = false
+
+    enum Phase: Equatable {
+        case idle
+        case downloading(received: Int64, total: Int64)
+        case parsing
+        case writing(done: Int, total: Int)
+        case done(String)
+        case failed(String)
+        var busy: Bool {
+            switch self {
+            case .downloading, .parsing, .writing: return true
+            default: return false
+            }
+        }
+    }
 
     var body: some View {
         NavigationStack {
@@ -306,11 +337,15 @@ struct SourceImportView: View {
                     } label: {
                         Label("从 JSON 文件导入", systemImage: "doc.badge.plus")
                     }
+                    .buttonStyle(ImportPressStyle())
+                    .disabled(phase.busy)
                     Button {
                         importFromPasteboard()
                     } label: {
                         Label("从剪贴板导入", systemImage: "doc.on.clipboard")
                     }
+                    .buttonStyle(ImportPressStyle())
+                    .disabled(phase.busy)
                 } footer: {
                     Text("支持单个书源对象或书源数组，批量导入会自动分组。墨海不内置、不分发任何书源。")
                 }
@@ -320,22 +355,32 @@ struct SourceImportView: View {
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
                     Button("下载并导入") {
-                        Task { await importFromURL() }
+                        startURLImport()
                     }
-                    .disabled(URL(string: urlText) == nil)
+                    .buttonStyle(ImportPressStyle())
+                    .disabled(URL(string: urlText) == nil || phase.busy)
+                    if cellularWarning {
+                        Label("当前是蜂窝网络，大包可能耗流量",
+                              systemImage: "antenna.radiowaves.left.and.right")
+                            .font(.caption).foregroundStyle(.orange)
+                    }
                 }
-                if let errorMessage {
-                    Section {
-                        Label(errorMessage, systemImage: "exclamationmark.triangle")
-                            .foregroundStyle(.orange)
-                    }
+                if phase != .idle {
+                    Section("进度") { progressRow }
                 }
             }
             .navigationTitle("导入书源")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
+                    Button(phase.busy ? "取消导入" : "取消") {
+                        if phase.busy {
+                            importTask?.cancel()
+                            phase = .failed("已取消")
+                        } else {
+                            dismiss()
+                        }
+                    }
                 }
             }
             .fileImporter(isPresented: $showFilePicker,
@@ -345,89 +390,194 @@ struct SourceImportView: View {
                     let scoped = url.startAccessingSecurityScopedResource()
                     defer { if scoped { url.stopAccessingSecurityScopedResource() } }
                     if let data = try? Data(contentsOf: url) {
-                        importData(data)
+                        startDataImport(data)
                     } else {
-                        errorMessage = "文件读取失败"
+                        phase = .failed("文件读取失败")
                     }
                 case .failure(let error):
-                    errorMessage = error.localizedDescription
+                    phase = .failed(error.localizedDescription)
+                }
+            }
+            .onAppear { checkCellular() }
+        }
+    }
+
+    @ViewBuilder
+    private var progressRow: some View {
+        switch phase {
+        case .idle:
+            EmptyView()
+        case .downloading(let received, let total):
+            VStack(alignment: .leading, spacing: 6) {
+                Text("① 下载中 \(byteText(received))\(total > 0 ? " / \(byteText(total))" : "")")
+                if total > 0 {
+                    ProgressView(value: Double(received), total: Double(total))
+                } else {
+                    ProgressView()
+                }
+            }
+        case .parsing:
+            HStack(spacing: 10) {
+                ProgressView()
+                Text("② 解析中…")
+            }
+        case .writing(let done, let total):
+            VStack(alignment: .leading, spacing: 6) {
+                Text("③ 写入 \(done) / \(total)")
+                ProgressView(value: Double(done), total: Double(max(total, 1)))
+            }
+        case .done(let message):
+            Label(message, systemImage: "checkmark.circle.fill")
+                .foregroundStyle(.green)
+        case .failed(let message):
+            VStack(alignment: .leading, spacing: 8) {
+                Label(message, systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange)
+                if lastURL != nil || lastData != nil {
+                    Button("重试") {
+                        if let lastURL {
+                            urlText = lastURL
+                            startURLImport()
+                        } else if let lastData {
+                            startDataImport(lastData)
+                        }
+                    }
+                    .buttonStyle(ImportPressStyle())
                 }
             }
         }
     }
 
+    private func byteText(_ bytes: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
+
+    private func checkCellular() {
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { path in
+            let cellular = path.usesInterfaceType(.cellular)
+                && !path.usesInterfaceType(.wifi)
+            DispatchQueue.main.async { cellularWarning = cellular }
+            monitor.cancel()
+        }
+        monitor.start(queue: DispatchQueue(label: "mohai.path"))
+    }
+
     private func importFromPasteboard() {
         guard let text = UIPasteboard.general.string, !text.isEmpty else {
-            errorMessage = "剪贴板里没有内容"
+            phase = .failed("剪贴板里没有内容")
             return
         }
-        importData(Data(text.utf8))
+        startDataImport(Data(text.utf8))
     }
 
-    private func importFromURL() async {
-        guard let url = URL(string: urlText) else { return }
-        do {
-            let (data, _) = try await URLSession.shared.data(from: url)
-            importData(data)
-        } catch {
-            errorMessage = "下载失败：\(error.localizedDescription)"
-        }
-    }
-
-    /// 解析并落库：逐条解析，单条失败跳过计数，不整批失败；
-    /// rawJSON 存原始条目，未建模字段不丢。
-    private func importData(_ data: Data) {
-        guard let object = try? JSONSerialization.jsonObject(with: data) else {
-            errorMessage = "不是有效的 Legado 书源 JSON"
-            return
-        }
-        let items: [Any] = (object as? [Any]) ?? [object]
-        var imported = 0
-        var skipped = 0
-        var seen = Set<String>()
-        for item in items {
-            guard let itemData = try? JSONSerialization.data(withJSONObject: item),
-                  let source = try? JSONDecoder().decode(
-                      LegadoSource.self, from: itemData),
-                  !source.bookSourceUrl.isEmpty else {
-                skipped += 1
-                continue
+    private func startURLImport() {
+        let link = urlText.trimmingCharacters(in: .whitespaces)
+        guard URL(string: link) != nil else { return }
+        lastURL = link
+        lastData = nil
+        phase = .downloading(received: 0, total: 0)
+        importTask?.cancel()
+        importTask = Task { @MainActor in
+            do {
+                let data = try await SourceImportParser.downloadData(link) { received, total in
+                    Task { @MainActor in
+                        if case .downloading = phase {
+                            phase = .downloading(received: received, total: total)
+                        }
+                    }
+                }
+                try Task.checkCancellation()
+                await parseAndWrite(data)
+            } catch is CancellationError {
+                phase = .failed("已取消")
+            } catch let error as SourceImportParser.ImportError {
+                phase = .failed("下载失败：\(error.localizedDescription)")
+            } catch let error as URLError where error.code == .timedOut {
+                phase = .failed("下载超时（30 秒无响应），检查网络后重试")
+            } catch {
+                phase = .failed("下载失败：\(error.localizedDescription)")
             }
-            if seen.contains(source.bookSourceUrl) { skipped += 1; continue }
-            seen.insert(source.bookSourceUrl)
-            let raw = String(data: itemData, encoding: .utf8) ?? "{}"
+        }
+    }
+
+    private func startDataImport(_ data: Data) {
+        lastData = data
+        lastURL = nil
+        importTask?.cancel()
+        importTask = Task { @MainActor in
+            await parseAndWrite(data)
+        }
+    }
+
+    @MainActor
+    private func parseAndWrite(_ data: Data) async {
+        phase = .parsing
+        let outcome: SourceImportParser.ParseOutcome
+        do {
+            outcome = try await Task.detached(priority: .userInitiated) {
+                try SourceImportParser.parseData(data)
+            }.value
+            try Task.checkCancellation()
+        } catch is CancellationError {
+            phase = .failed("已取消")
+            return
+        } catch {
+            phase = .failed("解析失败：不是有效的 Legado 书源 JSON")
+            return
+        }
+        // 去重：已有书源一次 fetch 成字典，不再逐条查库
+        let existing = (try? context.fetch(FetchDescriptor<BookSource>())) ?? []
+        var byId: [String: BookSource] = [:]
+        for source in existing { byId[source.id] = source }
+        var nextSort = (existing.map(\.sortOrder).max() ?? -1) + 1
+        var imported = 0
+        phase = .writing(done: 0, total: outcome.items.count)
+        for (index, item) in outcome.items.enumerated() {
+            if Task.isCancelled {
+                try? context.save()
+                phase = .failed("已取消（已写入 \(imported) 条）")
+                return
+            }
+            let source = item.source
             let issues = CompatibilityChecker.check(source)
-            let existingId = source.bookSourceUrl
-            let existing = (try? context.fetch(FetchDescriptor<BookSource>(
-                predicate: #Predicate { $0.id == existingId })))?.first
-            if let existing {
-                existing.name = source.bookSourceName
-                existing.group = source.bookSourceGroup ?? ""
-                existing.type = source.bookSourceType ?? 0
-                existing.rawJSON = raw
-                existing.compatibility = issues.isEmpty ? "full" : "partial"
-                existing.compatibilityReport = issues
-                    .map { "\($0.field)：\($0.reason)" }
-                    .joined(separator: "\n")
+            let report = issues.map { "\($0.field)：\($0.reason)" }
+                .joined(separator: "\n")
+            if let old = byId[source.bookSourceUrl] {
+                old.name = source.bookSourceName
+                old.group = source.bookSourceGroup ?? ""
+                old.type = source.bookSourceType ?? 0
+                old.rawJSON = item.raw
+                old.compatibility = issues.isEmpty ? "full" : "partial"
+                old.compatibilityReport = report
             } else {
-                context.insert(BookSource(
+                let created = BookSource(
                     id: source.bookSourceUrl,
                     name: source.bookSourceName,
                     group: source.bookSourceGroup ?? "",
                     type: source.bookSourceType ?? 0,
                     enabled: source.enabled ?? true,
-                    rawJSON: raw,
+                    sortOrder: nextSort,
+                    rawJSON: item.raw,
                     compatibility: issues.isEmpty ? "full" : "partial",
-                    compatibilityReport: issues
-                        .map { "\($0.field)：\($0.reason)" }
-                        .joined(separator: "\n")))
+                    compatibilityReport: report)
+                nextSort += 1
+                context.insert(created)
+                byId[source.bookSourceUrl] = created
             }
             imported += 1
+            if imported % 200 == 0 {
+                try? context.save()
+                phase = .writing(done: imported, total: outcome.items.count)
+                await Task.yield()
+            }
+            _ = index
         }
         try? context.save()
-        onDone?(skipped > 0
-                ? "导入 \(imported) 条，跳过 \(skipped) 条"
-                : "已导入 \(imported) 个书源")
-        dismiss()
+        var message = "④ 已导入 \(imported) 个书源"
+        if outcome.duplicates > 0 { message += "，包内重复跳过 \(outcome.duplicates)" }
+        if outcome.skipped > 0 { message += "，无效跳过 \(outcome.skipped)" }
+        phase = .done(message)
+        onDone?(message)
     }
 }
