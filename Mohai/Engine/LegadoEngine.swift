@@ -157,9 +157,23 @@ struct LegadoEngine: SourceEngineProtocol {
             if let requestHandler {
                 (data, status) = try await requestHandler(request)
             } else {
-                let (d, response) = try await session.data(for: request)
-                data = d
-                status = (response as? HTTPURLResponse)?.statusCode ?? 200
+                // I组：网络错误退避重试（0.5s→1.5s，共 3 次尝试），
+                // 超时不重试（已等满），取消不重试。
+                var attempt = 0
+                while true {
+                    do {
+                        let (d, response) = try await session.data(for: request)
+                        data = d
+                        status = (response as? HTTPURLResponse)?.statusCode ?? 200
+                        break
+                    } catch let error as URLError
+                        where error.code != .timedOut && error.code != .cancelled
+                        && attempt < 2 {
+                        attempt += 1
+                        try await Task.sleep(
+                            for: .milliseconds(attempt == 1 ? 500 : 1500))
+                    }
+                }
             }
         } catch let error as URLError where error.code == .timedOut {
             throw SourceEngineError.timeout

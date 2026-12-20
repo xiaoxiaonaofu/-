@@ -67,6 +67,7 @@ struct ReaderView: View {
     @AppStorage("chineseMode") private var chineseMode = "off"
     @AppStorage("readerBrightness") private var brightness = -1.0
     @AppStorage("volumeKeyPaging") private var volumeKeyPaging = false
+    @AppStorage("warmLight") private var warmLight = false
     @AppStorage("autoScroll") private var autoScroll = false
 
     @State private var chapterIndex: Int
@@ -447,6 +448,12 @@ struct ReaderView: View {
             updateTTSHighlight()
         }
         .onChange(of: contentRevision) { _, _ in handleContentRevisionChange() }
+        .overlay {
+            if warmLight {
+                Color.orange.opacity(0.10).ignoresSafeArea()
+                    .allowsHitTesting(false)
+            }
+        }
         .overlay {
             if !showMenu, entryReady { EdgeTouchBlocker() }
         }
@@ -1753,6 +1760,7 @@ struct ReaderView: View {
                                    isOn: $showReaderHUD)
                             Toggle("音量键翻页", isOn: $volumeKeyPaging)
                             Toggle("自动滚动 / 自动翻页", isOn: $autoScroll)
+                            Toggle("暖光护眼（暖色滤镜）", isOn: $warmLight)
                             HStack {
                                 Text("顶部")
                                 Slider(value: $hudTopOffset,

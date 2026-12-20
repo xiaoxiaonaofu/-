@@ -1,5 +1,6 @@
 import SwiftUI
 import SwiftData
+import UniformTypeIdentifiers
 
 struct BookshelfView: View {
     @Environment(\.modelContext) private var context
@@ -9,7 +10,12 @@ struct BookshelfView: View {
     private var books: [Book] {
         queriedBooks.sorted {
             if $0.pinned != $1.pinned { return $0.pinned }
-            return $0.lastReadAt > $1.lastReadAt
+            switch sortMode {
+            case "title": return $0.title < $1.title
+            case "progress": return $0.progress > $1.progress
+            case "chapters": return $0.totalChapters > $1.totalChapters
+            default: return $0.lastReadAt > $1.lastReadAt
+            }
         }
     }
     @AppStorage("themeId") private var themeId = "xuanzhi"
@@ -17,6 +23,8 @@ struct BookshelfView: View {
     @State private var isGrid = true
     @State private var searchText = ""
     @State private var showImporter = false
+    @State private var showLocalImporter = false
+    @AppStorage("bookshelfSort") private var sortMode = "recent"
     @State private var switchBook: Book?
     @State private var cacheTask: Task<Void, Never>?
     @State private var cacheProgress: String?
@@ -105,6 +113,24 @@ struct BookshelfView: View {
             .task(id: searchText) { await refreshFullTextHits() }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Button { showLocalImporter = true } label: {
+                            Label("导入本地 TXT", systemImage: "doc.badge.plus")
+                        }
+                        Menu("排序") {
+                            Picker("排序", selection: $sortMode) {
+                                Text("最近阅读").tag("recent")
+                                Text("书名").tag("title")
+                                Text("阅读进度").tag("progress")
+                                Text("章节数").tag("chapters")
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                    }
+                    .accessibilityLabel("书架菜单：导入本地书与排序")
+                }
+                ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         withAnimation(Motion.standard) { isGrid.toggle() }
                     } label: {
@@ -114,6 +140,20 @@ struct BookshelfView: View {
                 }
             }
             .sheet(isPresented: $showImporter) { SourceImportView() }
+            .fileImporter(isPresented: $showLocalImporter,
+                          allowedContentTypes: [.plainText, .text]) { result in
+                switch result {
+                case .success(let url):
+                    do {
+                        let book = try LocalBook.importTXT(url: url, context: context)
+                        toast = "已导入《\(book.title)》共 \(book.totalChapters) 章"
+                    } catch {
+                        toast = "导入失败：\(error.localizedDescription)"
+                    }
+                case .failure(let error):
+                    toast = "导入失败：\(error.localizedDescription)"
+                }
+            }
             .sheet(item: $switchBook) { book in SourceSwitchSheet(book: book) }
             .overlay(alignment: .bottom) {
                 VStack(spacing: 10) {
@@ -315,6 +355,8 @@ struct BookDetailView: View {
     @State private var reloadingTOC = false
     @State private var tocMessage: String?
     @State private var showCoverSearch = false
+    @State private var exportURL: URL?
+    @State private var exportError: String?
     private var theme: ReadingTheme { ReadingTheme.resolved(themeId, dark: colorScheme == .dark) }
 
     var body: some View {
@@ -369,6 +411,28 @@ struct BookDetailView: View {
                 }
                 .buttonStyle(.bordered)
                 .padding(.horizontal, 20)
+
+                if let exportURL {
+                    ShareLink(item: exportURL) {
+                        Label("分享导出的 TXT", systemImage: "square.and.arrow.up")
+                            .frame(maxWidth: .infinity).padding(.vertical, 12)
+                    }
+                    .buttonStyle(.bordered)
+                    .padding(.horizontal, 20)
+                } else {
+                    Button {
+                        do { exportURL = try LocalBook.exportTXT(book: book, context: context) }
+                        catch { exportError = error.localizedDescription }
+                    } label: {
+                        Label("导出 TXT（已缓存正文）", systemImage: "doc.text")
+                            .frame(maxWidth: .infinity).padding(.vertical, 12)
+                    }
+                    .buttonStyle(.bordered)
+                    .padding(.horizontal, 20)
+                }
+                if let exportError {
+                    Text(exportError).font(.caption).foregroundStyle(.secondary)
+                }
 
                 // B34：重新加载目录（目录为空/源站更新时不用删书重加）
                 Button {
