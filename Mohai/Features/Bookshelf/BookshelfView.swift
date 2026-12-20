@@ -601,33 +601,33 @@ struct BookDetailView: View {
 /// 驱动下层书架渐进模糊预览；落定 progress=1 恢复交互。无返回钮。
 struct PopProgressProbe: UIViewControllerRepresentable {
     @Binding var progress: Double
-    func makeUIViewController(context: Context) -> UIViewController { Probe(parent: self) }
+    func makeUIViewController(context: Context) -> UIViewController { Probe(owner: self) }
     func updateUIViewController(_ vc: UIViewController, context: Context) {
-        (vc as? Probe)?.parent = self
+        (vc as? Probe)?.owner = self
     }
     final class Probe: UIViewController {
-        var parent: PopProgressProbe
+        var owner: PopProgressProbe
         private var link: CADisplayLink?
-        init(parent: PopProgressProbe) { self.parent = parent; super.init(nibName: nil, bundle: nil) }
+        init(owner: PopProgressProbe) { self.owner = owner; super.init(nibName: nil, bundle: nil) }
         required init?(coder: NSCoder) { fatalError() }
         override func viewWillAppear(_ animated: Bool) {
             super.viewWillAppear(animated)
             guard let tc = transitionCoordinator, tc.isInteractive else {
-                parent.progress = 1; return
+                owner.progress = 1; return
             }
-            parent.progress = Double(tc.percentComplete)
+            owner.progress = Double(tc.percentComplete)
             link?.invalidate()
             let l = CADisplayLink(target: self, selector: #selector(tick))
             l.add(to: .main, forMode: .common); link = l
             tc.animate(alongsideTransition: nil) { [weak self] ctx in
                 self?.link?.invalidate(); self?.link = nil
-                self?.parent.progress = ctx.isCancelled ? 0 : 1
-                if ctx.isCancelled { self?.parent.progress = 1 }
+                self?.owner.progress = ctx.isCancelled ? 0 : 1
+                if ctx.isCancelled { self?.owner.progress = 1 }
             }
         }
         @objc private func tick() {
             if let tc = transitionCoordinator {
-                parent.progress = Double(tc.percentComplete)
+                owner.progress = Double(tc.percentComplete)
             }
         }
     }
