@@ -314,7 +314,7 @@ struct ReaderView: View {
                 loadCurrentChapter()
             }
         }
-        .overlay { EdgeTouchBlocker() }
+        .overlay { ExitEdgeView { dismiss() } }
     }
 
     @State private var lastSize: CGSize = .zero
@@ -1475,6 +1475,68 @@ struct PageModeSegmented: View {
 }
 
 /// 唯一退出手势：左边缘 24pt 内起手右滑退出，其余穿透给翻页。
+struct ExitEdgeView: UIViewRepresentable {
+    var onExit: () -> Void
+    final class EdgeView: UIView {
+        override func hitTest(_ point: CGPoint,
+                              with event: UIEvent?) -> UIView? {
+            point.x < 24 ? self : nil
+        }
+    }
+    func makeUIView(context: Context) -> UIView {
+        let view = EdgeView()
+        view.backgroundColor = .clear
+        view.isUserInteractionEnabled = true
+        let pan = UIScreenEdgePanGestureRecognizer(
+            target: context.coordinator,
+            action: #selector(Coordinator.handle(_:)))
+        pan.edges = .left
+        pan.delegate = context.coordinator
+        pan.cancelsTouchesInView = false
+        view.addGestureRecognizer(pan)
+        context.coordinator.onExit = onExit
+        return view
+    }
+    func updateUIView(_ view: UIView, context: Context) {
+        context.coordinator.onExit = onExit
+    }
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var onExit: (() -> Void)?
+        private var fired = false
+        @objc func handle(_ gesture: UIPanGestureRecognizer) {
+            guard let view = gesture.view else { return }
+            let t = gesture.translation(in: view)
+            switch gesture.state {
+            case .began:
+                fired = false
+            case .changed:
+                if !fired, t.x > 70, abs(t.y) < 60 {
+                    fired = true
+                    onExit?()
+                }
+            case .ended, .cancelled:
+                if !fired, t.x > 50, abs(t.y) < 60 {
+                    fired = true
+                    onExit?()
+                }
+            default:
+                break
+            }
+        }
+        func gestureRecognizer(
+            _ g: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer)
+            -> Bool { true }
+        func gestureRecognizer(
+            _ g: UIGestureRecognizer,
+            shouldReceive touch: UITouch) -> Bool {
+            guard let view = g.view else { return false }
+            return touch.location(in: view).x < 24
+        }
+    }
+}
+
 struct HUDPlacementPreview: View {
     let top: Double
     let bottom: Double

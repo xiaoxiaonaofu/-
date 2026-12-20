@@ -303,7 +303,7 @@ struct BookDetailView: View {
         }
         .background(theme.background)
         .navigationBarTitleDisplayMode(.inline)
-        .navigationDestination(isPresented: $showReader) {
+        .fullScreenCover(isPresented: $showReader) {
             ReaderView(book: book)
         }
     }
