@@ -1,47 +1,76 @@
 import SwiftUI
 import SwiftData
 
-enum MohaiSchemaV1: VersionedSchema {
-    static let versionIdentifier = Schema.Version(1, 0, 0)
-    static var models: [any PersistentModel.Type] {
-        [BookSource.self, Book.self, Chapter.self, Bookmark.self,
-         Note.self, ReplaceRule.self, ReadingSession.self]
-    }
+enum MohaiSchema {
+    static let models: [any PersistentModel.Type] = [
+        BookSource.self, Book.self, Chapter.self, Bookmark.self,
+        Note.self, ReplaceRule.self, ReadingSession.self, ReadingStat.self,
+    ]
+    static let schema = Schema(models)
 }
 
-enum MohaiSchemaV2: VersionedSchema {
-    static let versionIdentifier = Schema.Version(2, 0, 0)
-    static var models: [any PersistentModel.Type] {
-        [BookSource.self, Book.self, Chapter.self, Bookmark.self,
-         Note.self, ReplaceRule.self, ReadingSession.self, ReadingStat.self]
-    }
-}
-
-enum MohaiMigrationPlan: SchemaMigrationPlan {
-    static var schemas: [any VersionedSchema.Type] {
-        [MohaiSchemaV1.self, MohaiSchemaV2.self]
-    }
-    static var stages: [MigrationStage] {
-        [.lightweight(fromVersion: MohaiSchemaV1.self,
-                      toVersion: MohaiSchemaV2.self)]
+/// 启动日志：Documents/launch.log，每次启动覆盖写。
+func launchLog(_ message: String, reset: Bool = false) {
+    guard let dir = FileManager.default.urls(
+        for: .documentDirectory, in: .userDomainMask).first else { return }
+    let url = dir.appendingPathComponent("launch.log")
+    let line = message + "\n"
+    if reset {
+        try? line.write(to: url, atomically: true, encoding: .utf8)
+    } else if let handle = try? FileHandle(forWritingTo: url) {
+        handle.seekToEndOfFile()
+        handle.write(Data(line.utf8))
+        try? handle.close()
+    } else {
+        try? line.write(to: url, atomically: true, encoding: .utf8)
     }
 }
 
 @main
 struct MohaiApp: App {
     let container: ModelContainer = {
+        launchLog("v=\(Bundle.main.infoDictionary?["CFBundleVersion"] ?? "?")",
+                  reset: true)
+        let schema = MohaiSchema.schema
         do {
-            return try ModelContainer(
-                for: Schema(versionedSchema: MohaiSchemaV2.self),
-                migrationPlan: MohaiMigrationPlan.self)
+            let container = try ModelContainer(for: schema)
+            launchLog("open store ok")
+            return container
         } catch {
-            fatalError("数据库初始化失败：\(error)")
+            launchLog("container open failed: \(error)")
         }
+
+        let dir = FileManager.default.urls(
+            for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let stamp = Int(Date().timeIntervalSince1970)
+        if let files = try? FileManager.default.contentsOfDirectory(
+            at: dir, includingPropertiesForKeys: nil) {
+            for f in files where f.lastPathComponent.hasPrefix("default.store") {
+                try? FileManager.default.moveItem(
+                    at: f, to: dir.appendingPathComponent(
+                        "\(f.lastPathComponent).bak-\(stamp)"))
+            }
+        }
+        launchLog("old store backed up")
+        do {
+            let container = try ModelContainer(for: schema)
+            launchLog("rebuild store ok")
+            return container
+        } catch {
+            launchLog("container rebuild failed: \(error)")
+        }
+
+        launchLog("fallback in-memory store")
+        // 内存库不会失败；用 try! 仅此一处，启动路径无 fatalError
+        return try! ModelContainer(
+            for: schema,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true))
     }()
 
     var body: some Scene {
         WindowGroup {
             RootView()
+                .onAppear { launchLog("root appear") }
         }
         .modelContainer(container)
     }
