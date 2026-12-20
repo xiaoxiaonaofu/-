@@ -335,10 +335,7 @@ struct ReaderView: View {
                 statusBarHiddenState = !showMenu
                 // 无论转场期间有没有量到尺寸，这里都必须触发一次首排；
                 // 量不到就用屏幕尺寸兜底（repaginate 内部还会再扣边距）。
-                let size = lastSize.width > 0 ? lastSize
-                    : CGSize(width: UIScreen.main.bounds.width,
-                             height: UIScreen.main.bounds.height - 120)
-                repaginate(size: size)
+                repaginate(size: fallbackPageSize())
             }
             refreshProcessedBody()
             Self.registerImportedFonts()
@@ -355,10 +352,7 @@ struct ReaderView: View {
                         loadTimedOut = true
                     } else {
                         // 正文已缓存却没排出页：兜底再排一次，绝不留白屏
-                        let size = lastSize.width > 0 ? lastSize
-                            : CGSize(width: UIScreen.main.bounds.width,
-                                     height: UIScreen.main.bounds.height - 120)
-                        repaginate(size: size)
+                        repaginate(size: fallbackPageSize())
                     }
                 }
             }
@@ -629,6 +623,12 @@ struct ReaderView: View {
         if diff > 1, lastSize.width > 0 {
             repaginate(size: lastSize, keepProgress: true)
         }
+    }
+
+    private func fallbackPageSize() -> CGSize {
+        if lastSize.width > 0 { return lastSize }
+        let bounds: CGRect = UIScreen.main.bounds
+        return CGSize(width: bounds.width, height: bounds.height - 120)
     }
 
     private func normalizeCustomFontName() {
