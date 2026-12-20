@@ -16,6 +16,7 @@ struct SearchDetailView: View {
     @State private var selectedRef: SourceRef?
     @State private var addingToShelf = false
     @State private var showReader = false
+    @Namespace private var zoomNamespace
     @State private var toast: String?
     @State private var showDiagnosis = false
     @Environment(\.modelContext) private var context
@@ -72,6 +73,8 @@ struct SearchDetailView: View {
                                 .padding(.vertical, 10)
                         }
                         .buttonStyle(.borderedProminent)
+                        .matchedTransitionSource(id: "reader",
+                                                 in: zoomNamespace)
                         .padding(.top, 6)
                     } else {
                         Button {
@@ -147,7 +150,11 @@ struct SearchDetailView: View {
         .navigationTitle("书籍详情")
         .navigationBarTitleDisplayMode(.inline)
         .navigationDestination(isPresented: $showReader) {
-            if let shelfBook { ReaderView(book: shelfBook) }
+            if let shelfBook {
+                ReaderView(book: shelfBook)
+                    .navigationTransition(.zoom(sourceID: "reader",
+                                                in: zoomNamespace))
+            }
         }
         .sheet(isPresented: $showDiagnosis) {
             if let ref = currentRef, let raw = rawSources[ref.sourceId] {

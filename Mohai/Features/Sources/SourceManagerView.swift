@@ -39,9 +39,9 @@ enum SourceGrade: String, CaseIterable {
     }
     static func from(latencyMs: Int) -> SourceGrade {
         switch latencyMs {
-        case ..<3000: return .swift
-        case ..<8000: return .good
-        case ..<15000: return .fair
+        case ..<1500: return .swift
+        case ..<3000: return .good
+        case ..<6000: return .fair
         default: return .slow
         }
     }

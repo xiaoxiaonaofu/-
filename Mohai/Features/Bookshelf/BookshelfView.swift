@@ -304,7 +304,11 @@ struct BookDetailView: View {
         .background(theme.background)
         .navigationBarTitleDisplayMode(.inline)
         .navigationDestination(isPresented: $showReader) {
+            // 与详情页返回同款 zoom 转场：右滑跟手缩放回封面，
+            // 而不是普通横滑。入口瘦身保持不变，不加重入场。
             ReaderView(book: book)
+                .navigationTransition(.zoom(sourceID: book.id,
+                                            in: zoomNamespace))
         }
     }
 }
