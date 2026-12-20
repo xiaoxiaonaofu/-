@@ -497,6 +497,7 @@ struct ReaderView: View {
     }
 
     private func handleChapterChange() {
+        NotificationCenter.default.post(name: .mohaiChapterChanged, object: nil)
         flushStats()
         if showTTSBar { tts.stop(); pendingTTSRestart = true }
         pages = []
@@ -716,6 +717,7 @@ struct ReaderView: View {
                     .foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .overlay { PanAbsorber() }
         } else {
         switch pageMode {
         case "curl":
@@ -2126,10 +2128,24 @@ struct CoverPagerView: View {
                                revision: contentRevision ^ pageIndex)
                     .offset(x: dragState.offset)
                     .shadow(color: .black.opacity(dragState.offset != 0 ? 0.25 : 0), radius: 12, x: -6)
-                    .id("cur-\(pageIndex)")
+                    .id("cur")
             }
         }
     }
+}
+
+/// build-115 R4：跨章加载空窗吸收滑动，防 zoom pan 接管。
+struct PanAbsorber: UIViewRepresentable {
+    func makeUIView(context: Context) -> UIView {
+        let v = UIView(); v.backgroundColor = .clear
+        let pan = UIPanGestureRecognizer(target: context.coordinator,
+                                         action: #selector(Coordinator.absorb(_:)))
+        pan.cancelsTouchesInView = false
+        v.addGestureRecognizer(pan); return v
+    }
+    func updateUIView(_ v: UIView, context: Context) {}
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    final class Coordinator: NSObject { @objc func absorb(_ g: UIGestureRecognizer) {} }
 }
 
 /// B18 隐藏 MPVolumeView 压制系统音量 HUD（音量键翻页时）。

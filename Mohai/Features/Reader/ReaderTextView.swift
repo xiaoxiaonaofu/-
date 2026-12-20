@@ -189,9 +189,13 @@ struct ReaderTextView: UIViewRepresentable {
             return touch.location(in: view).x >= 24
         }
 
-        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
-                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer)
-            -> Bool { true }
+        func gestureRecognizer(_ g: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+            guard let gv = g.view, let ov = other.view else { return true }
+            if gv === ov { return true }
+            if gv.isDescendant(of: ov) { return false }
+            return true
+        }
 
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
             onScrollMetrics?(ReaderScrollMetrics(
@@ -321,9 +325,13 @@ struct CurlPageView: UIViewControllerRepresentable {
             }
         }
 
-        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
-                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer)
-            -> Bool { true }
+        func gestureRecognizer(_ g: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+            guard let gv = g.view, let ov = other.view else { return true }
+            if gv === ov { return true }
+            if gv.isDescendant(of: ov) { return false }
+            return true
+        }
 
         func pageController(at index: Int) -> ReaderPageHostingController? {
             guard let parent, parent.pages.indices.contains(index) else { return nil }

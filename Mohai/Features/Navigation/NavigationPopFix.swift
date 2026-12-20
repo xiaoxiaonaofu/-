@@ -73,42 +73,81 @@ struct NavigationPopFix: UIViewControllerRepresentable {
 /// 阅读页出现时禁用 nav.view 上「是 UIPan 但不是 ScreenEdgePan」
 /// 的手势，只保留 interactivePopGestureRecognizer（左边缘 24pt）；
 /// 离开时恢复，详情页全屏右滑返回不受影响。
+extension Notification.Name { static let mohaiChapterChanged = Notification.Name("mohaiChapterChanged") }
+
 struct ZoomEdgeOnlyLimiter: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> UIViewController { Probe() }
-    func updateUIViewController(_ vc: UIViewController, context: Context) {}
+    func updateUIViewController(_ vc: UIViewController, context: Context) {
+        (vc as? Probe)?.applyLimit()
+    }
 
     final class Probe: UIViewController {
         private var disabledGestures: [UIGestureRecognizer] = []
+        private var timer: Timer?
+        private var logFrames = 0
 
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
+            applyLimit(logFrame: true)
+            timer?.invalidate()
+            timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+                self?.applyLimit()
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                self?.applyLimit(logFrame: true)
+            }
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(chapterChanged),
+                name: .mohaiChapterChanged, object: nil)
+        }
+
+        override func viewDidLayoutSubviews() {
+            super.viewDidLayoutSubviews()
             applyLimit()
         }
 
         override func viewWillDisappear(_ animated: Bool) {
             super.viewWillDisappear(animated)
+            timer?.invalidate(); timer = nil
+            NotificationCenter.default.removeObserver(self)
             restoreGestures()
         }
 
-        private func applyLimit() {
-            guard let nav = navigationController else { return }
-            let all = nav.view.gestureRecognizers ?? []
-            // F-7 取证：打印 nav.view 全部手势类名与禁用项到 reader.log
-            readerLog("navGestures=" + all.map {
-                String(describing: type(of: $0))
-            }.joined(separator: ","))
-            for gesture in all
+        @objc private func chapterChanged() { applyLimit(logFrame: true) }
+
+        func applyLimit(logFrame: Bool = false) {
+            guard let nav = navigationController, isViewLoaded, view.window != nil else { return }
+            if logFrame { logGestureTree(nav: nav) }
+            for gesture in nav.view.gestureRecognizers ?? []
             where gesture is UIPanGestureRecognizer
-                && !(gesture is UIScreenEdgePanGestureRecognizer)
                 && gesture !== nav.interactivePopGestureRecognizer {
                 if gesture.isEnabled {
                     gesture.isEnabled = false
-                    disabledGestures.append(gesture)
-                    readerLog("navGestureDisabled="
-                        + String(describing: type(of: gesture)))
+                    if !disabledGestures.contains(where: { $0 === gesture }) {
+                        disabledGestures.append(gesture)
+                    }
+                    readerLog("navGestureDisabled=" + String(describing: type(of: gesture)))
                 }
             }
-            nav.interactivePopGestureRecognizer?.isEnabled = true
+            if let pop = nav.interactivePopGestureRecognizer {
+                pop.isEnabled = true
+                let delegate = PopDelegate.forNav(nav)
+                if pop.delegate !== delegate { pop.delegate = delegate }
+            }
+        }
+
+        private func logGestureTree(nav: UINavigationController) {
+            logFrames += 1
+            var entries: [String] = []
+            func collect(_ v: UIView, depth: Int) {
+                for g in v.gestureRecognizers ?? [] {
+                    entries.append("\(String(describing: type(of: g)))@\(String(describing: type(of: v))):\(g.isEnabled)")
+                }
+                guard depth < 2 else { return }
+                for sub in v.subviews { collect(sub, depth: depth + 1) }
+            }
+            collect(nav.view, depth: 0)
+            readerLog("navGestureTree[\(logFrames)]=" + entries.joined(separator: ","))
         }
 
         private func restoreGestures() {
