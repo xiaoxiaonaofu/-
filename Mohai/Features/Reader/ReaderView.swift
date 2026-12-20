@@ -61,6 +61,11 @@ struct ReaderView: View {
     @State private var contentRevision = 0
     @State private var loadTimedOut = false
     @State private var saveTask: Task<Void, Never>?
+    @State private var statSeconds = 0
+    @State private var statChars = 0
+    @State private var lastPageTurnAt = Date.now
+    @State private var showTTSBar = false
+    @ObservedObject private var tts = TTSEngine.shared
     private static let paginateQueue = DispatchQueue(
         label: "mohai.paginate", qos: .userInitiated)
     final class PageBox: @unchecked Sendable {
@@ -114,14 +119,27 @@ struct ReaderView: View {
         return .empty
     }
     private var chapterTitle: String {
-        chapter?.title ?? "第 \(chapterIndex + 1) 章"
+        applyRules(chapter?.title ?? "第 \(chapterIndex + 1) 章")
+    }
+    private func applyRules(_ text: String) -> String {
+        var result = text
+        for rule in replaceRules.sorted(by: { $0.sortIndex < $1.sortIndex })
+        where rule.bookId.isEmpty || rule.bookId == book.id {
+            result = rule.isRegex
+                ? result.replacingOccurrences(
+                    of: rule.pattern, with: rule.replacement,
+                    options: .regularExpression)
+                : result.replacingOccurrences(
+                    of: rule.pattern, with: rule.replacement)
+        }
+        return result
     }
     /// 正文：净化规则 + 繁简转换后渲染。
     private func computeBodyText() -> String {
         var text = (chapter?.content.isEmpty == false)
             ? chapter!.content
             : ""
-        for rule in replaceRules where rule.bookId.isEmpty || rule.bookId == book.id {
+        for rule in replaceRules.sorted(by: { $0.sortIndex < $1.sortIndex }) where rule.bookId.isEmpty || rule.bookId == book.id {
             if rule.isRegex {
                 text = text.replacingOccurrences(
                     of: rule.pattern, with: rule.replacement,
@@ -250,9 +268,23 @@ struct ReaderView: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .inactive || phase == .background {
                 saveProgress()
+                flushStats()
             }
         }
-        .onChange(of: pageIndex) { _, _ in scheduleSaveProgress() }
+        .onReceive(Timer.publish(every: 1, on: .main, in: .common)
+            .autoconnect()) { _ in
+            if scenePhase == .active,
+               Date.now.timeIntervalSince(lastPageTurnAt) < 180 {
+                statSeconds += 1
+            }
+        }
+        .onChange(of: pageIndex) { _, new in
+            scheduleSaveProgress()
+            lastPageTurnAt = .now
+            if pages.indices.contains(new) {
+                statChars += pages[new].length
+            }
+        }
         .onChange(of: pageMode) { _, _ in
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
         }
@@ -271,7 +303,7 @@ struct ReaderView: View {
             refreshProcessedBody()
             repaginate(size: lastSize, keepProgress: true)
         }
-        .onChange(of: chapterIndex) { _, _ in
+        .onChange(of: chapterIndex) { _, _ in flushStats();
             pages = []
             pageIndex = 0
             scrollProgress = scrollInitial
@@ -302,6 +334,8 @@ struct ReaderView: View {
         .onDisappear {
             UIScreen.main.brightness = originalBrightness
             saveProgress()
+            flushStats()
+            if showTTSBar { tts.stop() }
         }
         .sheet(isPresented: $showSwitchSource) {
             SourceSwitchSheet(book: book) {
@@ -311,6 +345,20 @@ struct ReaderView: View {
                 pages = []
                 repaginate(size: lastSize)
                 loadCurrentChapter()
+            }
+        }
+                .overlay(alignment: .bottom) {
+            if showTTSBar { ttsBar.padding(.bottom, 90) }
+        }
+        .overlay(alignment: .top) {
+            if showTTSBar, tts.isPlaying {
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(theme.foreground.opacity(0.10))
+                    .frame(height: 64)
+                    .padding(.horizontal, 16)
+                    .offset(y: 120 + CGFloat(
+                        tts.currentParagraph % 8) * 56)
+                    .allowsHitTesting(false)
             }
         }
         .overlay { ExitEdgeView { dismiss() } }
@@ -615,6 +663,25 @@ struct ReaderView: View {
         }
     }
 
+    private func flushStats() {
+        guard statSeconds > 0 || statChars > 0 else { return }
+        let day = Calendar.current.startOfDay(for: .now)
+        let bookId = book.id
+        let descriptor = FetchDescriptor<ReadingStat>(
+            predicate: #Predicate { $0.day == day && $0.bookId == bookId })
+        if let existing = try? context.fetch(descriptor).first {
+            existing.seconds += statSeconds
+            existing.chars += statChars
+        } else {
+            context.insert(ReadingStat(day: day, bookId: bookId,
+                                       seconds: statSeconds,
+                                       chars: statChars))
+        }
+        try? context.save()
+        statSeconds = 0
+        statChars = 0
+    }
+
     private func turnPage(_ delta: Int) {
         let next = pageIndex + delta
         if pages.indices.contains(next) {
@@ -670,7 +737,7 @@ struct ReaderView: View {
     // MARK: 分页与预加载
 
     private func cacheKey(size: CGSize) -> String {
-        "\(chapterIndex)|\(processedBody.count)|\(Int(measuredTextSize.width))x\(Int(measuredTextSize.height))|\(Int(size.width))x\(Int(size.height))|\(fontSize)|\(lineSpacing)|\(paragraphSpacing)|\(indentChars)|\(textAlignment)|\(fontWeight)|\(customFontName)|\(theme.id)|\(showReaderHUD)|\(chineseMode)|\(highlights.count)|\(replaceRules.count)"
+        "\(chapterIndex)|\(processedBody.count)|\(Int(measuredTextSize.width))x\(Int(measuredTextSize.height))|\(Int(size.width))x\(Int(size.height))|\(fontSize)|\(lineSpacing)|\(paragraphSpacing)|\(indentChars)|\(textAlignment)|\(fontWeight)|\(customFontName)|\(theme.id)|\(showReaderHUD)|\(chineseMode)|\(highlights.count)|\(replaceRules.map { "\($0.sortIndex):\($0.pattern)=\($0.replacement)" }.joined(separator: ","))"
     }
 
     private func repaginate(size: CGSize, keepProgress: Bool = false) {
@@ -872,6 +939,67 @@ struct ReaderView: View {
     }
 
     /// 菜单条纯内容（不含容器），玻璃由 glassMenu 统一提供以便形变融合。
+    private var ttsBar: some View {
+        HStack(spacing: 14) {
+            Button { crossChapter(forward: false) } label: {
+                Image(systemName: "backward.end.fill")
+            }
+            Button {
+                tts.isPlaying ? tts.pause() : tts.resume()
+            } label: {
+                Image(systemName: tts.isPlaying
+                      ? "pause.fill" : "play.fill")
+            }
+            Button { crossChapter(forward: true) } label: {
+                Image(systemName: "forward.end.fill")
+            }
+            Menu {
+                ForEach([0.3, 0.4, 0.5, 0.6, 0.7, 0.8], id: \.self) { r in
+                    Button(String(format: "%.1f", r)) { tts.rate = r }
+                }
+            } label: { Image(systemName: "gauge.with.dots.needle.33percent") }
+            Menu {
+                ForEach([5, 15, 30, 60], id: \.self) { m in
+                    Button("\(m) 分钟") { tts.setSleepTimer(minutes: m) }
+                }
+                Button("关闭定时") { tts.setSleepTimer(minutes: nil) }
+            } label: { Image(systemName: "moon.zzz") }
+            Menu {
+                ForEach(tts.voices, id: \.identifier) { voice in
+                    Button("\(voice.language) · \(voice.name)") {
+                        tts.voiceId = voice.identifier
+                    }
+                }
+            } label: { Image(systemName: "person.wave.2") }
+            if let deadline = tts.sleepDeadline {
+                Text("已定时 \(deadline.formatted(date: .omitted, time: .shortened))")
+                    .font(.caption2)
+            }
+            Button {
+                tts.stop()
+                showTTSBar = false
+            } label: { Image(systemName: "xmark") }
+        }
+        .font(.system(size: 17))
+        .foregroundStyle(theme.foreground)
+        .padding(.horizontal, 18).padding(.vertical, 12)
+        .background(.ultraThinMaterial, in: Capsule())
+    }
+
+    private func followTTSParagraph(_ index: Int) {
+        guard tts.paragraphs.indices.contains(index) else { return }
+        let prefix = tts.paragraphs.prefix(index)
+            .reduce(0) { $0 + $1.count + 1 }
+        var accumulated = 0
+        for (page, text) in pages.enumerated() {
+            accumulated += text.length
+            if prefix < accumulated {
+                if page != pageIndex { pageIndex = page }
+                break
+            }
+        }
+    }
+
     private var menuBarContent: some View {
         HStack(spacing: 2) {
             menuButton("list.bullet", label: "目录", tab: nil) { showTOC = true }
@@ -883,6 +1011,25 @@ struct ReaderView: View {
             }
             menuButton("book.pages", label: "翻页", tab: "page") {
                 menuTab = menuTab == "page" ? nil : "page"
+            }
+            menuButton("headphones", label: "听书", tab: nil) {
+                closeMenu()
+                showTTSBar = true
+                tts.onParagraph = { index in
+                    followTTSParagraph(index)
+                }
+                tts.onChapterFinished = {
+                    crossChapter(forward: true)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                        if showTTSBar {
+                            tts.start(text: processedBody,
+                                      book: book.title,
+                                      chapter: chapterTitle)
+                        }
+                    }
+                }
+                tts.start(text: processedBody, book: book.title,
+                          chapter: chapterTitle)
             }
             menuButton("arrow.triangle.2.circlepath", label: "换源",
                        tab: nil) {
@@ -1008,7 +1155,7 @@ struct ReaderView: View {
                                     showTOC = false
                                 } label: {
                                     HStack {
-                                        Text(chapter.title)
+                                        Text(applyRules(chapter.title))
                                             .foregroundStyle(
                                                 chapter.index == chapterIndex
                                                     ? Color(hex: book.accentHex)

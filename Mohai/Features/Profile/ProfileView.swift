@@ -31,9 +31,15 @@ struct ProfileView: View {
                     } label: {
                         Label("书源管理", systemImage: "globe")
                     }
-                    row("替换规则", icon: "text.badge.checkmark", note: "下一版")
-                    row("听书 · TTS 引擎", icon: "headphones", note: "下一版")
-                    row("阅读统计", icon: "chart.bar", note: "下一版")
+                    NavigationLink { ReplaceRuleListView() } label: {
+                        Label("替换规则", systemImage: "text.badge.checkmark")
+                    }
+                    NavigationLink { TTSSettingsView() } label: {
+                        Label("听书 · TTS 引擎", systemImage: "headphones")
+                    }
+                    NavigationLink { ReadingStatsView() } label: {
+                        Label("阅读统计", systemImage: "chart.bar")
+                    }
                 }
 
                 Section("数据") {
@@ -47,7 +53,9 @@ struct ProfileView: View {
                     } label: {
                         Label("数据搬运", systemImage: "arrow.left.arrow.right")
                     }
-                    row("缓存管理", icon: "internaldrive", note: "下一版")
+                    NavigationLink { CacheManagerView() } label: {
+                        Label("缓存管理", systemImage: "internaldrive")
+                    }
                 }
 
                 Section("外观") {
@@ -112,5 +120,39 @@ struct AboutView: View {
         }
         .navigationTitle("关于")
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+struct TTSSettingsView: View {
+    @ObservedObject private var tts = TTSEngine.shared
+    var body: some View {
+        List {
+            Section("语速") {
+                Slider(value: $tts.rate, in: 0.3...0.8)
+                Text(String(format: "%.2f", tts.rate))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("音调") { Slider(value: $tts.pitch, in: 0.5...2.0) }
+            Section("音量") { Slider(value: $tts.volume, in: 0...1) }
+            Section {
+                Toggle("读完自动下一章", isOn: $tts.autoNext)
+            }
+            Section("音色") {
+                ForEach(tts.voices, id: \.identifier) { voice in
+                    Button {
+                        tts.voiceId = voice.identifier
+                    } label: {
+                        HStack {
+                            Text("\(voice.language) · \(voice.name)")
+                            Spacer()
+                            if tts.voiceId == voice.identifier {
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle("听书 · TTS")
     }
 }

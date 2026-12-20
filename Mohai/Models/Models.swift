@@ -149,6 +149,8 @@ final class ReplaceRule {
     var isRegex: Bool
     var enabled: Bool
     var bookId: String                            // 空 = 全局规则
+    var sortIndex: Int = 0
+    var createdAt: Date = Date.now
 
     init(id: String = UUID().uuidString, name: String, pattern: String,
          replacement: String, isRegex: Bool = true, enabled: Bool = true,
@@ -174,5 +176,18 @@ final class ReadingSession {
         self.bookId = bookId
         self.startedAt = startedAt
         self.durationSeconds = durationSeconds
+    }
+}
+
+
+@Model
+final class ReadingStat {
+    var day: Date
+    var bookId: String
+    var seconds: Int
+    var chars: Int
+    init(day: Date, bookId: String, seconds: Int = 0, chars: Int = 0) {
+        self.day = day; self.bookId = bookId
+        self.seconds = seconds; self.chars = chars
     }
 }
