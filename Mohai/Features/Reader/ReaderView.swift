@@ -23,6 +23,13 @@ func readerLog(_ message: String, reset: Bool = false) {
     }
 }
 
+/// 听书条观察者：引擎创建后才观察其发布变化（入场不初始化单例）。
+private struct TTSBarObserver<Content: View>: View {
+    @ObservedObject var engine: TTSEngine
+    @ViewBuilder var content: () -> Content
+    var body: some View { content() }
+}
+
 /// 阅读页：仿真/覆盖/滚动三种翻页共用页模型，玻璃胶囊菜单，
 /// 底部抽屉设置，沉浸模式。只打磨阅读页，不动其他模块。
 struct ReaderView: View {
@@ -33,8 +40,12 @@ struct ReaderView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var chapters: [Chapter] = []
     @State private var chaptersLoaded = false
-    @Query private var notes: [Note]
-    @Query private var replaceRules: [ReplaceRule]
+    // 入口瘦身：不用 @Query（push 转场期同步 fetch 抢主线程），
+    // 首屏渲染后异步加载到 @State。
+    @State private var notes: [Note] = []
+    @State private var replaceRules: [ReplaceRule] = []
+    @State private var auxLoaded = false
+    @State private var entryReady = false   // 首屏出字后才挂 HUD/拦截/统计/TTS
 
     @AppStorage("themeId") private var themeId = "xuanzhi"
     @AppStorage("fontSize") private var fontSize = 19.0
@@ -95,7 +106,15 @@ struct ReaderView: View {
     @State private var bodyBuilding = false
     @State private var paginateFailed = false
     @State private var didStartReaderLog = false
-    @ObservedObject private var tts = TTSEngine.shared
+    // 入口瘦身：TTSEngine 单例（含音频会话/远程命令注册）不在入场时初始化，
+    // 打开听书时才创建。
+    @State private var ttsEngine: TTSEngine?
+    private var tts: TTSEngine {
+        if let ttsEngine { return ttsEngine }
+        let engine = TTSEngine.shared
+        DispatchQueue.main.async { ttsEngine = engine }
+        return engine
+    }
     private static let paginateQueue = DispatchQueue(
         label: "mohai.paginate", qos: .userInitiated)
     final class PageBox: @unchecked Sendable {
@@ -108,9 +127,6 @@ struct ReaderView: View {
         self.book = book
         _chapterIndex = State(initialValue: max(0, book.chapterIndex))
         _scrollInitial = State(initialValue: book.chapterOffset)
-        let bookId = book.id
-        _notes = Query(filter: #Predicate<Note> { $0.bookId == bookId })
-        _replaceRules = Query(filter: #Predicate<ReplaceRule> { $0.enabled })
     }
 
     private var theme: ReadingTheme { ReadingTheme.resolved(themeId, dark: colorScheme == .dark) }
@@ -220,7 +236,7 @@ struct ReaderView: View {
                 theme.background.ignoresSafeArea()
                 readerContent(size: geometry.size,
                               insets: baseInsets)
-                if showReaderHUD {
+                if showReaderHUD, entryReady {
                     ReaderHUD(chapterTitle: chapterTitle,
                               chapterNumber: chapterIndex + 1,
                               chapterTotal: max(chapters.count, 1),
@@ -312,7 +328,7 @@ struct ReaderView: View {
         }
         .onReceive(Timer.publish(every: 1, on: .main, in: .common)
             .autoconnect()) { _ in
-            if scenePhase == .active,
+            if entryReady, scenePhase == .active,
                Date.now.timeIntervalSince(lastPageTurnAt) < 180 {
                 statSeconds += 1
             }
@@ -382,7 +398,7 @@ struct ReaderView: View {
                     preloadNextChapters()
                 }
             }
-            Self.registerImportedFonts()
+            // 字体注册/归一化延后到首屏后，不占入场主线程
             normalizeCustomFontName()
             originalBrightness = UIScreen.main.brightness
             if brightness >= 0 { UIScreen.main.brightness = brightness }
@@ -406,7 +422,7 @@ struct ReaderView: View {
             }
         }
                 .overlay(alignment: .bottom) {
-            if showTTSBar { ttsBar.padding(.bottom, 90) }
+            if showTTSBar { TTSBarObserver(engine: tts) { ttsBar }.padding(.bottom, 90) }
         }
         .overlay(alignment: .topLeading) {
             if showTTSBar, tts.isPlaying, let rect = ttsHighlightRect {
@@ -417,11 +433,11 @@ struct ReaderView: View {
                     .allowsHitTesting(false)
             }
         }
-        .onChange(of: tts.currentParagraph) { _, _ in
+        .onChange(of: ttsEngine?.currentParagraph) { _, _ in
             updateTTSHighlight()
         }
         .overlay {
-            if !showMenu { EdgeTouchBlocker() }
+            if !showMenu, entryReady { EdgeTouchBlocker() }
         }
     }
 
@@ -468,6 +484,7 @@ struct ReaderView: View {
 
     private func loadChaptersIfNeeded() {
         guard !chaptersLoaded else { return }
+        readerLog("chaptersFetchStart")
         let t0 = Date.now
         let bookId = book.id
         var descriptor = FetchDescriptor<Chapter>(
@@ -477,7 +494,39 @@ struct ReaderView: View {
                                         \.url, \.volumeTitle, \.isCached]
         chapters = (try? context.fetch(descriptor)) ?? []
         chaptersLoaded = true
+        readerLog("chaptersFetchEnd count=\(chapters.count) ms=\(Int(Date.now.timeIntervalSince(t0) * 1000))")
         launchLog("reader chapters loaded count=\(chapters.count) ms=\(Int(Date.now.timeIntervalSince(t0) * 1000))")
+    }
+
+    /// 首屏出字后才做的事：加载批注/替换规则、注册导入字体、挂 HUD 等。
+    private func scheduleEntryReady() {
+        guard !entryReady else { return }
+        readerLog("firstPageReady")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            guard !entryReady else { return }
+            entryReady = true
+            readerLog("entryReady")
+            loadAuxDataIfNeeded()
+            Task.detached(priority: .utility) {
+                Self.registerImportedFonts()
+            }
+        }
+    }
+
+    private func loadAuxDataIfNeeded() {
+        guard !auxLoaded else { return }
+        auxLoaded = true
+        readerLog("auxFetchStart")
+        let t0 = Date.now
+        let bookId = book.id
+        notes = (try? context.fetch(FetchDescriptor<Note>(
+            predicate: #Predicate { $0.bookId == bookId }))) ?? []
+        replaceRules = (try? context.fetch(FetchDescriptor<ReplaceRule>(
+            predicate: #Predicate { $0.enabled }))) ?? []
+        readerLog("auxFetchEnd notes=\(notes.count) rules=\(replaceRules.count) ms=\(Int(Date.now.timeIntervalSince(t0) * 1000))")
+        if !replaceRules.isEmpty || !notes.isEmpty {
+            refreshProcessedBody(keepProgress: true)
+        }
     }
 
     /// 正文构建下主线程：替换规则正则 + 繁简 ICU 转写 + 整章属性串/高亮扫描
@@ -499,6 +548,7 @@ struct ReaderView: View {
         let foreground = UIColor(theme.foreground)
         let marks = highlights
         bodyBuilding = true
+        readerLog("bodyBuildStart chapter=\(forChapter) rawChars=\(rawBody.count) rules=\(rules.count) marks=\(marks.count)")
         Task.detached(priority: .userInitiated) {
             let t0 = Date.now
             func apply(_ text: String) -> String {
@@ -527,6 +577,7 @@ struct ReaderView: View {
                 processedBody = body
                 scrollAttributed = attributed.pages.first ?? NSAttributedString()
                 readerLog("bodyReady chapter=\(forChapter) chars=\(body.count) ms=\(ms)")
+                if pageMode == "scroll", !body.isEmpty { scheduleEntryReady() }
                 launchLog("reader body ready chars=\(body.count) ms=\(ms)")
                 repaginate(size: fallbackPageSize(), keepProgress: keepProgress)
             }
@@ -995,6 +1046,7 @@ struct ReaderView: View {
     private func applyPages(_ newPages: [NSAttributedString],
                             fraction: Double, keepProgress: Bool) {
         pages = newPages
+        if !newPages.isEmpty, !processedBody.isEmpty { scheduleEntryReady() }
         pageIndex = keepProgress
             ? min(max(0, Int(fraction * Double(pages.count))),
                   max(0, pages.count - 1))
