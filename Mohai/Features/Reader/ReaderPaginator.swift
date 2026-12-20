@@ -165,7 +165,25 @@ enum ReaderPaginator {
             guard charRange.length > 0 else {
                 pages = [attributed]; break
             }
-            pages.append(attributed.attributedSubstring(from: charRange))
+            let sub = NSMutableAttributedString(
+                attributedString: attributed.attributedSubstring(from: charRange))
+            let full = attributed.string as NSString
+            let atParaStart = charRange.location == 0
+                || full.character(at: charRange.location - 1) == 10
+            if !atParaStart {
+                let s = sub.string as NSString
+                let nl = s.range(of: "\n")
+                let firstParaLen = nl.location == NSNotFound ? sub.length : nl.location
+                sub.enumerateAttribute(.paragraphStyle,
+                                       in: NSRange(location: 0, length: firstParaLen),
+                                       options: []) { v, range, _ in
+                    guard let ps = v as? NSParagraphStyle else { return }
+                    let m = ps.mutableCopy() as! NSMutableParagraphStyle
+                    m.firstLineHeadIndent = 0
+                    sub.addAttribute(.paragraphStyle, value: m, range: range)
+                }
+            }
+            pages.append(sub)
             glyphIndex = glyphRange.location + glyphRange.length
         }
         return pages.isEmpty ? [attributed] : pages

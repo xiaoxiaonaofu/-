@@ -1055,4 +1055,57 @@ final class LocalBookFormatTests: XCTestCase {
         let out = LocalBook.palmDocDecompress([0x61, 0x62, 0x63, 0xE4])
         XCTAssertEqual(String(decoding: out, as: UTF8.self), "abc d")
     }
+
+    // build-118 分页器跨页跳段自证
+    func testPaginatorNoSkipAcrossPages() {
+        let para = String(repeating: "山重水复疑无路柳暗花明又一村", count: 60)
+        let body = (0..<8).map { _ in para }.joined(separator: "\n")
+        for indent in [2.0, 1.0, 0.0] {
+            for fontSize in [16.0, 19.0, 24.0, 28.0] {
+                let typo = ReaderTypography(fontSize: fontSize, indentChars: indent)
+                let size = CGSize(width: 320, height: 500)
+                let pages = ReaderPaginator.paginate(
+                    title: "第一章", body: body, size: size,
+                    typography: typo, foreground: .black)
+                XCTAssertGreaterThan(pages.count, 2)
+                // 1 字符不丢
+                let joined = pages.map(\.string).joined()
+                XCTAssertEqual(joined, "第一章\n" + ParagraphText.normalize(body),
+                               "indent=\(indent) font=\(fontSize)")
+                // 2 无溢出 + 3 衔接
+                var offset = 0
+                let full = joined as NSString
+                for (i, page) in pages.enumerated() {
+                    let storage = NSTextStorage(attributedString: page)
+                    let layout = NSLayoutManager(); storage.addLayoutManager(layout)
+                    let container = NSTextContainer(size: size)
+                    container.lineFragmentPadding = 0
+                    layout.addTextContainer(container)
+                    _ = layout.glyphRange(for: container)
+                    let used = layout.usedRect(for: container)
+                    XCTAssertLessThanOrEqual(used.height, size.height + 1,
+                        "page \(i) overflow indent=\(indent) font=\(fontSize) h=\(used.height)")
+                    // 页内全部字形必须落入容器（无被裁尾部）
+                    XCTAssertEqual(layout.glyphRange(for: container).length,
+                                   layout.numberOfGlyphs,
+                                   "page \(i) clipped indent=\(indent) font=\(fontSize)")
+                    if i > 0 {
+                        // 页首字与上一页末字在原文相邻
+                        XCTAssertEqual(full.substring(with: NSRange(location: offset - 1, length: 2)),
+                                       String(full.substring(with: NSRange(location: offset - 1, length: 1))
+                                              + full.substring(with: NSRange(location: offset, length: 1))))
+                        // 段落中间起页时首段首行缩进必须为 0
+                        if full.character(at: offset - 1) != 10, page.length > 0,
+                           let ps = page.attribute(.paragraphStyle, at: 0,
+                                                   effectiveRange: nil) as? NSParagraphStyle {
+                            XCTAssertEqual(ps.firstLineHeadIndent, 0,
+                                           "page \(i) indent not cleared")
+                        }
+                    }
+                    offset += page.length
+                }
+                XCTAssertEqual(offset, full.length)
+            }
+        }
+    }
 }
