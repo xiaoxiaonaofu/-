@@ -65,6 +65,7 @@ struct ReaderView: View {
     @State private var statChars = 0
     @State private var lastPageTurnAt = Date.now
     @State private var showTTSBar = false
+    @State private var exitOffset: CGFloat = 0
     @ObservedObject private var tts = TTSEngine.shared
     private static let paginateQueue = DispatchQueue(
         label: "mohai.paginate", qos: .userInitiated)
@@ -361,7 +362,28 @@ struct ReaderView: View {
                     .allowsHitTesting(false)
             }
         }
-        .overlay { ExitEdgeView { dismiss() } }
+                .overlay {
+            ExitEdgeView { dx, velocity, ended in
+                if !ended {
+                    exitOffset = max(0, dx)
+                } else if dx > 120 || velocity > 800 {
+                    withAnimation(.easeOut(duration: 0.25)) {
+                        exitOffset = UIScreen.main.bounds.width
+                    }
+                    DispatchQueue.main.asyncAfter(
+                        deadline: .now() + 0.26) { dismiss() }
+                } else {
+                    withAnimation(.spring(response: 0.35,
+                                          dampingFraction: 0.85)) {
+                        exitOffset = 0
+                    }
+                }
+            }
+        }
+        .offset(x: exitOffset)
+        .shadow(color: .black.opacity(exitOffset > 0 ? 0.25 : 0),
+                radius: 16, x: -6)
+        .presentationBackground(.clear)
     }
 
     @State private var lastSize: CGSize = .zero
@@ -1621,7 +1643,7 @@ struct PageModeSegmented: View {
 
 /// 唯一退出手势：左边缘 24pt 内起手右滑退出，其余穿透给翻页。
 struct ExitEdgeView: UIViewRepresentable {
-    var onExit: () -> Void
+    var onDrag: (CGFloat, CGFloat, Bool) -> Void
     final class EdgeView: UIView {
         override func hitTest(_ point: CGPoint,
                               with event: UIEvent?) -> UIView? {
@@ -1639,32 +1661,26 @@ struct ExitEdgeView: UIViewRepresentable {
         pan.delegate = context.coordinator
         pan.cancelsTouchesInView = false
         view.addGestureRecognizer(pan)
-        context.coordinator.onExit = onExit
+        context.coordinator.onDrag = onDrag
         return view
     }
     func updateUIView(_ view: UIView, context: Context) {
-        context.coordinator.onExit = onExit
+        context.coordinator.onDrag = onDrag
     }
     func makeCoordinator() -> Coordinator { Coordinator() }
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
-        var onExit: (() -> Void)?
-        private var fired = false
+        var onDrag: ((CGFloat, CGFloat, Bool) -> Void)?
         @objc func handle(_ gesture: UIPanGestureRecognizer) {
             guard let view = gesture.view else { return }
             let t = gesture.translation(in: view)
+            let v = gesture.velocity(in: view)
             switch gesture.state {
-            case .began:
-                fired = false
-            case .changed:
-                if !fired, t.x > 70, abs(t.y) < 60 {
-                    fired = true
-                    onExit?()
+            case .began, .changed:
+                if abs(t.y) < 80 {
+                    onDrag?(max(0, t.x), v.x, false)
                 }
             case .ended, .cancelled:
-                if !fired, t.x > 50, abs(t.y) < 60 {
-                    fired = true
-                    onExit?()
-                }
+                onDrag?(max(0, t.x), v.x, true)
             default:
                 break
             }
