@@ -9,16 +9,18 @@ private let readerLogQueue = DispatchQueue(label: "mohai.readerlog")
 func readerLog(_ message: String, reset: Bool = false) {
     let stamp = ISO8601DateFormatter().string(from: Date())
     let line = "[\(stamp)] \(message)\n"
-    readerLogQueue.async {
+    // 同步落盘：卡死时日志必须已经在磁盘上，不能等异步队列。
+    readerLogQueue.sync {
         guard let dir = FileManager.default.urls(
             for: .documentDirectory, in: .userDomainMask).first else { return }
         let url = dir.appendingPathComponent("reader.log")
         if reset || !FileManager.default.fileExists(atPath: url.path) {
-            try? line.write(to: url, atomically: true, encoding: .utf8)
+            try? line.write(to: url, atomically: false, encoding: .utf8)
         } else if let handle = try? FileHandle(forWritingTo: url) {
             defer { try? handle.close() }
             _ = try? handle.seekToEnd()
             try? handle.write(contentsOf: Data(line.utf8))
+            try? handle.synchronize()
         }
     }
 }
@@ -124,6 +126,7 @@ struct ReaderView: View {
     @Namespace private var glassNamespace
 
     init(book: Book) {
+        readerLog("init chapter=\(book.chapterIndex)", reset: true)
         self.book = book
         _chapterIndex = State(initialValue: max(0, book.chapterIndex))
         _scrollInitial = State(initialValue: book.chapterOffset)
@@ -477,7 +480,7 @@ struct ReaderView: View {
     private func readerDidAppear() {
         if !didStartReaderLog {
             didStartReaderLog = true
-            readerLog("appear chapter=\(chapterIndex) mode=\(pageMode)", reset: true)
+            readerLog("appear chapter=\(chapterIndex) mode=\(pageMode)")
         }
         launchLog("reader appear chapter=\(chapterIndex) mode=\(pageMode)")
     }
