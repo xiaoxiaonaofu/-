@@ -312,6 +312,8 @@ struct SourceImportView: View {
     @State private var lastURL: String?
     @State private var lastData: Data?
     @State private var cellularWarning = false
+    @State private var lastProgressAt = Date.now
+    @State private var stalledHint = false
 
     enum Phase: Equatable {
         case idle
@@ -366,7 +368,14 @@ struct SourceImportView: View {
                     }
                 }
                 if phase != .idle {
-                    Section("进度") { progressRow }
+                    Section("进度") {
+                        progressRow
+                        if stalledHint, phase.busy {
+                            Label("15 秒无进度，网络可能很慢，可继续等或取消重试",
+                                  systemImage: "clock.badge.exclamationmark")
+                                .font(.caption).foregroundStyle(.orange)
+                        }
+                    }
                 }
             }
             .navigationTitle("导入书源")
@@ -399,6 +408,20 @@ struct SourceImportView: View {
                 }
             }
             .onAppear { checkCellular() }
+            .interactiveDismissDisabled(phase.busy)
+            .onChange(of: phase) { _, _ in
+                lastProgressAt = .now
+                stalledHint = false
+            }
+            .task {
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(5))
+                    if phase.busy,
+                       Date.now.timeIntervalSince(lastProgressAt) > 15 {
+                        stalledHint = true
+                    }
+                }
+            }
         }
     }
 
@@ -492,11 +515,11 @@ struct SourceImportView: View {
             } catch is CancellationError {
                 phase = .failed("已取消")
             } catch let error as SourceImportParser.ImportError {
-                phase = .failed("下载失败：\(error.localizedDescription)")
+                phase = .failed("网络失败：\(error.localizedDescription)")
             } catch let error as URLError where error.code == .timedOut {
-                phase = .failed("下载超时（30 秒无响应），检查网络后重试")
+                phase = .failed("超时失败：30 秒无响应，检查网络后重试")
             } catch {
-                phase = .failed("下载失败：\(error.localizedDescription)")
+                phase = .failed("网络失败：\(error.localizedDescription)")
             }
         }
     }
@@ -523,7 +546,7 @@ struct SourceImportView: View {
             phase = .failed("已取消")
             return
         } catch {
-            phase = .failed("解析失败：不是有效的 Legado 书源 JSON")
+            phase = .failed("格式失败：不是有效的 Legado 书源 JSON")
             return
         }
         // 去重：已有书源一次 fetch 成字典，不再逐条查库
@@ -532,6 +555,7 @@ struct SourceImportView: View {
         for source in existing { byId[source.id] = source }
         var nextSort = (existing.map(\.sortOrder).max() ?? -1) + 1
         var imported = 0
+        var updated = 0
         phase = .writing(done: 0, total: outcome.items.count)
         for (index, item) in outcome.items.enumerated() {
             if Task.isCancelled {
@@ -550,6 +574,7 @@ struct SourceImportView: View {
                 old.rawJSON = item.raw
                 old.compatibility = issues.isEmpty ? "full" : "partial"
                 old.compatibilityReport = report
+                updated += 1
             } else {
                 let created = BookSource(
                     id: source.bookSourceUrl,
@@ -574,9 +599,8 @@ struct SourceImportView: View {
             _ = index
         }
         try? context.save()
-        var message = "④ 已导入 \(imported) 个书源"
-        if outcome.duplicates > 0 { message += "，包内重复跳过 \(outcome.duplicates)" }
-        if outcome.skipped > 0 { message += "，无效跳过 \(outcome.skipped)" }
+        let skippedTotal = outcome.duplicates + outcome.skipped
+        let message = "④ 导入 \(imported - updated) / 更新 \(updated) / 跳过 \(skippedTotal)"
         phase = .done(message)
         onDone?(message)
     }

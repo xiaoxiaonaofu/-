@@ -9,7 +9,7 @@ enum SourceImportParser {
             case .downloadFailed: return "链接下载失败"
             case .invalidJSON: return "不是有效的书源 JSON"
             case .unrecognized: return "二维码内容无法识别"
-            case .tooLarge: return "文件超过 50MB，已中止下载"
+            case .tooLarge: return "文件超过 30MB，已中止下载"
             }
         }
     }
@@ -35,7 +35,7 @@ enum SourceImportParser {
         throw ImportError.unrecognized
     }
 
-    /// 流式下载：请求超时 30s、资源超时 120s，超过 50MB 中止。
+    /// 流式下载：请求超时 30s、资源超时 180s，超过 30MB 中止。
     /// 旧版 2MB 上限会把 21MB 的 3907 条大包直接判失败。
     static func downloadData(_ link: String,
                              onProgress: (@Sendable (Int64, Int64) -> Void)? = nil)
@@ -45,7 +45,7 @@ enum SourceImportParser {
         }
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 30
-        config.timeoutIntervalForResource = 120
+        config.timeoutIntervalForResource = 180
         let session = URLSession(configuration: config)
         var request = URLRequest(url: url)
         request.timeoutInterval = 30
@@ -55,10 +55,10 @@ enum SourceImportParser {
         }
         let expected = response.expectedContentLength
         var data = Data()
-        if expected > 0 { data.reserveCapacity(Int(min(expected, 50 * 1024 * 1024))) }
+        if expected > 0 { data.reserveCapacity(Int(min(expected, 30 * 1024 * 1024))) }
         for try await byte in bytes {
             data.append(byte)
-            if data.count > 50 * 1024 * 1024 {
+            if data.count > 30 * 1024 * 1024 {
                 throw ImportError.tooLarge
             }
             if data.count % 262144 == 0 {
