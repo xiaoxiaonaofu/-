@@ -518,7 +518,7 @@ final class StabilityTests: XCTestCase {
 final class TemplateAndClassTests: XCTestCase {
     func testSingleBraceTemplate() {
         let collector = IssueCollector()
-        let engine = RuleEngine(collector: collector)
+        let engine = RuleEngine(baseURL: "", collector: collector)
         let context = RuleContext.from(#"{"wapBookId": 123}"#, baseURL: nil)
         let values = engine.strings(
             rule: "http://sma.yueyouxs.com/b/{$.wapBookId}.html",
@@ -527,7 +527,7 @@ final class TemplateAndClassTests: XCTestCase {
     }
     func testMultiClassLocator() {
         let collector = IssueCollector()
-        let engine = RuleEngine(collector: collector)
+        let engine = RuleEngine(baseURL: "", collector: collector)
         let context = RuleContext.from(
             #"<div class="v-words flex"><a href="/1">第一章</a></div>"#)
         let values = engine.strings(
