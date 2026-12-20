@@ -88,6 +88,8 @@ final class SourceBrowserModel: ObservableObject {
     @Published var progress: Double = 0
     @Published var currentURLString = ""
     @Published var sniffedLinks: [SniffedSourceLink] = []
+    /// F2 正文嗅探：页面正文就是书源 JSON 时的原文（2KB 预检通过才填）。
+    @Published var bodySourceJSON: String?
     @Published var intercept: BrowserIntercept?
     @Published var notice: BrowserNotice?
     @Published var finished: BrowserFinished?
@@ -233,6 +235,7 @@ final class SourceBrowserModel: ObservableObject {
                      didCommit navigation: WKNavigation!) {
             // 新页面已提交，旧页面的嗅探结果作废，等 didFinish 重新扫
             model?.sniffedLinks = []
+            model?.bodySourceJSON = nil
             if let url = webView.url?.absoluteString, !url.isEmpty {
                 model?.currentURLString = url
             }
@@ -306,6 +309,40 @@ final class SourceBrowserModel: ObservableObject {
                     if links.count >= 500 { break }
                 }
                 self?.model?.sniffedLinks = links
+                self?.scanBody(in: webView, existing: links)
+            }
+        }
+
+        /// F2 兜底：a[href] 没嗅到时扫正文 innerText。
+        /// 正文以 {/[ 开头且前 2KB 含 bookSourceUrl → 整页是书源 JSON；
+        /// 否则从正文提取 http(s) .json / legado 深链 URL 补进嗅探列表。
+        func scanBody(in webView: WKWebView, existing: [SniffedSourceLink]) {
+            let script = "(document.body ? document.body.innerText : '').slice(0, 2000000)"
+            webView.evaluateJavaScript(script) { [weak self] result, _ in
+                guard let text = result as? String, !text.isEmpty else { return }
+                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                let head = String(trimmed.prefix(2048))
+                if (trimmed.hasPrefix("{") || trimmed.hasPrefix("[")),
+                   head.contains("bookSourceUrl") {
+                    self?.model?.bodySourceJSON = trimmed
+                    return
+                }
+                guard existing.isEmpty else { return }
+                let pattern = #"https?://[^\s"'<>]+\.json[^\s"'<>]*|(?:legado|yuedu)://[^\s"'<>]+"#
+                guard let regex = try? NSRegularExpression(pattern: pattern) else { return }
+                let ns = text as NSString
+                var seen = Set<String>()
+                var links: [SniffedSourceLink] = []
+                for match in regex.matches(
+                    in: text, range: NSRange(location: 0, length: ns.length)) {
+                    let href = ns.substring(with: match.range)
+                    if let link = SniffedSourceLink.make(href: href, text: "正文链接"),
+                       seen.insert(link.id).inserted {
+                        links.append(link)
+                        if links.count >= 100 { break }
+                    }
+                }
+                if !links.isEmpty { self?.model?.sniffedLinks = links }
             }
         }
     }
@@ -379,6 +416,7 @@ struct SourceBrowserView: View {
                 if !started { blankHint }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if model.bodySourceJSON != nil { bodySourceBar }
             if !model.sniffedLinks.isEmpty { sniffBar }
             if phase != .idle { progressRow }
             navBar
@@ -395,7 +433,7 @@ struct SourceBrowserView: View {
                 .disabled(model.sniffedLinks.isEmpty || phase.busy)
             }
         }
-        .confirmationDialog("确认导入书源？", isPresented: Binding(
+        .confirmationDialog("确认导入这些书源？导入前请核对条数与来源域名，取消不会写入任何书源。", isPresented: Binding(
             get: { pending != nil },
             set: { presented in
                 if !presented, pending != nil { cancelPending() }
@@ -561,6 +599,51 @@ struct SourceBrowserView: View {
             }
             .padding(20)
             .frame(maxWidth: .infinity)
+        }
+    }
+
+    /// F2 正文即书源 JSON 时的操作条，导入仍走同一确认框。
+    private var bodySourceBar: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "doc.text.magnifyingglass")
+                .foregroundStyle(Color(hex: 0x2E5C6B))
+            Text("本页正文是书源 JSON").font(.subheadline.weight(.semibold))
+            Spacer()
+            Button("导入本页书源") { prepareImportBody() }
+                .font(.subheadline.weight(.semibold))
+                .disabled(phase.busy)
+        }
+        .padding(.horizontal, 14).padding(.vertical, 10)
+        .background(.bar)
+    }
+
+    private func prepareImportBody() {
+        guard !phase.busy, pending == nil,
+              let text = model.bodySourceJSON else { return }
+        workTask?.cancel()
+        workTask = Task { @MainActor in
+            phase = .working(text: "解析本页书源…", fraction: 0.5)
+            do {
+                let outcome = try await Task.detached(priority: .userInitiated) {
+                    try SourceImportParser.parseData(Data(text.utf8))
+                }.value
+                guard !outcome.items.isEmpty else {
+                    phase = .failed("本页正文没解析出书源，未导入")
+                    return
+                }
+                let existing = (try? context.fetch(
+                    FetchDescriptor<BookSource>())) ?? []
+                let host = URL(string: model.currentURLString)?.host ?? "本页"
+                pending = PendingImport(
+                    items: outcome.items, candidateIDs: [],
+                    domains: [host],
+                    existingIDs: Set(existing.map(\.id)),
+                    parseSkipped: outcome.skipped + outcome.duplicates,
+                    failedLinks: 0)
+                phase = .idle
+            } catch {
+                phase = .failed("本页书源解析失败，未导入")
+            }
         }
     }
 
