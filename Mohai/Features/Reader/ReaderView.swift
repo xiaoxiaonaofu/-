@@ -105,11 +105,10 @@ struct ReaderView: View {
         guard let pos = chapterPosition, pos > 0 else { return nil }
         return chapters[pos - 1].index
     }
-    private var isSampleBook: Bool { book.id.hasPrefix("sample-") }
     /// 正文四态：有缓存 / 加载中 / 加载失败 / 空正文。
     private enum ContentState { case ready, loading, failed, empty }
     private var contentState: ContentState {
-        if isSampleBook || chapter?.content.isEmpty == false { return .ready }
+        if chapter?.content.isEmpty == false { return .ready }
         if loadingChapterIndex == chapterIndex { return .loading }
         if loadError != nil { return .failed }
         return .empty
@@ -121,7 +120,7 @@ struct ReaderView: View {
     private func computeBodyText() -> String {
         var text = (chapter?.content.isEmpty == false)
             ? chapter!.content
-            : (isSampleBook ? SampleText.chapter(chapterIndex) : "")
+            : ""
         for rule in replaceRules where rule.bookId.isEmpty || rule.bookId == book.id {
             if rule.isRegex {
                 text = text.replacingOccurrences(
@@ -489,7 +488,6 @@ struct ReaderView: View {
 
     /// 拉取当前章正文：防重复，成功写回缓存，失败保留原因。
     private func loadCurrentChapter(force: Bool = false) {
-        guard !isSampleBook else { return }
         guard let chapter else {
             loadError = "这本书还没有目录，回到详情页重新加载"
             return

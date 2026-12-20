@@ -65,7 +65,17 @@ struct LegadoEngine: SourceEngineProtocol {
         }
         // 书源 header（JSON 字符串）+ 请求选项 header + 默认 UA
         var headers: [String: String] = [:]
-        if let headerText = source.header,
+        var headerText = source.header
+        if let raw = headerText, raw.contains("<js>") {
+            let script = raw
+                .replacingOccurrences(of: "<js>", with: "")
+                .replacingOccurrences(of: "</js>", with: "")
+            headerText = JSEngine(source: source,
+                                  collector: IssueCollector())
+                .run(script: script, result: "", field: "header",
+                     book: [:], chapter: [:])
+        }
+        if let headerText,
            let data = headerText.data(using: .utf8),
            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: String] {
             headers.merge(obj) { _, new in new }
@@ -120,6 +130,12 @@ struct LegadoEngine: SourceEngineProtocol {
 
     func fetch(template: String, source: LegadoSource,
                keyword: String = "", page: Int = 1) async throws -> Fetched {
+        guard !template.trimmingCharacters(
+                in: .whitespacesAndNewlines).isEmpty else {
+            throw SourceEngineError.parse(
+                field: "url",
+                reason: "取数地址为空，这个书源的地址规则没解析出来")
+        }
         guard let request = makeRequest(template: template, source: source,
                                         keyword: keyword, page: page),
               let url = request.url else {
@@ -128,7 +144,7 @@ struct LegadoEngine: SourceEngineProtocol {
                     field: "searchUrl",
                     reason: "搜索地址没有关键词占位符，该源会返回首页推荐列表")
             }
-            throw SourceEngineError.parse(field: "url", reason: "地址无法解析：\(template)")
+            throw SourceEngineError.parse(field: "url", reason: "地址无法解析：\(template.isEmpty ? "（空地址）" : template)")
         }
         let data: Data
         let status: Int
@@ -234,6 +250,11 @@ struct LegadoEngine: SourceEngineProtocol {
                 engine.firstString(rule: rules["bookUrl"],
                                    field: "ruleSearch.bookUrl", in: item) ?? "",
                 source: source, baseURL: baseURL)
+            guard !bookURL.isEmpty else {
+                collector.add(field: "ruleSearch.bookUrl",
+                              reason: "书籍地址为空，该源搜索规则可能已失效")
+                return nil
+            }
             return SearchResult(
                 sourceId: source.bookSourceUrl,
                 sourceName: source.bookSourceName,

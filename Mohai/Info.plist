@@ -22,6 +22,10 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>用于扫描书源二维码，快速导入书源</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>用于从相册选择书源二维码图片，识别后导入书源</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<!-- 书源由用户导入，大量是 http 站点；不放行则全部加载失败 -->

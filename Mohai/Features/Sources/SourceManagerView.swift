@@ -7,6 +7,7 @@ struct SourceManagerView: View {
     @Environment(\.modelContext) private var context
     @Query(sort: \BookSource.sortOrder) private var sources: [BookSource]
     @State private var showImporter = false
+    @State private var showQRImport = false
     @State private var toast: String?
     @State private var testResults: [String: String] = [:]
     @State private var testing = false
@@ -33,6 +34,14 @@ struct SourceManagerView: View {
                                 HStack(spacing: 6) {
                                     if !source.group.isEmpty {
                                         tag(source.group, color: .secondary)
+                                    }
+                                    if let legado = try? JSONDecoder().decode(
+                                        LegadoSource.self,
+                                        from: Data(source.rawJSON.utf8)) {
+                                        let level = legado.compatibilityLevel
+                                        tag(level.rawValue,
+                                            color: level == .standard
+                                                ? .green : .secondary)
                                     }
                                     switch source.compatibility {
                                     case "full": tag("完全兼容", color: .green)
@@ -83,12 +92,23 @@ struct SourceManagerView: View {
                 }
                 .disabled(testing || sources.isEmpty)
             }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { showQRImport = true } label: {
+                    Image(systemName: "qrcode.viewfinder")
+                }
+                .accessibilityLabel("扫码导入")
+            }
             ToolbarItem(placement: .topBarTrailing) { EditButton() }
             ToolbarItem(placement: .topBarTrailing) {
                 Button { showImporter = true } label: {
                     Image(systemName: "plus")
                 }
                 .accessibilityLabel("导入书源")
+            }
+        }
+        .sheet(isPresented: $showQRImport) {
+            QRImportView { code in
+                Task { await importFromCode(code) }
             }
         }
         .sheet(isPresented: $showImporter) {
@@ -103,7 +123,44 @@ struct SourceManagerView: View {
         .animation(Motion.standard, value: toast)
     }
 
-    /// 并发 8 测源：关键词「斗罗大陆」搜索→第一条→目录。
+    private func importFromCode(_ code: String) async {
+        do {
+            let parsed = try await SourceImportParser.parse(code)
+            let existing = Set(sources.map(\.id))
+            var imported = 0, skipped = 0
+            for source in parsed {
+                if existing.contains(source.bookSourceUrl) {
+                    skipped += 1
+                    continue
+                }
+                let raw = (try? JSONEncoder().encode(source))
+                    .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+                let report = CompatibilityChecker.check(source)
+                context.insert(BookSource(
+                    id: source.bookSourceUrl,
+                    name: source.bookSourceName,
+                    group: source.bookSourceGroup ?? "",
+                    type: source.bookSourceType ?? 0,
+                    sortOrder: sources.count + imported,
+                    rawJSON: raw,
+                    compatibility: report.isEmpty ? "full" : "partial",
+                    compatibilityReport: report
+                        .map { "\($0.field)：\($0.reason)" }
+                        .joined(separator: "\n")))
+                imported += 1
+            }
+            try? context.save()
+            toast = "已导入 \(imported) 个书源，跳过 \(skipped) 个重复"
+        } catch {
+            toast = error.localizedDescription
+        }
+        Task {
+            try? await Task.sleep(for: .seconds(3))
+            toast = nil
+        }
+    }
+
+    /// 并发 8 测源：搜索→详情→目录→第一章正文四步全链路。
     private func testAllSources() async {
         testing = true
         defer { testing = false }
@@ -127,10 +184,17 @@ struct SourceManagerView: View {
                         guard let first = results.first else {
                             return (id, "不可用：规则未命中，搜索无结果")
                         }
+                        let detail = try await engine.bookInfo(
+                            source: legado, result: first)
                         let toc = try await engine.tableOfContents(
-                            source: legado, bookURL: first.bookURL)
-                        return toc.isEmpty
-                            ? (id, "不可用：没解析出目录")
+                            source: legado, bookURL: detail.bookURL)
+                        guard let chapter = toc.first else {
+                            return (id, "不可用：目录步骤失败，没解析出目录")
+                        }
+                        let content = try await engine.chapterContent(
+                            source: legado, chapter: chapter)
+                        return content.isEmpty
+                            ? (id, "不可用：正文步骤失败，正文为空")
                             : (id, "可用（\(toc.count) 章）")
                     } catch {
                         return (id, "不可用：\(error.localizedDescription)")
@@ -146,7 +210,12 @@ struct SourceManagerView: View {
         }
         UserDefaults.standard.set(usable, forKey: "sourceUsable")
         let ok = usable.values.filter { $0 }.count
-        toast = "测源完成：可用 \(ok)/\(list.count)"
+        let searchOK = testResults.values.filter {
+            !$0.contains("搜索无结果") }.count
+        let tocOK = testResults.values.filter {
+            $0.hasPrefix("可用") || $0.contains("正文步骤") }.count
+        toast = "测源完成：\(ok)/\(list.count) 可用"
+            + "（搜索\(searchOK) 目录\(tocOK) 正文\(ok)）"
     }
 
     private func tag(_ text: String, color: Color) -> some View {

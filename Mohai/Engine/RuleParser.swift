@@ -205,6 +205,34 @@ struct RuleEngine {
 
     // MARK: 单条规则
 
+    private func fillTemplate(_ rule: String, field: String,
+                              in context: RuleContext) -> String? {
+        var text = rule
+        for pattern in ["\\{\\{(\\$[^}]*)\\}\\}",
+                        "(?<!\\{)\\{(\\$[^}]*)\\}(?!\\})"] {
+            guard let regex = try? NSRegularExpression(pattern: pattern)
+            else { continue }
+            let matches = regex.matches(
+                in: text, range: NSRange(text.startIndex..., in: text))
+            for match in matches.reversed() {
+                guard let whole = Range(match.range, in: text),
+                      let inner = Range(match.range(at: 1), in: text)
+                else { continue }
+                var value = ""
+                for part in String(text[inner])
+                    .components(separatedBy: "||") {
+                    let v = jsonPath(
+                        part.trimmingCharacters(in: .whitespaces),
+                        field: field, in: context)
+                        .first.map(stringify) ?? ""
+                    if !v.isEmpty { value = v; break }
+                }
+                text.replaceSubrange(whole, with: value)
+            }
+        }
+        return text.contains("{") && text.contains("$") ? nil : text
+    }
+
     private func evaluateSingle(rule: String, field: String,
                                 in context: RuleContext) -> [String] {
         var rule = rule.trimmingCharacters(in: .whitespaces)
@@ -221,22 +249,11 @@ struct RuleEngine {
             rule = String(rule.dropFirst(6))
             return jsonPath(rule, field: field, in: context).map(stringify)
         }
-        // 模板式规则：/book/chapter/{{$.id}}.html —— 内嵌 {{$.字段}} 替换后作字面值
-        if rule.contains("{{") {
-            var text = rule
-            let pattern = "\\{\\{(\\$[^}]*)\\}\\}"
-            if let regex = try? NSRegularExpression(pattern: pattern) {
-                let matches = regex.matches(
-                    in: text, range: NSRange(text.startIndex..., in: text))
-                for match in matches.reversed() {
-                    guard let whole = Range(match.range, in: text),
-                          let inner = Range(match.range(at: 1), in: text) else { continue }
-                    let value = jsonPath(String(text[inner]), field: field, in: context)
-                        .first.map(stringify) ?? ""
-                    text.replaceSubrange(whole, with: value)
-                }
+        // 模板式规则：{{$.id}} 与 {$.id} 两种括号都替换，支持 || 默认值
+        if rule.contains("{") && rule.contains("$") {
+            if let filled = fillTemplate(rule, field: field, in: context) {
+                return [filled]
             }
-            if !text.contains("{{") { return [text] }
         }
         if rule.hasPrefix("@css:") {
             return cssStrings(rule: String(rule.dropFirst(5)), field: field, in: context)
@@ -367,8 +384,12 @@ struct RuleEngine {
                 let pool = node.descendants()
                 switch kind {
                 case "class":
-                    matched += pool.filter {
-                        ($0.attr("class") ?? "").split(separator: " ").contains(Substring(rest))
+                    let wanted = rest.split(separator: " ").map(String.init)
+                    matched += pool.filter { node in
+                        let classes = Set((node.attr("class") ?? "")
+                            .split(separator: " ").map(String.init))
+                        return !wanted.isEmpty
+                            && wanted.allSatisfy(classes.contains)
                     }
                 case "id":
                     matched += pool.filter { $0.attr("id") == rest }

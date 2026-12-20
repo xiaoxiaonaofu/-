@@ -514,3 +514,25 @@ final class StabilityTests: XCTestCase {
         XCTAssertNoThrow(try WebDAVClient(config: config).makeRequestForTest())
     }
 }
+
+final class TemplateAndClassTests: XCTestCase {
+    func testSingleBraceTemplate() {
+        let collector = IssueCollector()
+        let engine = RuleEngine(collector: collector)
+        let context = RuleContext.from(#"{"wapBookId": 123}"#)
+        let values = engine.strings(
+            rule: "http://sma.yueyouxs.com/b/{$.wapBookId}.html",
+            field: "chapterUrl", in: context)
+        XCTAssertEqual(values, ["http://sma.yueyouxs.com/b/123.html"])
+    }
+    func testMultiClassLocator() {
+        let collector = IssueCollector()
+        let engine = RuleEngine(collector: collector)
+        let context = RuleContext.from(
+            #"<div class="v-words flex"><a href="/1">第一章</a></div>"#)
+        let values = engine.strings(
+            rule: "class.v-words flex@tag.a@text",
+            field: "chapterName", in: context)
+        XCTAssertEqual(values, ["第一章"])
+    }
+}

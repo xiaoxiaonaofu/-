@@ -5,6 +5,21 @@ struct RootView: View {
     @Environment(\.modelContext) private var context
     @AppStorage("themeId") private var themeId = "xuanzhi"
     @State private var selection = 0
+    @AppStorage("didPurgeSampleData") private var didPurgeSampleData = false
+
+    private func purgeSampleDataIfNeeded() {
+        guard !didPurgeSampleData else { return }
+        let books = (try? context.fetch(FetchDescriptor<Book>())) ?? []
+        for book in books where book.title == "山海拾遗录" {
+            context.delete(book)
+        }
+        let sources = (try? context.fetch(FetchDescriptor<BookSource>())) ?? []
+        for source in sources where source.id.contains("example.com") {
+            context.delete(source)
+        }
+        try? context.save()
+        didPurgeSampleData = true
+    }
 
     var body: some View {
         TabView(selection: $selection) {
@@ -22,9 +37,7 @@ struct RootView: View {
         .tint(Color(hex: 0x2E5C6B))
         .preferredColorScheme(themeId == ReadingTheme.autoId ? nil : (ReadingTheme.named(themeId).isDark ? .dark : .light))
         .task {
-            #if DEBUG
-            SampleData.seedIfNeeded(context)
-            #endif
+            purgeSampleDataIfNeeded()
             // 启动自动同步一轮；云端变化时再同步（增量，只传变化的书）
             CloudSync.shared.sync(context: context)
             // WebDAV 每日自动备份：开启且距上次超过 24 小时才跑

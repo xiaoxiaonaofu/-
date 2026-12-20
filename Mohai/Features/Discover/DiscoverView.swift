@@ -4,6 +4,7 @@ import SwiftData
 struct DiscoverView: View {
     @Query(sort: \BookSource.sortOrder) private var sources: [BookSource]
     @AppStorage("themeId") private var themeId = "xuanzhi"
+    @AppStorage("includeLowCompatibilitySources") private var includeLowCompatibility = false
     @Environment(\.colorScheme) private var colorScheme
     @State private var keyword = ""
     @State private var results: [SearchResult] = []
@@ -175,6 +176,7 @@ struct DiscoverView: View {
                             Text("并发 32").tag(32)
                         }
                         Toggle("按来源数量排序", isOn: $sortBySourceCount)
+                        Toggle("包含兼容性较低的书源", isOn: $includeLowCompatibility)
                         .onChange(of: sortBySourceCount) { _, _ in refreshSorted() }
                     } label: {
                         Image(systemName: "slider.horizontal.3")
@@ -266,9 +268,12 @@ struct DiscoverView: View {
         let limit = concurrency
         let task = Task { @MainActor in
             // 书源 JSON 解码放后台，2000 个源不卡主线程
+            let includeLow = includeLowCompatibility
             let legadoSources: [LegadoSource] = await Task.detached(priority: .userInitiated) {
                 rawSources.compactMap {
                     try? JSONDecoder().decode(LegadoSource.self, from: Data($0.utf8))
+                }.filter {
+                    includeLow || $0.compatibilityLevel == .standard
                 }
             }.value
             let engine = LegadoEngine()
