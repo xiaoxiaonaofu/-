@@ -175,6 +175,14 @@ struct DiscoverView: View {
             .navigationTitle("发现")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
+                    NavigationLink {
+                        SourceBrowserView()
+                    } label: {
+                        Image(systemName: "globe")
+                    }
+                    .accessibilityLabel("书源浏览器")
+                }
+                ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         Picker("搜索并发", selection: $concurrency) {
                             Text("并发 4").tag(4)
