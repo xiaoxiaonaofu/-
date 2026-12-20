@@ -85,7 +85,9 @@ struct ReaderView: View {
     @State private var scrollOverscrollSince: Date?
     @State private var pendingTTSRestart = false
     @State private var volumeBaselineReady = false
-    @State private var turnLockedUntil = Date.distantPast // 单击/拖动翻页互斥锁，防双触发跳多页
+    @State private var turnLockedUntil = Date.distantPast // 兼容保留
+    @State private var turnAnimationToken = 0
+    @State private var lastTapTurnAt = Date.distantPast
     @State private var scrollProgress = 0.0
     @State private var annotateText: String?
     @State private var annotationDraft = ""
@@ -347,6 +349,7 @@ struct ReaderView: View {
         .onReceive(Timer.publish(every: 1, on: .main, in: .common)
             .autoconnect()) { _ in handleSecondTick() }
         .onChange(of: pageIndex) { _, new in
+            NotificationCenter.default.post(name: .mohaiPageChanged, object: nil)
             scheduleSaveProgress()
             lastPageTurnAt = .now
             if pages.indices.contains(new) {
@@ -935,62 +938,51 @@ struct ReaderView: View {
     private func handleCoverDrag(_ x: CGFloat, velocity: CGFloat = 0, ended: Bool, width: CGFloat) {
         guard !showMenu else { dragState.offset = 0; return }
         if !ended {
-            guard Date.now >= turnLockedUntil else { return }
-            dragState.offset = x
+            // B1 跟手可打断：新拖动打断收尾动画，offset 恒=手指 x
+            turnAnimationToken += 1
+            var t = Transaction(); t.animation = nil
+            withTransaction(t) { dragState.offset = x }
             return
         }
-        let threshold: CGFloat = 70
-        guard Date.now >= turnLockedUntil else { dragState.offset = 0; return }
-        // 速度判定对齐系统：快甩即使位移小也翻页
-        let goNext = x < -threshold || (x < -20 && velocity < -500)
-        let goPrev = x > threshold || (x > 20 && velocity > 500)
+        let goNext = x < -70 || (x < -20 && velocity < -500)
+        let goPrev = x > 70 || (x > 20 && velocity > 500)
         if goNext || goPrev {
-            turnLockedUntil = Date.now.addingTimeInterval(0.45)
-        }
-        if goNext {
-            withAnimation(.easeOut(duration: 0.28)) { dragState.offset = -width }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
-                turnPage(1)
-                dragState.offset = 0
-                turnLockedUntil = .now
+            turnAnimationToken += 1
+            let token = turnAnimationToken
+            let delta = goNext ? 1 : -1
+            withAnimation(.easeOut(duration: 0.22)) {
+                dragState.offset = goNext ? -width : width
             }
-        } else if goPrev {
-            withAnimation(.easeOut(duration: 0.28)) { dragState.offset = width }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
-                turnPage(-1)
-                dragState.offset = 0
-                turnLockedUntil = .now
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+                guard token == turnAnimationToken else { return }
+                turnPage(delta)
+                var t = Transaction(); t.animation = nil
+                withTransaction(t) { dragState.offset = 0 }
             }
         } else {
-            withAnimation(Motion.standard) { dragState.offset = 0 }
+            withAnimation(.easeOut(duration: 0.22)) { dragState.offset = 0 }
         }
     }
 
     /// 单击翻页也带效果：覆盖/平移整页滑出，淡入在 turnPage 内。
     private func animatedTurn(_ delta: Int) {
-        // 互斥锁：一次单击只推进一页。覆盖三页叠放时多个 UITextView
-        // 的 tap/pan 可能重复回调，动画未完的二次触发也必须丢弃。
-        guard Date.now >= turnLockedUntil else { return }
-        // B4 越界不播飞出，直接跨章/toast
-        guard pages.indices.contains(pageIndex + delta) else {
+        // B2 连点流畅：仅 0.05s 去重防同一 tap 多视图重复，不阻塞连点
+        guard Date.now.timeIntervalSince(lastTapTurnAt) > 0.05 else { return }
+        lastTapTurnAt = .now
+        turnAnimationToken += 1
+        let token = turnAnimationToken
+        guard pages.indices.contains(pageIndex + delta),
+              pageMode == "cover" || pageMode == "slide" else {
             turnPage(delta)
             return
         }
-        turnLockedUntil = Date.now.addingTimeInterval(0.45)
-        guard pageMode == "cover" || pageMode == "slide" else {
-            turnPage(delta)
-            turnLockedUntil = .now   // B3 无动画立即解锁
-            return
-        }
+        // 立即推进，装饰滑入可打断
+        turnPage(delta)
         let width = lastSize.width > 0 ? lastSize.width : 390
-        withAnimation(.easeOut(duration: 0.3)) {
-            dragState.offset = delta > 0 ? -width : width
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-            turnPage(delta)
-            dragState.offset = 0
-            turnLockedUntil = .now   // B3 动画完成立即解锁
-        }
+        var t = Transaction(); t.animation = nil
+        withTransaction(t) { dragState.offset = delta > 0 ? width * 0.25 : -width * 0.25 }
+        withAnimation(.easeOut(duration: 0.18)) { dragState.offset = 0 }
+        _ = token
     }
 
     private func flushStats() {
@@ -2128,7 +2120,7 @@ struct CoverPagerView: View {
                                revision: contentRevision ^ pageIndex)
                     .offset(x: dragState.offset)
                     .shadow(color: .black.opacity(dragState.offset != 0 ? 0.25 : 0), radius: 12, x: -6)
-                    .id("cur")
+                    .id("cur-\(pageIndex)")
             }
         }
     }

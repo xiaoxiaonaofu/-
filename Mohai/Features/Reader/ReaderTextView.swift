@@ -45,6 +45,15 @@ enum TTSHighlight {
     }
 }
 
+/// B3 去双击选词：双击 tap 不开始，长按选中菜单保留。
+final class ReaderUITextView: UITextView {
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if let tap = gestureRecognizer as? UITapGestureRecognizer,
+           tap.numberOfTapsRequired == 2 { return false }
+        return super.gestureRecognizerShouldBegin(gestureRecognizer)
+    }
+}
+
 struct ReaderTextView: UIViewRepresentable {
     let attributedText: NSAttributedString
     var scrollable: Bool = false
@@ -61,7 +70,7 @@ struct ReaderTextView: UIViewRepresentable {
     var isPrimary: Bool = true   // B22 仅当前页/滚动正文注册 TTS 高亮
 
     func makeUIView(context: Context) -> UITextView {
-        let view = UITextView()
+        let view = ReaderUITextView()
         _ = view.layoutManager   // 强制 TextKit 1，与分页器 NSLayoutManager 一致
         view.isScrollEnabled = scrollable   // makeUIView 里就要设，不能只在 updateUIView
         view.textContainer.widthTracksTextView = true
@@ -154,7 +163,7 @@ struct ReaderTextView: UIViewRepresentable {
             guard let view = gesture.view else { return }
             let x = gesture.translation(in: view).x
             switch gesture.state {
-            case .changed: onPageDrag?(x, gesture.velocity(in: view).x, false)
+            case .began, .changed: onPageDrag?(x, gesture.velocity(in: view).x, false)
             case .ended:
                 lastPanEndAt = .now; lastPanX = x
                 onPageDrag?(x, gesture.velocity(in: view).x, true)

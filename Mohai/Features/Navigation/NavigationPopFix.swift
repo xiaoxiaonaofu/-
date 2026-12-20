@@ -73,7 +73,10 @@ struct NavigationPopFix: UIViewControllerRepresentable {
 /// 阅读页出现时禁用 nav.view 上「是 UIPan 但不是 ScreenEdgePan」
 /// 的手势，只保留 interactivePopGestureRecognizer（左边缘 24pt）；
 /// 离开时恢复，详情页全屏右滑返回不受影响。
-extension Notification.Name { static let mohaiChapterChanged = Notification.Name("mohaiChapterChanged") }
+extension Notification.Name {
+    static let mohaiChapterChanged = Notification.Name("mohaiChapterChanged")
+    static let mohaiPageChanged = Notification.Name("mohaiPageChanged")
+}
 
 struct ZoomEdgeOnlyLimiter: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> UIViewController { Probe() }
@@ -99,6 +102,9 @@ struct ZoomEdgeOnlyLimiter: UIViewControllerRepresentable {
             NotificationCenter.default.addObserver(
                 self, selector: #selector(chapterChanged),
                 name: .mohaiChapterChanged, object: nil)
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(pageChanged),
+                name: .mohaiPageChanged, object: nil)
         }
 
         override func viewDidLayoutSubviews() {
@@ -114,6 +120,7 @@ struct ZoomEdgeOnlyLimiter: UIViewControllerRepresentable {
         }
 
         @objc private func chapterChanged() { applyLimit(logFrame: true) }
+        @objc private func pageChanged() { applyLimit() }
 
         func applyLimit(logFrame: Bool = false) {
             guard let nav = navigationController, isViewLoaded, view.window != nil else { return }
