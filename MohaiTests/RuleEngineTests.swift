@@ -903,7 +903,7 @@ final class CaptchaDetectorTests: XCTestCase {
         }
 
         // 长正文里出现「请输入验证码」不误报
-        let longBody = String(repeating: "正文里写道请输入验证码的故事。", count: 2000)
+        let longBody = String(repeating: "这是正文内容。", count: 500) + "正文里写道请输入验证码的故事。" + String(repeating: "继续正文。", count: 500)
         engine.requestHandler = { _ in (Data(longBody.utf8), 200) }
         let fetched = try await engine.fetch(template: source.searchUrl!,
                                              source: source, keyword: "x")
