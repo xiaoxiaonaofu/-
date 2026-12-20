@@ -451,6 +451,10 @@ struct ReaderView: View {
         .onChange(of: turn.pendingDelta) { _, d in
             guard let d else { return }
             turnPage(d)
+            readerLog("turn-commit page=\(pageIndex) pages=\(pages.count) " +
+                "isTurning=\(turn.isTurning) offset=\(turn.offset) " +
+                "bodyBuilding=\(bodyBuilding) state=\(contentState) " +
+                "theme=\(themeId) font=\(fontSize)")
             turn.pendingDelta = nil
             turn.drainNext()
         }
@@ -793,6 +797,7 @@ struct ReaderView: View {
                                onPageDrag: { x, velocity, ended in
                                    handleFadeDrag(x, velocity: velocity, ended: ended)
                                },
+                               deferPanToSelection: true,
                                revision: contentRevision ^ pageIndex)
                     .id(pageIndex)
                     .transition(.opacity)
@@ -1012,6 +1017,7 @@ struct ReaderView: View {
         turn.mode = pageMode
         turn.pageIndex = pageIndex
         turn.pageCount = pages.count
+        turn.drainNext()   // v1.3 上下文同步后播放排队（跨章保连点）
     }
 
     private func flushStats() {
@@ -1161,7 +1167,7 @@ struct ReaderView: View {
 
     private func applyPages(_ newPages: [NSAttributedString],
                             fraction: Double, keepProgress: Bool) {
-        turn.reset()   // v1.2 重排换页取消进行中的 settle，防 isTurning 永锁灰页
+        turn.reset(clearQueue: false)   // v1.3 重排取消 settle 但保连点队列
         pages = newPages
         if !newPages.isEmpty, !processedBody.isEmpty { scheduleEntryReady() }
         pageIndex = keepProgress

@@ -29,9 +29,9 @@ final class ReaderTurnEngine: ObservableObject {
     func setBusy(_ b: Bool) { isTurning = b }
     func endBusy() { isTurning = false; drainNext() }
 
-    /// 切章/重试复位：清队列、清位移、解锁。
-    func reset() {
-        queue.removeAll()
+    /// 切章/重试复位：清位移、解锁；clearQueue=false 时保留连点队列（v1.3 跨章保连点）。
+    func reset(clearQueue: Bool = true) {
+        if clearQueue { queue.removeAll() }
         settleDelta = nil
         isTurning = false
         pendingDelta = nil

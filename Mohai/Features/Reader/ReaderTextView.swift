@@ -68,6 +68,8 @@ struct ReaderTextView: UIViewRepresentable {
     var onPageDrag: ((CGFloat, CGFloat, Bool) -> Void)? = nil
     var revision: Int = 0
     var isPrimary: Bool = true   // B22 仅当前页/滚动正文注册 TTS 高亮
+    /// v1.3 淡入：pan 让位长按选词 + minimumDistance  emulation，防选词误翻。
+    var deferPanToSelection: Bool = false
 
     func makeUIView(context: Context) -> UITextView {
         let view = ReaderUITextView()
@@ -106,6 +108,11 @@ struct ReaderTextView: UIViewRepresentable {
                 action: #selector(Coordinator.handlePagePan(_:)))
             pan.delegate = context.coordinator
             pan.cancelsTouchesInView = false
+            context.coordinator.deferPan = deferPanToSelection
+            if deferPanToSelection,
+               let lp = view.gestureRecognizers?.first(where: { $0 is UILongPressGestureRecognizer }) {
+                pan.require(toFail: lp)   // v1.3 淡入：选词优先
+            }
             view.addGestureRecognizer(pan)
         }
         context.coordinator.onPageDrag = onPageDrag
@@ -130,6 +137,15 @@ struct ReaderTextView: UIViewRepresentable {
         }
         if isPrimary, TTSHighlight.textView !== view {
             TTSHighlight.textView = view
+        }
+        context.coordinator.deferPan = deferPanToSelection
+        if !scrollable {
+            // v1.3 灰字取证：闸门是否漏更新 / 文本色 / 内容长度是否对齐
+            readerLog("gray-probe rev=\(revision) oldRev=\(context.coordinator.lastRevision) " +
+                "gateSkipped=\(context.coordinator.lastRevision == revision) " +
+                "textColor=\(view.textColor.description) " +
+                "attrLen=\(view.attributedText.length) expectLen=\(attributedText.length) " +
+                "isPrimary=\(isPrimary)")
         }
         if context.coordinator.lastRevision != revision {
             context.coordinator.lastRevision = revision
@@ -156,12 +172,15 @@ struct ReaderTextView: UIViewRepresentable {
         var tapMode: String = "zones"
         var onPageDrag: ((CGFloat, CGFloat, Bool) -> Void)?
         var lastRevision: Int = Int.min
+        var deferPan = false   // v1.3 淡入 minimumDistance emulation
         var lastPanEndAt = Date.distantPast
         var lastPanX: CGFloat = 0
 
         @objc func handlePagePan(_ gesture: UIPanGestureRecognizer) {
             guard let view = gesture.view else { return }
             let x = gesture.translation(in: view).x
+            // v1.3 淡入：位移<12 不跟手（minimumDistance emulation），防选词误触
+            if deferPan, abs(x) < 12, gesture.state != .ended { return }
             switch gesture.state {
             case .began, .changed: onPageDrag?(x, gesture.velocity(in: view).x, false)
             case .ended:
@@ -475,6 +494,7 @@ struct ReaderPageView: View {
     var onPageDrag: ((CGFloat, CGFloat, Bool) -> Void)? = nil
     var revision: Int = 0
     var isPrimary: Bool = true
+    var deferPanToSelection: Bool = false
 
     private var hardwareTopInset: CGFloat {
         (UIApplication.shared.connectedScenes.first as? UIWindowScene)?
@@ -494,7 +514,8 @@ struct ReaderPageView: View {
                                onSelection: onSelection,
                                onEdgeTap: onEdgeTap, tapMode: tapMode,
                                onPageDrag: onPageDrag,
-                               revision: revision, isPrimary: isPrimary)
+                               revision: revision, isPrimary: isPrimary,
+                               deferPanToSelection: deferPanToSelection)
                     .frame(width: w, height: h, alignment: .topLeading)
                     .clipped()
                     .offset(x: contentInsets.leading + 22,
