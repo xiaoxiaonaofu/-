@@ -114,7 +114,7 @@ struct QRScannerView: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(onCode: onCode) }
 
     func makeUIView(context: Context) -> UIView {
-        let view = UIView()
+        let view = PreviewView()
         view.backgroundColor = .black
         let session = AVCaptureSession()
         context.coordinator.session = session
@@ -132,7 +132,7 @@ struct QRScannerView: UIViewRepresentable {
         let preview = AVCaptureVideoPreviewLayer(session: session)
         preview.videoGravity = .resizeAspectFill
         preview.frame = view.bounds
-        preview.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.previewLayer = preview
         view.layer.addSublayer(preview)
         DispatchQueue.global(qos: .userInitiated).async {
             session.startRunning()
@@ -153,6 +153,14 @@ struct QRScannerView: UIViewRepresentable {
         let session = coordinator.session
         DispatchQueue.global(qos: .userInitiated).async {
             session?.stopRunning()
+        }
+    }
+
+    final class PreviewView: UIView {
+        var previewLayer: AVCaptureVideoPreviewLayer?
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            previewLayer?.frame = bounds
         }
     }
 

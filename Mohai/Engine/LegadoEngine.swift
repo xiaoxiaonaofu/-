@@ -71,7 +71,8 @@ struct LegadoEngine: SourceEngineProtocol {
                 .replacingOccurrences(of: "<js>", with: "")
                 .replacingOccurrences(of: "</js>", with: "")
             headerText = JSEngine(source: source,
-                                  collector: IssueCollector())
+                                  collector: IssueCollector(),
+                                  ajaxHandler: { _ in "" })
                 .run(script: script, result: "", field: "header",
                      book: [:], chapter: [:])
         }
