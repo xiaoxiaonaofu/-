@@ -36,6 +36,16 @@ jobs:
           tail -50 test.log
           xcrun xcresulttool get test-results summary --path TestResults.xcresult >> test.log 2>&1 || true
           exit ${STATUS:-0}
+      - name: Echo DRIFT lines (always)
+        if: always()
+        run: grep -E "DRIFT" test.log || true
+      - name: Upload test log (always)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-log
+          path: test.log
+          retention-days: 14
       - name: Save failure log to ci-log branch
         if: failure()
         run: |

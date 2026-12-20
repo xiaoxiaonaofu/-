@@ -816,9 +816,22 @@ struct ReaderView: View {
                               onSlices: { adoptLiveSlices($0) })
                     .id(chapterIndex)
             }
-        default:   // cover 覆盖 / slide 平移：整页跟手滑动
+        case "cover":
+            // v1.7 覆盖单独重构：UIKit 容器满帧跟手，单击/手滑同通道；其余模式不动。
+            CoverUIKitView(pages: pages, pageIndex: pageIndex,
+                           contentRevision: contentRevision,
+                           background: theme.background, insets: insets,
+                           tapMode: tapMode,
+                           offsetPaging: offsetPaging,
+                           fullAttributed: fullAttributed,
+                           pageSlices: pageSlices,
+                           onCommit: { turnPage($0) },
+                           onMiddleTap: { handleEdgeTap(0) },
+                           onSelection: handleSelection,
+                           onMeasure: handleMeasure)
+        default:   // slide 平移（v1.7 保持不动）
             CoverPagerView(pages: pages, pageIndex: pageIndex,
-                           isSlide: pageMode == "slide", size: size,
+                           isSlide: true, size: size,
                            background: theme.background, insets: insets,
                            tapMode: tapMode, contentRevision: contentRevision,
                            engine: turn,
@@ -2293,8 +2306,8 @@ struct FadePagerView: View {
                        onMeasure: onMeasure,
                        contentInsets: insets, tapMode: tapMode,
                        onPageDrag: primary ? onPageDrag : nil,
-                       revision: contentRevision ^ i, isPrimary: primary,
                        deferPanToSelection: true,
+                       revision: contentRevision ^ i, isPrimary: primary,
                        offsetPaging: offsetPaging,
                        pageStartY: pageSlices.indices.contains(i) ? pageSlices[i].startY : 0,
                        pageHeight: pageSlices.indices.contains(i) ? pageSlices[i].height : nil,
