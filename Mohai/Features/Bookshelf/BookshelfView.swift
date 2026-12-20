@@ -314,6 +314,7 @@ struct BookDetailView: View {
     @State private var showReader = false
     @State private var reloadingTOC = false
     @State private var tocMessage: String?
+    @State private var showCoverSearch = false
     private var theme: ReadingTheme { ReadingTheme.resolved(themeId, dark: colorScheme == .dark) }
 
     var body: some View {
@@ -359,6 +360,16 @@ struct BookDetailView: View {
                 .tint(Color(hex: book.accentHex))
                 .padding(.horizontal, 20)
 
+                Button {
+                    showCoverSearch = true
+                } label: {
+                    Label("换封面（聚合搜图）", systemImage: "photo.on.rectangle.angled")
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                }
+                .buttonStyle(.bordered)
+                .padding(.horizontal, 20)
+
                 // B34：重新加载目录（目录为空/源站更新时不用删书重加）
                 Button {
                     Task { await reloadTOC() }
@@ -392,6 +403,7 @@ struct BookDetailView: View {
         }
         .background(theme.background)
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showCoverSearch) { CoverSearchView(book: book) }
         .navigationDestination(isPresented: $showReader) {
             // A-1 恢复 zoom：全屏 pan 由 ZoomEdgeOnlyLimiter 禁用，
             // 只认左边缘 24pt interactivePop，zoom 跟手缩回封面。

@@ -8,7 +8,10 @@ struct BookCover: View {
     var body: some View {
         let height = width * 1.4
         ZStack {
-            if let url = URL(string: book.coverURL), !book.coverURL.isEmpty {
+            if book.coverURL.hasPrefix("/"),
+               let local = UIImage(contentsOfFile: book.coverURL) {
+                Image(uiImage: local).resizable().scaledToFill()
+            } else if let url = URL(string: book.coverURL), !book.coverURL.isEmpty {
                 AsyncImage(url: url) { image in
                     image.resizable().scaledToFill()
                 } placeholder: {
