@@ -48,10 +48,16 @@ enum ZipArchive {
         guard count <= 2000 else {
             throw ZipError.tooLarge("条目超过 2000 个")
         }
+        // B32 边界：中央目录偏移/大小必须落在文件内且不与 EOCD 重叠
+        let centralSize = u32(eocd + 12)
         var offset = u32(eocd + 16)
+        guard offset <= eocd, centralSize <= eocd - offset else {
+            throw ZipError.corrupt("中央目录偏移越界")
+        }
         var totalSize = 0
         var entries: [Entry] = []
         for _ in 0..<count {
+            let entryOffset = offset
             guard offset + 46 <= bytes.count,
                   bytes[offset] == 0x50, bytes[offset + 1] == 0x4B,
                   bytes[offset + 2] == 0x01, bytes[offset + 3] == 0x02
@@ -63,19 +69,37 @@ enum ZipArchive {
             let commentLength = u16(offset + 32)
             let localOffset = u32(offset + 42)
             let nameStart = offset + 46
+            // B32 边界：文件名/extra/comment 不得越过文件尾（旧版直接切片会崩）
+            guard nameLength <= bytes.count - nameStart,
+                  extraLength <= bytes.count - nameStart - nameLength,
+                  commentLength
+                    <= bytes.count - nameStart - nameLength - extraLength
+            else { throw ZipError.corrupt("中央目录条目越界") }
             let name = String(bytes: bytes[nameStart..<nameStart + nameLength],
                               encoding: .utf8) ?? ""
             offset = nameStart + nameLength + extraLength + commentLength
             if name.hasSuffix("/") { continue }   // 目录项
             // 本地头：跳过文件名与 extra 找到数据
-            guard localOffset + 30 <= bytes.count,
-                  bytes[localOffset] == 0x50, bytes[localOffset + 1] == 0x4B
+            // B32 边界：本地头完整签名 + 各长度防溢出式校验
+            guard localOffset <= bytes.count - 30,
+                  bytes[localOffset] == 0x50, bytes[localOffset + 1] == 0x4B,
+                  bytes[localOffset + 2] == 0x03, bytes[localOffset + 3] == 0x04
             else { throw ZipError.corrupt(name) }
             let localNameLength = u16(localOffset + 26)
             let localExtraLength = u16(localOffset + 28)
-            let dataStart = localOffset + 30 + localNameLength + localExtraLength
-            guard dataStart + compressedSize <= bytes.count else {
+            let afterLocalHeader = localOffset + 30
+            guard localNameLength <= bytes.count - afterLocalHeader,
+                  localExtraLength
+                    <= bytes.count - afterLocalHeader - localNameLength
+            else { throw ZipError.corrupt(name) }
+            let dataStart = afterLocalHeader + localNameLength + localExtraLength
+            guard compressedSize <= bytes.count - dataStart else {
                 throw ZipError.corrupt(name)
+            }
+            // 中央目录声明的解压大小先行拦截（zip bomb 不等解完才发现）
+            let declaredSize = u32(entryOffset + 24)
+            guard declaredSize <= 50 * 1024 * 1024 else {
+                throw ZipError.tooLarge("\(name) 声明解压超过 50MB")
             }
             let compressed = Array(bytes[dataStart..<dataStart + compressedSize])
             let content: Data
@@ -83,7 +107,9 @@ enum ZipArchive {
             case 0:
                 content = Data(compressed)
             case 8:
-                guard let inflated = Inflate.decompress(compressed) else {
+                // B32：inflate 输出硬上限，解压过程内就截停
+                guard let inflated = Inflate.decompress(
+                    compressed, maxOutput: 50 * 1024 * 1024) else {
                     throw ZipError.corrupt(name)
                 }
                 content = Data(inflated)
@@ -220,7 +246,13 @@ enum Inflate {
                 guard let bit = reader.bits(1) else { return nil }
                 code |= bit
                 let count = counts[length]
-                if code - first < count { return symbols[index + (code - first)] }
+                if code - first < count {
+                    let symbolIndex = index + (code - first)
+                    // B32：非法码长表可能让下标越界，守卫后判损坏
+                    guard symbolIndex >= 0, symbolIndex < symbols.count
+                    else { return nil }
+                    return symbols[symbolIndex]
+                }
                 index += count
                 first = (first + count) << 1
                 code <<= 1
@@ -242,7 +274,8 @@ enum Inflate {
                                     6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11,
                                     12, 12, 13, 13]
 
-    static func decompress(_ bytes: [UInt8]) -> [UInt8]? {
+    static func decompress(_ bytes: [UInt8],
+                           maxOutput: Int = 50 * 1024 * 1024) -> [UInt8]? {
         var reader = BitReader(bytes: bytes)
         var output: [UInt8] = []
         while true {
@@ -254,7 +287,8 @@ enum Inflate {
                 let start = reader.position / 8
                 guard start + 4 <= bytes.count else { return nil }
                 let length = Int(bytes[start]) | Int(bytes[start + 1]) << 8
-                guard start + 4 + length <= bytes.count else { return nil }
+                guard length <= bytes.count - start - 4,
+                      output.count + length <= maxOutput else { return nil }
                 output += bytes[start + 4..<start + 4 + length]
                 reader.position = (start + 4 + length) * 8
             case 1, 2:
@@ -270,7 +304,8 @@ enum Inflate {
                     literal = tables.0; distance = tables.1
                 }
                 guard inflateBlock(&reader, literal: literal,
-                                   distance: distance, output: &output)
+                                   distance: distance, output: &output,
+                                   maxOutput: maxOutput)
                 else { return nil }
             default:
                 return nil
@@ -312,7 +347,9 @@ enum Inflate {
                 return nil
             }
         }
-        guard lengths.count >= total else { return nil }
+        // B32：重复码长展开不得远超声明总数
+        guard lengths.count >= total, lengths.count <= total + 138
+        else { return nil }
         let litLengths = Array(lengths[..<(hlit + 257)])
         let distLengths = Array(lengths[(hlit + 257)..<total])
         return (Huffman(lengths: litLengths), Huffman(lengths: distLengths))
@@ -320,11 +357,13 @@ enum Inflate {
 
     private static func inflateBlock(_ reader: inout BitReader,
                                      literal: Huffman, distance: Huffman,
-                                     output: inout [UInt8]) -> Bool {
+                                     output: inout [UInt8],
+                                     maxOutput: Int) -> Bool {
         while true {
             guard let symbol = literal.decode(&reader) else { return false }
             switch symbol {
             case 0..<256:
+                guard output.count < maxOutput else { return false }
                 output.append(UInt8(symbol))
             case 256:
                 return true
@@ -338,7 +377,8 @@ enum Inflate {
                 else { return false }
                 let length = lengthBase[index] + extra
                 let dist = distBase[distSymbol] + distExtraBits
-                guard dist <= output.count else { return false }
+                guard dist <= output.count,
+                      length <= maxOutput - output.count else { return false }
                 var start = output.count - dist
                 for _ in 0..<length {
                     output.append(output[start])

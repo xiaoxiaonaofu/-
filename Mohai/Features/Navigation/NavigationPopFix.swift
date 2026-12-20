@@ -1,10 +1,31 @@
 import SwiftUI
 import UIKit
+import ObjectiveC
 
 /// 系统右滑返回可用，但根页面不响应（不会把栈 pop 空）。
+/// B38：每个 UINavigationController 一个 PopDelegate，用关联对象
+/// 挂在 nav 上保活（gesture.delegate 是 weak）。旧版全局单例
+/// shared.nav 被最后出现的 tab 覆盖，其他 tab 的根页面判断
+/// 用的就是别人的栈深。
 final class PopDelegate: NSObject, UIGestureRecognizerDelegate {
-    static let shared = PopDelegate()
     weak var nav: UINavigationController?
+
+    private nonisolated(unsafe) static var associationKey: UInt8 = 0
+
+    /// 取（或建）该 nav 专属的 delegate。
+    static func forNav(_ nav: UINavigationController) -> PopDelegate {
+        if let existing = objc_getAssociatedObject(
+            nav, &associationKey) as? PopDelegate {
+            existing.nav = nav
+            return existing
+        }
+        let delegate = PopDelegate()
+        delegate.nav = nav
+        objc_setAssociatedObject(nav, &associationKey, delegate,
+                                 .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        return delegate
+    }
+
     func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
         (nav?.viewControllers.count ?? 0) > 1
     }
@@ -31,16 +52,17 @@ struct NavigationPopFix: UIViewControllerRepresentable {
                   let gesture = nav.interactivePopGestureRecognizer
             else { return }
             gesture.isEnabled = true
-            if gesture.delegate !== PopDelegate.shared {
-                gesture.delegate = PopDelegate.shared
+            let delegate = PopDelegate.forNav(nav)
+            if gesture.delegate !== delegate {
+                gesture.delegate = delegate
             }
-            PopDelegate.shared.nav = nav
         }
         deinit {
-            if navigationController?.interactivePopGestureRecognizer?
-                .delegate === PopDelegate.shared {
-                navigationController?.interactivePopGestureRecognizer?
-                    .delegate = nil
+            // 只清自己 nav 的 delegate，不动其他 tab 的
+            if let nav = navigationController,
+               let gesture = nav.interactivePopGestureRecognizer,
+               gesture.delegate === PopDelegate.forNav(nav) {
+                gesture.delegate = nil
             }
         }
     }

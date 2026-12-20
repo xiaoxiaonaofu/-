@@ -84,20 +84,30 @@ struct RootView: View {
         .task {
             refreshBackups()
             purgeSampleDataIfNeeded()
-            CloudSync.shared.sync(context: context)
+            // B33：同步文件 IO 后台跑，不堵启动主线程
+            await CloudSync.shared.syncInBackground(context: context)
             let webdav = WebDAVConfig.load()
             if webdav.autoDaily, !webdav.address.isEmpty {
                 let client = WebDAVClient(config: webdav)
                 if client.lastBackupAt == nil
                     || Date.now.timeIntervalSince(client.lastBackupAt!) > 86400 {
-                    _ = try? await client.uploadBackup(
-                        DataMigration.exportBackup(context: context))
+                    // B33：每日备份导出 detached + 后台 context，
+                    // 导出/上传都不占主线程
+                    let container = context.container
+                    Task.detached(priority: .utility) {
+                        let backgroundContext = ModelContext(container)
+                        let data = DataMigration.exportBackup(
+                            context: backgroundContext)
+                        _ = try? await client.uploadBackup(data)
+                    }
                 }
             }
         }
         .onReceive(NotificationCenter.default.publisher(
             for: NSUbiquitousKeyValueStore.didChangeExternallyNotification)) { _ in
-            Task { @MainActor in CloudSync.shared.sync(context: context) }
+            Task { @MainActor in
+                await CloudSync.shared.syncInBackground(context: context)
+            }
         }
         }
         if faceIDLock, !unlocked {

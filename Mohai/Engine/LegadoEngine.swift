@@ -22,6 +22,10 @@ struct LegadoEngine: SourceEngineProtocol {
     }()
     /// 测试注入点：替换真实网络。返回 (数据, HTTP 状态码)。
     var requestHandler: (@Sendable (URLRequest) async throws -> (Data, Int))?
+    /// B28：错误页「忽略验证码检测重试」开关。UI 侧在 captchaRequired
+    /// 错误上提供重试按钮时，把本标志置 true 再重跑同一链路；
+    /// 默认 false，正常链路照常检测。
+    var ignoreCaptchaDetection = false
 
     // MARK: 取数
 
@@ -161,11 +165,13 @@ struct LegadoEngine: SourceEngineProtocol {
             throw SourceEngineError.timeout
         }
         let raw = Self.decode(data)
-        // 验证码/人机挑战：组件型挑战无条件抛 typed error；
-        // 短语型标记只在拦截状态或短页面（挑战页通常很短）时抛，
+        // B28 验证码/人机挑战：组件型无条件抛；短语型只在短页
+        // （<4000）或标记位于前 2000 字符/title/form 内时抛，
         // 长正文页里出现「请输入验证码」等词不误报。
-        if let detection = CaptchaDetector.detect(in: raw, status: status),
-           detection.definitive || status >= 400 || raw.count < 20000 {
+        // ignoreCaptchaDetection 时整段跳过（错误页忽略重试）。
+        if !ignoreCaptchaDetection,
+           let detection = CaptchaDetector.detect(in: raw, status: status),
+           CaptchaDetector.shouldThrow(detection, in: raw) {
             throw SourceEngineError.captchaRequired(
                 "\(detection.kind.label)：\(detection.marker)")
         }
@@ -186,29 +192,46 @@ struct LegadoEngine: SourceEngineProtocol {
         #endif
     }
 
-    /// 同步取数（java.ajax 的同步语义），15 秒超时，失败返回空串。
+    /// B27：java.ajax 同步取数的阻塞等待专用并发队列。
+    /// 调用方（JS 队列）同步语义不可避免要等，但等待与 async
+    /// handler 的桥接都不占 Swift 协作线程池：桥接 Task 在专用
+    /// 队列线程上创建并在该线程上等结果，continuation 回到队列
+    /// 线程 resume，协作池只跑 handler 本身的异步段。
+    private static let fetchSyncQueue = DispatchQueue(
+        label: "mohai.fetchSync", qos: .userInitiated,
+        attributes: .concurrent)
+
+    /// 同步取数（java.ajax 的同步语义），8 秒超时，失败返回空串。
     func fetchSync(template: String, source: LegadoSource) -> String {
         guard let request = makeRequest(template: template, source: source) else {
             return ""
         }
         final class Box: @unchecked Sendable { var value = "" }
         let box = Box()
-        let semaphore = DispatchSemaphore(value: 0)
-        if let requestHandler {
-            // 测试注入时同步桥接 async handler
-            Task {
-                if let (data, _) = try? await requestHandler(request) {
-                    box.value = Self.decode(data)
+        let done = DispatchSemaphore(value: 0)
+        Self.fetchSyncQueue.async { [session, requestHandler] in
+            if let requestHandler {
+                // async handler 桥接：等待发生在专用队列线程，
+                // 不阻塞协作池线程（旧版 Task{} + 调用方 wait）。
+                let inner = DispatchSemaphore(value: 0)
+                Task.detached(priority: .userInitiated) {
+                    if let (data, _) = try? await requestHandler(request) {
+                        box.value = Self.decode(data)
+                    }
+                    inner.signal()
                 }
-                semaphore.signal()
+                _ = inner.wait(timeout: .now() + 8)
+            } else {
+                let inner = DispatchSemaphore(value: 0)
+                session.dataTask(with: request) { data, _, _ in
+                    if let data { box.value = Self.decode(data) }
+                    inner.signal()
+                }.resume()
+                _ = inner.wait(timeout: .now() + 8)
             }
-        } else {
-            session.dataTask(with: request) { data, _, _ in
-                if let data { box.value = Self.decode(data) }
-                semaphore.signal()
-            }.resume()
+            done.signal()
         }
-        _ = semaphore.wait(timeout: .now() + 8)
+        _ = done.wait(timeout: .now() + 9)
         return box.value
     }
 

@@ -117,14 +117,19 @@ enum ParagraphText {
 /// TextKit 真分页：按实际排版切页，2 万字一章也是毫秒级。
 /// 三种翻页模式共用同一份页模型，切换不丢进度。
 enum ReaderPaginator {
+    /// B39：正文超过 60000 字截断分页时回调原字数，
+    /// 调用方（ReaderView）据此弹 toast 告知用户，
+    /// 不再只 print 静默截断。默认 nil 保持旧调用兼容。
     static func paginate(title: String, body: String, size: CGSize,
                          typography: ReaderTypography,
                          foreground: UIColor,
-                         highlights: [String] = []) -> [NSAttributedString] {
+                         highlights: [String] = [],
+                         onTruncate: ((Int) -> Void)? = nil)
+        -> [NSAttributedString] {
         guard size.width > 40, size.height > 40 else { return [] }
         var body = body
         if body.count > 60000 {
-            print("[paginate] body truncated: \(body.count)")
+            onTruncate?(body.count)
             body = String(body.prefix(60000))
         }
         let attributed = typography.attributedText(

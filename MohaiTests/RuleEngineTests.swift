@@ -1,5 +1,6 @@
 import XCTest
 import UIKit
+import SwiftData
 @testable import Mohai
 
 /// 第一层引擎单测：5 种书源结构，全部同步解析，不碰网络。
@@ -699,23 +700,62 @@ final class JavaCryptoTests: XCTestCase {
     }
 
     func testAESKnownVectors() {
-        // FIPS-197 AES-128（32 字符 hex key 按 hex 解码）
-        let ecb = JavaCrypto.crypt(
-            encrypt: true, transformation: "AES/ECB/NoPadding",
-            key: "000102030405060708090a0b0c0d0e0f", iv: nil,
-            data: Data(JavaCrypto.bytesFromHex(
-                "00112233445566778899aabbccddeeff")!))
-        XCTAssertEqual(ecb.map { JavaCrypto.hex(Array($0)) },
+        // FIPS-197 AES-128 / NIST SP 800-38A CBC-AES128：
+        // B24 后 keyBytes UTF-8 优先，32 字符 hex 串不再解成
+        // 16 字节 key，原始向量改走 AES.crypt 直验密码核。
+        let ecb = AES.crypt(
+            encrypt: true, mode: "ECB", padding: false,
+            key: JavaCrypto.bytesFromHex(
+                "000102030405060708090a0b0c0d0e0f")!,
+            iv: [UInt8](repeating: 0, count: 16),
+            data: JavaCrypto.bytesFromHex(
+                "00112233445566778899aabbccddeeff")!)
+        XCTAssertEqual(ecb.map { JavaCrypto.hex($0) },
                        "69c4e0d86a7b0430d8cdb78070b4c55a")
-        // NIST SP 800-38A CBC-AES128 首块
-        let cbc = JavaCrypto.crypt(
-            encrypt: true, transformation: "AES/CBC/NoPadding",
-            key: "2b7e151628aed2a6abf7158809cf4f3c",
-            iv: "000102030405060708090a0b0c0d0e0f",
-            data: Data(JavaCrypto.bytesFromHex(
-                "6bc1bee22e409f96e93d7e117393172a")!))
-        XCTAssertEqual(cbc.map { JavaCrypto.hex(Array($0)) },
+        let cbc = AES.crypt(
+            encrypt: true, mode: "CBC", padding: false,
+            key: JavaCrypto.bytesFromHex(
+                "2b7e151628aed2a6abf7158809cf4f3c")!,
+            iv: JavaCrypto.bytesFromHex(
+                "000102030405060708090a0b0c0d0e0f")!,
+            data: JavaCrypto.bytesFromHex(
+                "6bc1bee22e409f96e93d7e117393172a")!)
+        XCTAssertEqual(cbc.map { JavaCrypto.hex($0) },
                        "7649abac8119b246cee98e9b12e9197d")
+    }
+
+    /// B24 固定向量：32 字符全 hex 字符的 key 按 UTF-8 作
+    /// AES-256（不按 hex 解成 AES-128），ECB/PKCS5，
+    /// 明文「墨海阅读」。期望值 openssl 独立计算：
+    /// openssl enc -aes-256-ecb -K <key 的 hex>（PKCS#7 填充）。
+    func testKeyBytesUTF8PriorityFixedVector() {
+        let key = "0123456789abcdef0123456789abcdef"
+        XCTAssertEqual(key.count, 32)
+        XCTAssertEqual(
+            JavaCrypto.keyBytes(key, validLengths: [16, 24, 32]),
+            Array(key.utf8))
+        XCTAssertEqual(
+            JavaCrypto.encryptBase64(
+                transformation: "AES/ECB/PKCS5Padding",
+                key: key, iv: nil, plain: "墨海阅读"),
+            "R+OIUMrdF3e5RrOqpFccpw==")
+        XCTAssertEqual(
+            JavaCrypto.decryptString(
+                transformation: "AES/ECB/PKCS5Padding",
+                key: key, iv: nil, cipher: "R+OIUMrdF3e5RrOqpFccpw=="),
+            "墨海阅读")
+        // UTF-8 长度不合法时才回退 hex：32 字符 hex IV 解成 16 字节
+        XCTAssertEqual(
+            JavaCrypto.keyBytes("000102030405060708090a0b0c0d0e0f",
+                                validLengths: [16]),
+            JavaCrypto.bytesFromHex("000102030405060708090a0b0c0d0e0f"))
+        // B25：decryptStr 忽略 base64 中的未知字符（换行/空格）
+        XCTAssertEqual(
+            JavaCrypto.decryptString(
+                transformation: "AES/ECB/PKCS5Padding",
+                key: key, iv: nil,
+                cipher: "R+OIUMrd\nF3e5 RrOqpFccpw=="),
+            "墨海阅读")
     }
 
     func testAESRoundTrips() {
@@ -901,5 +941,71 @@ final class CaptchaDetectorTests: XCTestCase {
         XCTAssertEqual(decision(state: .cancelled, x: -200).0, 0)
         XCTAssertEqual(decision(state: .failed, x: 200).0, 0)
         XCTAssertEqual(decision(state: .ended, x: -200).0, -200)
+    }
+}
+
+/// B31：合并导入章节保正文——备份章节正文为空时，
+/// 本地已缓存正文不被盖掉，章节不重复插入。
+final class DataMigrationMergeTests: XCTestCase {
+    @MainActor
+    func testMergeImportPreservesCachedChapterContent() async throws {
+        let container = try ModelContainer(
+            for: MohaiSchema.schema,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        let context = ModelContext(container)
+        let bookId = "https://s.example.com|https://s.example.com/book/1"
+        context.insert(Book(
+            id: bookId, title: "旧书名", author: "甲",
+            sourceId: "https://s.example.com",
+            bookURL: "https://s.example.com/book/1",
+            totalChapters: 1))
+        context.insert(Chapter(
+            bookId: bookId, index: 0, title: "第一章（旧）",
+            url: "https://s.example.com/book/1/1",
+            isCached: true, content: "本地已缓存的正文"))
+        try context.save()
+
+        var preview = DataMigration.Preview()
+        preview.books = [[
+            "name": "新书名",
+            "author": "甲",
+            "origin": "https://s.example.com",
+            "bookUrl": "https://s.example.com/book/1",
+            "chapters": [[
+                "title": "第一章（新）",
+                "index": 0,
+                "url": "https://s.example.com/book/1/1",
+                "content": "",
+            ]],
+        ]]
+        let report = await DataMigration.apply(
+            preview, strategy: .merge, context: context)
+        XCTAssertEqual(report.chaptersImported, 1)
+
+        let chapters = try context.fetch(FetchDescriptor<Chapter>())
+        XCTAssertEqual(chapters.count, 1, "合并导入不应重复插入同序号章节")
+        XCTAssertEqual(chapters.first?.title, "第一章（新）")
+        XCTAssertEqual(chapters.first?.content, "本地已缓存的正文",
+                       "备份正文为空时保住本地缓存")
+        XCTAssertEqual(chapters.first?.isCached, true)
+
+        // 备份带正文时以备份为准
+        var preview2 = DataMigration.Preview()
+        preview2.books = [[
+            "name": "新书名",
+            "origin": "https://s.example.com",
+            "bookUrl": "https://s.example.com/book/1",
+            "chapters": [[
+                "title": "第一章（新）",
+                "index": 0,
+                "url": "https://s.example.com/book/1/1",
+                "content": "备份里的正文",
+            ]],
+        ]]
+        _ = await DataMigration.apply(
+            preview2, strategy: .merge, context: context)
+        let after = try context.fetch(FetchDescriptor<Chapter>())
+        XCTAssertEqual(after.count, 1)
+        XCTAssertEqual(after.first?.content, "备份里的正文")
     }
 }

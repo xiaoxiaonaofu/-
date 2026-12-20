@@ -3,7 +3,8 @@ import SwiftData
 
 /// 数据搬运：Legado ZIP 备份导入 / 导出，字段映射对齐安卓「阅读」。
 /// 映射失败的项进 failures 清单，用户可跳过继续导入。
-@MainActor
+/// B33：不再 @MainActor——线程归调用方管：导入用主 context 在主线程
+/// 分批 yield；每日自动备份导出用后台 context 在 detached 任务跑。
 enum DataMigration {
     enum Strategy: String, CaseIterable {
         case merge = "合并"
@@ -69,8 +70,12 @@ enum DataMigration {
 
     // MARK: 导入落库
 
+    /// B33：async 分批落库，每 200 项 save + yield 让出主线程，
+    /// 大备份导入不冻 UI。@MainActor 保证主 context 只在主线程碰
+    /// （nonisolated async 会跑到全局执行器，不能用）。
+    @MainActor
     static func apply(_ preview: Preview, strategy: Strategy,
-                      context: ModelContext) -> Report {
+                      context: ModelContext) async -> Report {
         var report = Report(failures: preview.failures)
         if strategy == .overwrite {
             for book in (try? context.fetch(FetchDescriptor<Book>())) ?? [] {
@@ -128,6 +133,17 @@ enum DataMigration {
                     compatibilityReport: compatReport))
             }
             report.sourcesImported += 1
+            if report.sourcesImported % 200 == 0 {
+                try? context.save()
+                await Task.yield()
+            }
+        }
+
+        // B31：已有章节按 bookId -> index 建索引，合并导入时
+        // 更新已有章节而非重复插入，且保住已缓存正文。
+        var chaptersByBook: [String: [Int: Chapter]] = [:]
+        for chapter in (try? context.fetch(FetchDescriptor<Chapter>())) ?? [] {
+            chaptersByBook[chapter.bookId, default: [:]][chapter.index] = chapter
         }
 
         // 书架
@@ -185,26 +201,54 @@ enum DataMigration {
             }
             report.booksImported += 1
 
-            // 备份里若带章节列表，一并映射
+            // 备份里若带章节列表，一并映射（B31 合并保正文）
             if let chapters = dict["chapters"] as? [[String: Any]] {
                 for (chapterIdx, chapterDict) in chapters.enumerated() {
                     guard let chapterTitle = chapterDict["title"] as? String
                     else { continue }
-                    context.insert(Chapter(
-                        bookId: id,
-                        index: intValue(chapterDict["index"]) ?? chapterIdx,
-                        title: chapterTitle,
-                        url: chapterDict["url"] as? String ?? "",
-                        volumeTitle: chapterDict["volumeTitle"] as? String ?? "",
-                        isCached: !(chapterDict["content"] as? String ?? "").isEmpty,
-                        content: chapterDict["content"] as? String ?? ""))
+                    let chapterIndex = intValue(chapterDict["index"]) ?? chapterIdx
+                    let incomingContent = chapterDict["content"] as? String ?? ""
+                    if let existing = chaptersByBook[id]?[chapterIndex] {
+                        // 合并：更新元数据；备份正文为空时保住本地已缓存
+                        // 正文，备份带正文时以备份为准。绝不重复插入
+                        // （旧版盲插同 id 章节，空正文会盖掉缓存）。
+                        existing.title = chapterTitle
+                        let incomingURL = chapterDict["url"] as? String ?? ""
+                        if !incomingURL.isEmpty { existing.url = incomingURL }
+                        existing.volumeTitle =
+                            chapterDict["volumeTitle"] as? String
+                            ?? existing.volumeTitle
+                        existing.content = mergedChapterContent(
+                            existing: existing.content,
+                            incoming: incomingContent)
+                        existing.isCached = !existing.content.isEmpty
+                    } else {
+                        let created = Chapter(
+                            bookId: id,
+                            index: chapterIndex,
+                            title: chapterTitle,
+                            url: chapterDict["url"] as? String ?? "",
+                            volumeTitle: chapterDict["volumeTitle"] as? String ?? "",
+                            isCached: !incomingContent.isEmpty,
+                            content: incomingContent)
+                        context.insert(created)
+                        chaptersByBook[id, default: [:]][chapterIndex] = created
+                    }
                     report.chaptersImported += 1
+                    if report.chaptersImported % 200 == 0 {
+                        try? context.save()
+                        await Task.yield()
+                    }
                 }
+            }
+            if report.booksImported % 200 == 0 {
+                try? context.save()
+                await Task.yield()
             }
         }
 
         // 阅读记录 -> ReadingSession
-        for dict in preview.records {
+        for (recordIdx, dict) in preview.records.enumerated() {
             let title = dict["bookName"] as? String ?? ""
             let seconds = intValue(dict["readTime"]) ?? 0
             guard seconds > 0 else { continue }
@@ -213,10 +257,14 @@ enum DataMigration {
                 bookId: bookIdByTitle[title] ?? title,
                 startedAt: date, durationSeconds: seconds))
             report.recordsImported += 1
+            if (recordIdx + 1) % 200 == 0 {
+                try? context.save()
+                await Task.yield()
+            }
         }
 
         // 替换规则
-        for dict in preview.rules {
+        for (ruleIdx, dict) in preview.rules.enumerated() {
             guard let pattern = dict["pattern"] as? String, !pattern.isEmpty
             else { continue }
             context.insert(ReplaceRule(
@@ -227,10 +275,21 @@ enum DataMigration {
                 enabled: dict["isEnabled"] as? Bool ?? true,
                 bookId: ""))
             report.rulesImported += 1
+            if (ruleIdx + 1) % 200 == 0 {
+                try? context.save()
+                await Task.yield()
+            }
         }
 
         try? context.save()
         return report
+    }
+
+    /// B31 章节正文合并规则：备份带正文以备份为准，
+    /// 备份为空保住本地已缓存正文（合并导入不丢缓存）。
+    static func mergedChapterContent(existing: String,
+                                     incoming: String) -> String {
+        incoming.isEmpty ? existing : incoming
     }
 
     // MARK: 导出（结构贴近 Legado，可搬回安卓）

@@ -59,7 +59,13 @@ struct RuleEngine {
     }
 
     func firstString(rule: String?, field: String, in context: RuleContext) -> String? {
-        strings(rule: rule, field: field, in: context).first
+        guard let rule, !rule.trimmingCharacters(in: .whitespaces).isEmpty else {
+            collector.add(field: field, reason: "规则缺失")
+            return nil
+        }
+        // B29：单值字段标记，XPath 位置谓词命中多父组时记提示
+        return evaluate(rule: rule, field: field, in: context,
+                        singleValue: true).first
     }
 
     /// 取元素列表（bookList / chapterList）。JSON 源返回 JSON 子上下文。
@@ -122,7 +128,8 @@ struct RuleEngine {
         return text
     }
 
-    private func evaluate(rule: String, field: String, in context: RuleContext) -> [String] {
+    private func evaluate(rule: String, field: String, in context: RuleContext,
+                          singleValue: Bool = false) -> [String] {
         guard var prepared = prepare(rule, field: field) else { return [] }
         // @put:{"key":"规则"} 存变量，@get:{key} 取变量
         if let range = prepared.range(of: "@put:") {
@@ -177,15 +184,18 @@ struct RuleEngine {
         } else if main.contains("||") {
             values = []
             for part in splitTopLevel(main, by: "||") {
-                let result = evaluateSingle(rule: part, field: field, in: context)
+                let result = evaluateSingle(rule: part, field: field,
+                                            in: context, singleValue: singleValue)
                 if result.contains(where: { !$0.isEmpty }) { values = result; break }
             }
         } else if main.contains("&&") {
             values = splitTopLevel(main, by: "&&").flatMap {
-                evaluateSingle(rule: $0, field: field, in: context)
+                evaluateSingle(rule: $0, field: field, in: context,
+                               singleValue: singleValue)
             }
         } else {
-            values = evaluateSingle(rule: main, field: field, in: context)
+            values = evaluateSingle(rule: main, field: field, in: context,
+                                    singleValue: singleValue)
         }
         if let purify, !purify.regex.isEmpty {
             values = values.map {
@@ -259,7 +269,8 @@ struct RuleEngine {
     }
 
     private func evaluateSingle(rule: String, field: String,
-                                in context: RuleContext) -> [String] {
+                                in context: RuleContext,
+                                singleValue: Bool = false) -> [String] {
         var rule = rule.trimmingCharacters(in: .whitespaces)
         // {{$.path}} 变量式 JSONPath
         if rule.hasPrefix("{{") && rule.hasSuffix("}}") {
@@ -293,6 +304,21 @@ struct RuleEngine {
                 collector.add(field: field,
                               reason: "该源使用 XPath 规则，当前版本不支持该写法")
                 return []
+            }
+            // B29：//li[2] 保持 XPath 标准语义（每父组第 2 个）。
+            // 单值字段却命中多个父组时记提示，避免误以为取的是全局第 2 个。
+            if singleValue, result.nodes.count > 1,
+               rule.range(of: #"\[\s*(\d+|position\s*\(|last\s*\()"#,
+                          options: .regularExpression) != nil {
+                let parents = Set(result.nodes.map {
+                    $0.parent.map(ObjectIdentifier.init)
+                })
+                if parents.count > 1 {
+                    collector.add(
+                        field: field,
+                        reason: "XPath 位置谓词按父节点分组命中 \(parents.count) 组，"
+                            + "单值字段只取第一条；如需全局位置请写 (//li)[2] 形式")
+                }
             }
             if let strings = result.strings { return strings }
             return result.nodes.map { value(of: $0, getter: nil) }
@@ -1025,8 +1051,16 @@ struct JSONPathFilterParser {
         }
     }
 
-    func regexMatch(_ text: String, pattern: String) -> Bool {
-        // pattern 形如 /pat/i 或纯 pat
+    /// B26：过滤器对每个候选元素都会跑 =~，正则预编译缓存
+    /// （pattern+flags 为键，上限 128 条满了清空重来）；
+    /// 输入截断 4000 字符，防长正文字段 + 病态正则拖死解析。
+    private static let regexCacheLock = NSLock()
+    private nonisolated(unsafe) static var regexCache: [String: NSRegularExpression] = [:]
+
+    static func compiledRegex(pattern: String) -> NSRegularExpression? {
+        regexCacheLock.lock()
+        defer { regexCacheLock.unlock() }
+        if let cached = regexCache[pattern] { return cached }
         var body = pattern
         var options: NSRegularExpression.Options = []
         if body.hasPrefix("/"), let last = body.lastIndex(of: "/"),
@@ -1037,10 +1071,21 @@ struct JSONPathFilterParser {
             if flags.contains("m") { options.insert(.anchorsMatchLines) }
             if flags.contains("s") { options.insert(.dotMatchesLineSeparators) }
         }
-        guard let regex = try? NSRegularExpression(pattern: body, options: options)
-        else { return false }
+        guard let regex = try? NSRegularExpression(pattern: body,
+                                                   options: options)
+        else { return nil }
+        if regexCache.count >= 128 { regexCache.removeAll() }
+        regexCache[pattern] = regex
+        return regex
+    }
+
+    func regexMatch(_ text: String, pattern: String) -> Bool {
+        guard let regex = Self.compiledRegex(pattern: pattern) else {
+            return false
+        }
+        let input = text.count > 4000 ? String(text.prefix(4000)) : text
         return regex.firstMatch(
-            in: text, range: NSRange(text.startIndex..., in: text)) != nil
+            in: input, range: NSRange(input.startIndex..., in: input)) != nil
     }
 
     // MARK: 操作数

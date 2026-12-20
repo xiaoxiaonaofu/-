@@ -211,8 +211,10 @@ enum CompatibilityChecker {
 // 只认强标记：挑战组件（reCAPTCHA/hCaptcha/Turnstile/Cloudflare）、
 // 滑块验证、带输入框的图形验证码、安全验证拦截语。
 // 裸词「验证码」不触发——正文里出现这个词是正常内容，不能误报。
-// definitive=true 的组件型挑战无论页面长短都算命中；短语型标记
-// 由调用方结合 HTTP 状态/页面长度再决定是否抛错（见 LegadoEngine.fetch）。
+// definitive=true 的组件型挑战无论页面长短都算命中（B28 无条件抛）；
+// 短语型标记只在短页（<4000 字符）或标记出现在前 2000 字符 /
+// <title> / <form> 内时才算拦截页，长正文页里出现相关词不误报。
+// 判定收在 CaptchaDetector.shouldThrow，调用方只管抛 typed error。
 
 enum CaptchaDetector {
     enum Kind: String, Sendable {
@@ -305,6 +307,38 @@ enum CaptchaDetector {
         }
         _ = status
         return nil
+    }
+
+    /// B28：是否把检测结果当拦截页抛错。
+    /// 组件型（definitive）无条件；短语型需页面 <4000 字符，
+    /// 或标记落在前 2000 字符 / <title>…</title> / <form>…</form> 内。
+    static func shouldThrow(_ detection: Detection, in raw: String) -> Bool {
+        if detection.definitive { return true }
+        if raw.count < 4000 { return true }
+        let lower = raw.lowercased()
+        let marker = detection.marker.lowercased()
+        if lower.prefix(2000).contains(marker) { return true }
+        if segment(in: lower, open: "<title", close: "</title>")
+            .contains(marker) { return true }
+        // 任一 form 段内出现标记（验证码输入框通常在 form 里）
+        var rest = lower[...]
+        while let open = rest.range(of: "<form") {
+            let tail = rest[open.lowerBound...]
+            let end = tail.range(of: "</form>")?.upperBound ?? tail.endIndex
+            if tail[..<end].contains(marker) { return true }
+            if end == tail.endIndex { break }
+            rest = tail[end...]
+        }
+        return false
+    }
+
+    private static func segment(in lower: String, open: String,
+                                close: String) -> String {
+        guard let start = lower.range(of: open),
+              let end = lower.range(of: close,
+                                    range: start.upperBound..<lower.endIndex)
+        else { return "" }
+        return String(lower[start.lowerBound..<end.upperBound])
     }
 }
 

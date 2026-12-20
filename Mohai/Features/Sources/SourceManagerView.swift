@@ -37,11 +37,13 @@ enum SourceGrade: String, CaseIterable {
         case .dead: return 5
         }
     }
+    /// B35：全链路（搜索→详情→目录→正文）延迟分档，
+    /// 旧 1.5/3/6 秒是单请求口径，全链路下几乎全判慢速。
     static func from(latencyMs: Int) -> SourceGrade {
         switch latencyMs {
-        case ..<1500: return .swift
-        case ..<3000: return .good
-        case ..<6000: return .fair
+        case ..<4000: return .swift
+        case ..<8000: return .good
+        case ..<15000: return .fair
         default: return .slow
         }
     }
@@ -61,6 +63,7 @@ struct SourceManagerView: View {
     @State private var selection: Set<String> = []
     @State private var qrImporting = false
     @State private var confirmDelete: String?
+    @State private var testTask: Task<Void, Never>?
 
     private var displayed: [BookSource] {
         sources.filter { source in
@@ -142,10 +145,16 @@ struct SourceManagerView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    Button(testing ? "测速中…" : "一键测速评优") {
-                        Task { await testSources(displayed) }
+                    if testing {
+                        Button("停止测速", role: .destructive) {
+                            testTask?.cancel()
+                        }
+                    } else {
+                        Button("一键测速评优") {
+                            testTask = Task { await testSources(displayed) }
+                        }
+                        .disabled(displayed.isEmpty)
                     }
-                    .disabled(testing || displayed.isEmpty)
                     Button(selecting ? "退出多选" : "多选") {
                         selecting.toggle()
                         if !selecting { selection.removeAll() }
@@ -179,9 +188,14 @@ struct SourceManagerView: View {
         }
         .confirmationDialog("确认删除？", isPresented: Binding(
             get: { confirmDelete != nil },
-            set: { if !$0 { confirmDelete = nil } })) {
-            Button("删除", role: .destructive) { performConfirmDelete() }
+            set: { if !$0 { confirmDelete = nil } }),
+                            titleVisibility: .visible) {
+            Button("删除 \(confirmDeleteCount) 个书源", role: .destructive) {
+                performConfirmDelete()
+            }
             Button("取消", role: .cancel) { confirmDelete = nil }
+        } message: {
+            Text("删除后不可恢复，书架里引用这些书源的书将无法更新目录。")
         }
         .sheet(isPresented: $showQRImport) {
             QRImportView { code in
@@ -243,19 +257,22 @@ struct SourceManagerView: View {
                     .forEach { $0.enabled = false }
                 try? context.save(); toast = "已禁用 \(selection.count) 个书源"
             }.disabled(selection.isEmpty)
-            Button("测速") {
-                Task {
-                    await testSources(displayed.filter {
-                        selection.contains($0.id)
-                    })
+            if testing {
+                Button("停止测速", role: .destructive) {
+                    testTask?.cancel()
                 }
+            } else {
+                Button("测速") {
+                    let targets = displayed.filter {
+                        selection.contains($0.id)
+                    }
+                    testTask = Task { await testSources(targets) }
+                }
+                .disabled(selection.isEmpty)
             }
-            .disabled(testing || selection.isEmpty)
+            // B23：多选删除先确认（旧版点即删，无确认无数量）
             Button("删除", role: .destructive) {
-                displayed.filter { selection.contains($0.id) }
-                    .forEach { context.delete($0) }
-                try? context.save()
-                selection.removeAll()
+                confirmDelete = "selected"
             }
             .disabled(selection.isEmpty)
         }
@@ -269,6 +286,16 @@ struct SourceManagerView: View {
         else { selection.insert(id) }
     }
 
+    private var confirmDeleteCount: Int {
+        switch confirmDelete {
+        case "dead": return sources.filter { $0.grade == "dead" }.count
+        case "untested": return sources.filter { $0.grade == "untested" }.count
+        case "selected":
+            return displayed.filter { selection.contains($0.id) }.count
+        default: return displayed.count
+        }
+    }
+
     private func performConfirmDelete() {
         let targets: [BookSource]
         switch confirmDelete {
@@ -276,11 +303,14 @@ struct SourceManagerView: View {
             targets = sources.filter { $0.grade == "dead" }
         case "untested":
             targets = sources.filter { $0.grade == "untested" }
+        case "selected":
+            targets = displayed.filter { selection.contains($0.id) }
         default:
             targets = displayed
         }
         targets.forEach { context.delete($0) }
         try? context.save()
+        if confirmDelete == "selected" { selection.removeAll() }
         toast = "已删除 \(targets.count) 个书源"
         confirmDelete = nil
     }
@@ -333,16 +363,24 @@ struct SourceManagerView: View {
         defer { qrImporting = false }
         do {
             let parsed = try await SourceImportParser.parse(code)
+            // B40：兼容性检查后台算好，主线程只落库
+            let reports = await Task.detached(priority: .userInitiated) {
+                parsed.map { source -> (String, String) in
+                    let issues = CompatibilityChecker.check(source)
+                    return (issues.isEmpty ? "full" : "partial",
+                            issues.map { "\($0.field)：\($0.reason)" }
+                                .joined(separator: "\n"))
+                }
+            }.value
             let existing = Set(sources.map(\.id))
             var imported = 0, skipped = 0
-            for source in parsed {
+            for (source, report) in zip(parsed, reports) {
                 if existing.contains(source.bookSourceUrl) {
                     skipped += 1
                     continue
                 }
                 let raw = (try? JSONEncoder().encode(source))
                     .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
-                let report = CompatibilityChecker.check(source)
                 context.insert(BookSource(
                     id: source.bookSourceUrl,
                     name: source.bookSourceName,
@@ -350,10 +388,8 @@ struct SourceManagerView: View {
                     type: source.bookSourceType ?? 0,
                     sortOrder: sources.count + imported,
                     rawJSON: raw,
-                    compatibility: report.isEmpty ? "full" : "partial",
-                    compatibilityReport: report
-                        .map { "\($0.field)：\($0.reason)" }
-                        .joined(separator: "\n")))
+                    compatibility: report.0,
+                    compatibilityReport: report.1))
                 imported += 1
                 if imported % 200 == 0 {
                     try? context.save()
@@ -379,16 +415,19 @@ struct SourceManagerView: View {
     }
 
     /// 测速评优：四步全链路，并发 6，结果持久化 grade/latency/failStage。
+    /// B35：可停止——取消后不再入队新源，在跑的取消网络请求，
+    /// 已完成的结果保留，未测的保持原等级（不误判失效）。
     private func testSources(_ list: [BookSource]) async {
         guard !list.isEmpty else { return }
         testing = true
-        defer { testing = false }
+        defer { testing = false; testTask = nil }
         let byId = Dictionary(uniqueKeysWithValues: list.map { ($0.id, $0) })
         var done = 0
         await withTaskGroup(of: TestOutcome.self) { group in
             var iterator = list.makeIterator()
             func enqueue() {
-                guard let source = iterator.next() else { return }
+                guard !Task.isCancelled,
+                      let source = iterator.next() else { return }
                 let raw = source.rawJSON
                 let id = source.id
                 group.addTask {
@@ -443,6 +482,10 @@ struct SourceManagerView: View {
             }
             for _ in 0..<6 { enqueue() }
             for await result in group {
+                if Task.isCancelled {
+                    group.cancelAll()
+                    break
+                }
                 testResults[result.id] = result.message
                 if let source = byId[result.id] {
                     source.lastTestAt = .now
@@ -459,8 +502,12 @@ struct SourceManagerView: View {
             }
         }
         try? context.save()
-        let ok = list.filter { $0.grade != "dead" }.count
-        toast = "测速完成：\(ok)/\(list.count) 可用，已按等级排序"
+        if Task.isCancelled {
+            toast = "测速已停止：已测 \(done)/\(list.count)，未测的保持原等级"
+        } else {
+            let ok = list.filter { $0.grade != "dead" }.count
+            toast = "测速完成：\(ok)/\(list.count) 可用，已按等级排序"
+        }
     }
 
     private func tag(_ text: String, color: Color) -> some View {
@@ -876,15 +923,14 @@ struct SourceImportView: View {
                 return
             }
             let source = item.source
-            let issues = CompatibilityChecker.check(source)
-            let report = issues.map { "\($0.field)：\($0.reason)" }
-                .joined(separator: "\n")
+            // B40：兼容性已在 parseData 后台算好，这里只落库
+            let report = item.compatibilityReport
             if let old = byId[source.bookSourceUrl] {
                 old.name = source.bookSourceName
                 old.group = source.bookSourceGroup ?? ""
                 old.type = source.bookSourceType ?? 0
                 old.rawJSON = item.raw
-                old.compatibility = issues.isEmpty ? "full" : "partial"
+                old.compatibility = item.compatibility
                 old.compatibilityReport = report
                 updated += 1
             } else {
@@ -896,7 +942,7 @@ struct SourceImportView: View {
                     enabled: source.enabled ?? true,
                     sortOrder: nextSort,
                     rawJSON: item.raw,
-                    compatibility: issues.isEmpty ? "full" : "partial",
+                    compatibility: item.compatibility,
                     compatibilityReport: report)
                 nextSort += 1
                 context.insert(created)

@@ -2,7 +2,7 @@ import Foundation
 
 /// WebDAV 备份：配置、手动/每日自动备份、历史版本列表、合并/覆盖恢复。
 /// 密码存 Keychain，不进 UserDefaults 明文。
-struct WebDAVConfig: Codable {
+struct WebDAVConfig: Codable, Sendable {
     var address: String = ""       // 如 https://dav.example.com/dav/mohai/
     var username: String = ""
     var autoDaily: Bool = false
@@ -75,7 +75,7 @@ enum WebDAVError: Error, LocalizedError {
     }
 }
 
-struct WebDAVClient {
+struct WebDAVClient: Sendable {
     var config: WebDAVConfig
 
     func makeRequestForTest() throws -> URLRequest {

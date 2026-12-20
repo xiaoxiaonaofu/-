@@ -4,11 +4,34 @@ import SwiftData
 struct ProfileView: View {
     @Query private var sources: [BookSource]
     @Query private var books: [Book]
+    @Query private var readingStats: [ReadingStat]
     @AppStorage("themeId") private var themeId = "xuanzhi"
     @AppStorage("faceIDLock") private var faceIDLock = false
     @Environment(\.colorScheme) private var colorScheme
 
     private var theme: ReadingTheme { ReadingTheme.resolved(themeId, dark: colorScheme == .dark) }
+
+    /// B36：连续阅读天数从 ReadingStat 算（与阅读统计页同口径：
+    /// 今天没读从昨天起算，seconds>0 的天连着数）。
+    private var streak: Int {
+        let days = Set(readingStats.filter { $0.seconds > 0 }.map {
+            Calendar.current.startOfDay(for: $0.day)
+        })
+        var count = 0
+        var day = Calendar.current.startOfDay(for: .now)
+        if !days.contains(day) {
+            guard let yesterday = Calendar.current.date(
+                byAdding: .day, value: -1, to: day) else { return 0 }
+            day = yesterday
+        }
+        while days.contains(day) {
+            count += 1
+            guard let previous = Calendar.current.date(
+                byAdding: .day, value: -1, to: day) else { break }
+            day = previous
+        }
+        return count
+    }
 
     var body: some View {
         NavigationStack {
@@ -20,7 +43,7 @@ struct ProfileView: View {
                         stat(value: "\(sources.filter(\.enabled).count)/\(sources.count)",
                              label: "可用书源")
                         Divider().frame(height: 36)
-                        stat(value: "0 天", label: "连续阅读")
+                        stat(value: "\(streak) 天", label: "连续阅读")
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 6)
@@ -131,7 +154,10 @@ struct AboutView: View {
 }
 
 struct TTSSettingsView: View {
-    @ObservedObject private var tts = TTSEngine.shared
+    // B37：@StateObject 的 autoclosure 在视图真正出现时才求值，
+    // ProfileView 渲染/预建导航目标时不初始化 TTS 单例
+    // （旧版 @ObservedObject = .shared 在 struct 创建时就初始化）。
+    @StateObject private var tts = TTSEngine.shared
     var body: some View {
         List {
             Section("语速") {

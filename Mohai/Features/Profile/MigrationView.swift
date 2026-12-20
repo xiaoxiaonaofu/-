@@ -166,9 +166,12 @@ struct MigrationView: View {
                 }
                 Section {
                     Button("跳过失败项，继续导入") {
-                        report = DataMigration.apply(
-                            preview, strategy: strategy, context: context)
-                        self.preview = nil
+                        // B33：apply 内每 200 项 yield，不冻 UI
+                        Task { @MainActor in
+                            report = await DataMigration.apply(
+                                preview, strategy: strategy, context: context)
+                            self.preview = nil
+                        }
                     }
                     .font(.headline)
                 }
@@ -238,8 +241,8 @@ struct MigrationView: View {
         do {
             let data = try await WebDAVClient(config: webdav).download(file)
             let parsed = try DataMigration.parseBackup(data)
-            report = DataMigration.apply(parsed, strategy: strategy,
-                                         context: context)
+            report = await DataMigration.apply(parsed, strategy: strategy,
+                                               context: context)
         } catch {
             message = "恢复失败：\(error.localizedDescription)"
         }

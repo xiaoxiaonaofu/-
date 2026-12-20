@@ -81,11 +81,16 @@ struct CloudSyncView: View {
     }
 
     private func runSync() {
-        let result = CloudSync.shared.sync(context: context)
-        status = "推送 \(result.pushed) 本，拉取 \(result.pulled) 本"
-            + (result.conflicts.isEmpty ? "" : "，冲突 \(result.conflicts.count) 本")
-            + (result.cloudAvailable ? "" : "（未上云，见上方说明）")
-            + (result.errorMessage.map { "；\($0)" } ?? "")
-        refresh()
+        // B33：文件 IO 后台跑，界面不冻
+        status = "同步中…"
+        Task { @MainActor in
+            let result = await CloudSync.shared.syncInBackground(
+                context: context)
+            status = "推送 \(result.pushed) 本，拉取 \(result.pulled) 本"
+                + (result.conflicts.isEmpty ? "" : "，冲突 \(result.conflicts.count) 本")
+                + (result.cloudAvailable ? "" : "（未上云，见上方说明）")
+                + (result.errorMessage.map { "；\($0)" } ?? "")
+            refresh()
+        }
     }
 }

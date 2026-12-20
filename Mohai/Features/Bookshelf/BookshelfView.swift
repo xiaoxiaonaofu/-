@@ -213,7 +213,11 @@ struct BookshelfView: View {
             cacheWholeBook(book)
         }
         Button("移除", systemImage: "trash", role: .destructive) {
+            // B30：先写删除标记（30 天过期），其他设备同步时删掉，
+            // 避免云端旧记录把书复活
+            CloudSync.shared.markDeleted(bookId: book.id)
             context.delete(book)
+            try? context.save()
         }
     }
 
@@ -303,10 +307,13 @@ struct BookshelfView: View {
 /// 书籍详情：封面模糊大图在下，玻璃信息卡浮在上（玻璃层 ≤ 2）。
 struct BookDetailView: View {
     let book: Book
+    @Environment(\.modelContext) private var context
     @AppStorage("themeId") private var themeId = "xuanzhi"
     @Environment(\.colorScheme) private var colorScheme
     @Namespace private var zoomNamespace
     @State private var showReader = false
+    @State private var reloadingTOC = false
+    @State private var tocMessage: String?
     private var theme: ReadingTheme { ReadingTheme.resolved(themeId, dark: colorScheme == .dark) }
 
     var body: some View {
@@ -351,6 +358,35 @@ struct BookDetailView: View {
                 .buttonStyle(.borderedProminent)
                 .tint(Color(hex: book.accentHex))
                 .padding(.horizontal, 20)
+
+                // B34：重新加载目录（目录为空/源站更新时不用删书重加）
+                Button {
+                    Task { await reloadTOC() }
+                } label: {
+                    if reloadingTOC {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                            Text("正在加载目录…")
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                    } else {
+                        Label("重新加载目录", systemImage: "arrow.clockwise")
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                    }
+                }
+                .buttonStyle(.bordered)
+                .disabled(reloadingTOC)
+                .padding(.horizontal, 20)
+
+                if let tocMessage {
+                    Text(tocMessage)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 20)
+                }
             }
             .padding(.bottom, 32)
         }
@@ -362,6 +398,81 @@ struct BookDetailView: View {
             ReaderView(book: book)
                 .navigationTransition(.zoom(sourceID: book.id,
                                             in: zoomNamespace))
+        }
+    }
+
+    /// B34：按当前书源重新拉目录合并落库。
+    /// 已缓存正文按章节 URL（优先）/序号保住，不因重载目录丢失；
+    /// 新目录变短时多出的旧章节删除，阅读进度夹回有效范围。
+    @MainActor
+    private func reloadTOC() async {
+        guard !reloadingTOC else { return }
+        reloadingTOC = true
+        defer { reloadingTOC = false }
+        tocMessage = nil
+        let sourceId = book.sourceId
+        let descriptor = FetchDescriptor<BookSource>(
+            predicate: #Predicate { $0.id == sourceId })
+        guard let stored = try? context.fetch(descriptor).first,
+              let source = try? JSONDecoder().decode(
+                LegadoSource.self, from: Data(stored.rawJSON.utf8)) else {
+            tocMessage = "找不到这本书的书源，可能已被删除，无法重载目录"
+            return
+        }
+        guard !book.bookURL.isEmpty else {
+            tocMessage = "这本书没有书籍地址，无法重载目录"
+            return
+        }
+        do {
+            let chapters = try await LegadoEngine().tableOfContents(
+                source: source, bookURL: book.bookURL)
+            guard !chapters.isEmpty else {
+                tocMessage = "目录为空：该源目录规则可能已失效，可换源后重试"
+                return
+            }
+            let bookId = book.id
+            let chapterDescriptor = FetchDescriptor<Chapter>(
+                predicate: #Predicate { $0.bookId == bookId },
+                sortBy: [SortDescriptor(\Chapter.index)])
+            let existing = (try? context.fetch(chapterDescriptor)) ?? []
+            var byURL: [String: Chapter] = [:]
+            var byIndex: [Int: Chapter] = [:]
+            for chapter in existing {
+                if !chapter.url.isEmpty { byURL[chapter.url] = chapter }
+                byIndex[chapter.index] = chapter
+            }
+            var kept: Set<ObjectIdentifier> = []
+            for info in chapters {
+                if let chapter = byURL[info.url] ?? byIndex[info.index],
+                   !kept.contains(ObjectIdentifier(chapter)) {
+                    chapter.index = info.index
+                    chapter.id = "\(bookId)#\(info.index)"
+                    chapter.title = info.title
+                    chapter.url = info.url
+                    chapter.volumeTitle = info.volumeTitle
+                    // content / isCached 不动：保住已缓存正文
+                    kept.insert(ObjectIdentifier(chapter))
+                } else {
+                    let created = Chapter(
+                        bookId: bookId, index: info.index, title: info.title,
+                        url: info.url, volumeTitle: info.volumeTitle)
+                    context.insert(created)
+                    kept.insert(ObjectIdentifier(created))
+                }
+            }
+            for chapter in existing
+            where !kept.contains(ObjectIdentifier(chapter)) {
+                context.delete(chapter)
+            }
+            book.totalChapters = chapters.count
+            if book.chapterIndex >= chapters.count {
+                book.chapterIndex = max(0, chapters.count - 1)
+                book.chapterOffset = 0
+            }
+            try? context.save()
+            tocMessage = "目录已更新：共 \(chapters.count) 章，已缓存正文保留"
+        } catch {
+            tocMessage = "目录加载失败：\(error.localizedDescription)"
         }
     }
 }

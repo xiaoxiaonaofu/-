@@ -113,6 +113,10 @@ enum SourceImportParser {
     struct ParsedItem: Sendable {
         let source: LegadoSource
         let raw: String
+        /// B40：兼容性检查在 parseData（后台）内算好，
+        /// 写入阶段主线程只落库，不再逐条扫规则。
+        let compatibility: String
+        let compatibilityReport: String
     }
     struct ParseOutcome: Sendable {
         var items: [ParsedItem] = []
@@ -149,9 +153,14 @@ enum SourceImportParser {
                 outcome.duplicates += 1
                 continue
             }
+            let issues = CompatibilityChecker.check(source)
             outcome.items.append(ParsedItem(
                 source: source,
-                raw: String(data: itemData, encoding: .utf8) ?? "{}"))
+                raw: String(data: itemData, encoding: .utf8) ?? "{}",
+                compatibility: issues.isEmpty ? "full" : "partial",
+                compatibilityReport: issues
+                    .map { "\($0.field)：\($0.reason)" }
+                    .joined(separator: "\n")))
         }
         if outcome.items.isEmpty { throw ImportError.invalidJSON }
         return outcome

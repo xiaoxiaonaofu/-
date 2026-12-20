@@ -86,8 +86,8 @@ enum MD5 {
 /// DES/3DES 走 CommonCrypto（仅 Apple 平台，非 Apple 返回 nil 记 issue）。
 /// transformation 形如 "AES/CBC/PKCS5Padding"、"AES/ECB/PKCS7Padding"、
 /// "AES/CTR/NoPadding"、"DES/CBC/PKCS5Padding"；裸 "AES" 按 Java 默认
-/// ECB/PKCS5Padding。key/iv 先按 UTF-8 字节取，长度不合法时再试
-/// hex / base64 解码（书源两种写法都有）；CBC 缺 iv 时用全零 iv。
+/// ECB/PKCS5Padding。key/iv UTF-8 优先（B24），长度不合法时再试
+/// hex / base64 解码；CBC 缺 iv 时用全零 iv。
 enum JavaCrypto {
     // MARK: 摘要
 
@@ -187,27 +187,25 @@ enum JavaCrypto {
         return Spec(algorithm: algorithm, mode: mode, padding: padding)
     }
 
-    /// key/iv 字节：一般按 UTF-8；但全 hex 且解码后长度合法的长串
-    /// （32 字符 hex = AES-128 key，而非 32 字节 AES-256 口令）、
-    /// 带填充的 base64 串，优先按编码解码。书源里 hex key 远比
-    /// 全 hex 字符的长口令常见。
+    /// key/iv 字节（B24）：UTF-8 优先——Legado/Hutool 的
+    /// createSymmetricCrypto(String, String) 按口令 UTF-8 字节作 key，
+    /// 32 字符口令就是 AES-256，哪怕全是 hex 字符也不解码。
+    /// 仅当 UTF-8 长度不合法时，才依次回退 hex、base64 解码
+    /// （如 32 字符 hex IV 解成 16 字节、DES 的 16 字符 hex key）。
+    /// key 与 IV 共用本函数，规则一致。
     static func keyBytes(_ text: String, validLengths: Set<Int>) -> [UInt8]? {
         let utf8 = Array(text.utf8)
-        if text.count >= 32, text.allSatisfy({ $0.isHexDigit }),
+        if validLengths.contains(utf8.count) { return utf8 }
+        if text.allSatisfy({ $0.isHexDigit }),
            let hexBytes = bytesFromHex(text),
            validLengths.contains(hexBytes.count) {
             return hexBytes
         }
-        if text.hasSuffix("=") || text.contains("+") || text.contains("/"),
-           let data = Data(base64Encoded: text),
+        if let data = Data(base64Encoded: text,
+                           options: .ignoreUnknownCharacters),
            validLengths.contains(data.count) {
             return Array(data)
         }
-        if validLengths.contains(utf8.count) { return utf8 }
-        if let hexBytes = bytesFromHex(text),
-           validLengths.contains(hexBytes.count) { return hexBytes }
-        if let data = Data(base64Encoded: text),
-           validLengths.contains(data.count) { return Array(data) }
         return nil
     }
 
@@ -260,7 +258,9 @@ enum JavaCrypto {
            trimmed.allSatisfy({ $0.isHexDigit }) {
             data = Data(hexBytes)
         } else {
-            data = Data(base64Encoded: trimmed)
+            // B25：密文常带换行/空格/URL 安全字符外杂质，忽略未知字符
+            data = Data(base64Encoded: trimmed,
+                        options: .ignoreUnknownCharacters)
         }
         guard let data,
               let plain = crypt(encrypt: false, transformation: transformation,
