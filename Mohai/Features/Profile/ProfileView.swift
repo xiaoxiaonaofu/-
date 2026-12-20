@@ -84,7 +84,10 @@ struct ProfileView: View {
     private func stat(value: String, label: String) -> some View {
         VStack(spacing: 3) {
             Text(value).font(.title3.weight(.bold))
+                .lineLimit(1).minimumScaleFactor(0.6)
+                .monospacedDigit()
             Text(label).font(.caption).foregroundStyle(.secondary)
+                .lineLimit(1).minimumScaleFactor(0.8)
         }
         .frame(maxWidth: .infinity)
     }

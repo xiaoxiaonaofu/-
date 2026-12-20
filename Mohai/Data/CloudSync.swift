@@ -207,12 +207,12 @@ final class CloudSync {
                 fingerprints[book.id] = stamp
                 result.pushed += 1
             } else {
-                result.errorMessage = "iCloud 写入失败，进度未同步"
+                result.errorMessage = "iCloud 写入失败（多为当前签名无 iCloud 权限），进度未同步"
             }
         }
         defaults.set(fingerprints, forKey: "cloudSync.fingerprints")
         if syncDirectory == nil, !store.synchronize() {
-            result.errorMessage = "iCloud 同步失败（synchronize 返回 false）"
+            result.errorMessage = "当前签名无 iCloud 权限，无法同步。需用正式签名（开发者账号开启 iCloud capability）安装；侧载重签时保留 entitlements 也不够，签名证书本身要有 iCloud 权限。"
         }
 
         if !newConflicts.isEmpty {
