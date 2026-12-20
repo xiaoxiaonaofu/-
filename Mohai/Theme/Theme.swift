@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// 阅读主题：宣纸 / 墨夜 + 4 套护眼配色。
 struct ReadingTheme: Identifiable, Hashable, Sendable {
@@ -51,9 +52,22 @@ extension Color {
 }
 
 enum Motion {
+    /// G组：尊重系统「减弱动态效果」——开启时全部降为短淡入，无弹跳/位移感。
+    static var reduceMotion: Bool { UIAccessibility.isReduceMotionEnabled }
     /// 全局动效：0.25~0.35s spring，禁止过度弹跳。
-    static let standard = Animation.spring(duration: 0.3, bounce: 0.12)
-    static let gentle = Animation.spring(duration: 0.35, bounce: 0.05)
+    static var standard: Animation {
+        reduceMotion ? .easeOut(duration: 0.12)
+                     : .spring(duration: 0.3, bounce: 0.12)
+    }
+    static var gentle: Animation {
+        reduceMotion ? .easeOut(duration: 0.12)
+                     : .spring(duration: 0.35, bounce: 0.05)
+    }
+    /// 阅读菜单弹簧（原 0.38/0.82 原样保留，reduce 时降级）。
+    static var menu: Animation {
+        reduceMotion ? .easeOut(duration: 0.12)
+                     : .spring(response: 0.38, dampingFraction: 0.82)
+    }
 }
 
 /// Liquid Glass 兼容层：iOS 26+ 用真实 glassEffect，低版本用 ultraThinMaterial 兜底。

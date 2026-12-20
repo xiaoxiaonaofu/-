@@ -270,7 +270,7 @@ struct ReaderView: View {
                 VStack {
                     Color.clear.frame(height: 56)
                         .contentShape(Rectangle())
-                        .onTapGesture { withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) { showMenu = true } }
+                        .onTapGesture { withAnimation(Motion.menu) { showMenu = true } }
                     Spacer()
                 }
                 if showMenu {
@@ -920,7 +920,7 @@ struct ReaderView: View {
     }
 
     private func closeMenu() {
-        withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) {
+        withAnimation(Motion.menu) {
             showMenu = false
             menuTab = nil
         }
@@ -933,7 +933,7 @@ struct ReaderView: View {
             return
         }
         if pageMode == "scroll" {
-            withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) { showMenu.toggle() }
+            withAnimation(Motion.menu) { showMenu.toggle() }
             if !showMenu { menuTab = nil }
             return
         }
@@ -942,7 +942,7 @@ struct ReaderView: View {
         case -1: animatedTurn(-1)
         case 1: animatedTurn(1)
         default:
-            withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) { showMenu.toggle() }
+            withAnimation(Motion.menu) { showMenu.toggle() }
             if !showMenu { menuTab = nil }
         }
     }

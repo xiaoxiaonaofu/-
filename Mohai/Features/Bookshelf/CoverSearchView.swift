@@ -174,7 +174,7 @@ struct CoverSearchView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         ForEach(chips, id: \.self) { chip in
-                            Button(chip) { filter = chip }
+                            Button(chip) { withAnimation(Motion.standard) { filter = chip } }
                                 .buttonStyle(.bordered)
                                 .tint(filter == chip ? .accentColor : .secondary)
                         }
@@ -227,10 +227,14 @@ struct CoverSearchView: View {
                     ForEach(shown) { result in
                         Button { picked = result } label: {
                             ZStack(alignment: .bottomTrailing) {
-                                AsyncImage(url: URL(string: result.thumbURL)) { image in
-                                    image.resizable().scaledToFill()
-                                } placeholder: {
-                                    Color.secondary.opacity(0.15)
+                                AsyncImage(url: URL(string: result.thumbURL),
+                                           transaction: Transaction(
+                                               animation: Motion.reduceMotion ? nil : .easeOut(duration: 0.2))) { phase in
+                                    if let image = phase.image {
+                                        image.resizable().scaledToFill()
+                                    } else {
+                                        Color.secondary.opacity(0.15)
+                                    }
                                 }
                                 .frame(height: 140)
                                 .clipped()
