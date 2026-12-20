@@ -298,13 +298,13 @@ struct BookDetailView: View {
                 .buttonStyle(.borderedProminent)
                 .tint(Color(hex: book.accentHex))
                 .padding(.horizontal, 20)
-                .navigationDestination(isPresented: $showReader) {
-                    ReaderView(book: book)
-                }
             }
             .padding(.bottom, 32)
         }
         .background(theme.background)
         .navigationBarTitleDisplayMode(.inline)
+        .navigationDestination(isPresented: $showReader) {
+            ReaderView(book: book)
+        }
     }
 }

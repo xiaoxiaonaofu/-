@@ -282,7 +282,8 @@ struct CurlPageView: UIViewControllerRepresentable {
                 onEdgeTap: parent.onEdgeTap,
                 onMeasure: parent.onMeasure,
                 contentInsets: parent.contentInsets,
-                tapMode: parent.tapMode)
+                tapMode: parent.tapMode,
+                revision: index)
             let host = ReaderPageHostingController(rootView: view)
             host.pageIndex = index
             host.view.backgroundColor = .clear
@@ -377,6 +378,7 @@ struct ReaderPageView: View {
     var contentInsets: EdgeInsets = EdgeInsets()
     var tapMode: String = "zones"
     var onPageDrag: ((CGFloat, Bool) -> Void)? = nil
+    var revision: Int = 0
 
     private var hardwareTopInset: CGFloat {
         (UIApplication.shared.connectedScenes.first as? UIWindowScene)?
@@ -396,8 +398,7 @@ struct ReaderPageView: View {
                                onSelection: onSelection,
                                onEdgeTap: onEdgeTap, tapMode: tapMode,
                                onPageDrag: onPageDrag,
-                               revision: attributedText.length
-                                   ^ attributedText.string.hashValue)
+                               revision: revision)
                     .frame(width: w, height: h, alignment: .topLeading)
                     .clipped()
                     .offset(x: contentInsets.leading + 22,

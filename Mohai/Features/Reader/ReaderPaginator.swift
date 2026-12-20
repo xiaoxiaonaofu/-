@@ -121,6 +121,11 @@ enum ReaderPaginator {
                          foreground: UIColor,
                          highlights: [String] = []) -> [NSAttributedString] {
         guard size.width > 40, size.height > 40 else { return [] }
+        var body = body
+        if body.count > 60000 {
+            print("[paginate] body truncated: \(body.count)")
+            body = String(body.prefix(60000))
+        }
         let attributed = typography.attributedText(
             title: title, body: body, foreground: foreground,
             highlights: highlights)
@@ -131,22 +136,29 @@ enum ReaderPaginator {
         var pages: [NSAttributedString] = []
         var glyphIndex = 0
         let totalGlyphs = layout.numberOfGlyphs
+        let maxPages = 2000
+        var guardCount = 0
         while glyphIndex < totalGlyphs {
+            guardCount += 1
+            if guardCount > maxPages {
+                pages = [attributed]
+                break
+            }
             let container = NSTextContainer(size: size)
             container.lineFragmentPadding = 0
             layout.addTextContainer(container)
             let glyphRange = layout.glyphRange(for: container)
             if glyphRange.length == 0 {
-                // 极端情况（单字放不下）兜底，避免死循环
-                let charRange = layout.characterRange(
-                    forGlyphRange: NSRange(location: glyphIndex, length: 1),
-                    actualGlyphRange: nil)
-                pages.append(attributed.attributedSubstring(from: charRange))
-                glyphIndex += 1
-                continue
+                layout.removeTextContainer(
+                    at: layout.textContainers.count - 1)
+                pages = [attributed]
+                break
             }
-            let charRange = layout.characterRange(forGlyphRange: glyphRange,
-                                                  actualGlyphRange: nil)
+            let charRange = layout.characterRange(
+                forGlyphRange: glyphRange, actualGlyphRange: nil)
+            guard charRange.length > 0 else {
+                pages = [attributed]; break
+            }
             pages.append(attributed.attributedSubstring(from: charRange))
             glyphIndex = glyphRange.location + glyphRange.length
         }

@@ -58,6 +58,8 @@ struct ReaderView: View {
     @State private var processedBody = ""
     @State private var scrollAttributed = NSAttributedString()
     @State private var paginateToken = 0
+    @State private var contentRevision = 0
+    @State private var loadTimedOut = false
     @State private var saveTask: Task<Void, Never>?
     private static let paginateQueue = DispatchQueue(
         label: "mohai.paginate", qos: .userInitiated)
@@ -291,6 +293,12 @@ struct ReaderView: View {
             lastChapterChange = .now
             loadCurrentChapter()
             preloadNextChapters()
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(5))
+                if contentState != .ready, pages.isEmpty {
+                    loadTimedOut = true
+                }
+            }
         }
         .onDisappear {
             UIScreen.main.brightness = originalBrightness
@@ -313,6 +321,7 @@ struct ReaderView: View {
     @State private var baseInsets = EdgeInsets(top: 59, leading: 0, bottom: 34, trailing: 0)
 
     private func refreshProcessedBody() {
+        contentRevision += 1
         processedBody = computeBodyText()
         scrollAttributed = typography.attributedText(
             title: chapterTitle, body: processedBody,
@@ -386,7 +395,8 @@ struct ReaderView: View {
                                onEdgeTap: handleEdgeTap,
                                onMeasure: handleMeasure,
                                contentInsets: insets,
-                               tapMode: tapMode)
+                               tapMode: tapMode,
+                               revision: contentRevision ^ pageIndex)
                     .id(pageIndex)
                     .transition(.opacity)
             }
@@ -400,7 +410,8 @@ struct ReaderView: View {
                                    background: theme.background,
                                    onMeasure: handleMeasure,
                                    contentInsets: insets,
-                                   tapMode: tapMode)
+                                   tapMode: tapMode,
+                                   revision: contentRevision ^ (pageIndex + 1))
                         .offset(x: isSlide ? size.width + dragOffset : 0)
                         .id("next-\(pageIndex + 1)")
                 }
@@ -409,7 +420,8 @@ struct ReaderView: View {
                                    background: theme.background,
                                    onMeasure: handleMeasure,
                                    contentInsets: insets,
-                                   tapMode: tapMode)
+                                   tapMode: tapMode,
+                                   revision: contentRevision ^ (pageIndex - 1))
                         .offset(x: isSlide ? dragOffset - size.width : 0)
                         .id("prev-\(pageIndex - 1)")
                 }
@@ -421,6 +433,7 @@ struct ReaderView: View {
                                    onMeasure: handleMeasure,
                                    contentInsets: insets,
                                    tapMode: tapMode,
+                                   revision: contentRevision ^ pageIndex,
                                    onPageDrag: { x, ended in
                                        handleCoverDrag(x, ended: ended,
                                                        width: size.width)
@@ -442,6 +455,14 @@ struct ReaderView: View {
                 .foregroundStyle(theme.foreground)
             switch contentState {
             case .loading:
+                if loadTimedOut {
+                    Button("这一章加载超时，点此重试") {
+                        loadTimedOut = false
+                        loadCurrentChapter(force: true)
+                        repaginate(size: lastSize)
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
                 ProgressView()
                 Text("正在加载 第 \(chapterIndex + 1) 章")
                     .foregroundStyle(.secondary)

@@ -73,9 +73,6 @@ struct SearchDetailView: View {
                         }
                         .buttonStyle(.borderedProminent)
                         .padding(.top, 6)
-                        .navigationDestination(isPresented: $showReader) {
-                            ReaderView(book: shelfBook)
-                        }
                     } else {
                         Button {
                             Task { await addToShelf() }
@@ -149,6 +146,9 @@ struct SearchDetailView: View {
         }
         .navigationTitle("书籍详情")
         .navigationBarTitleDisplayMode(.inline)
+        .navigationDestination(isPresented: $showReader) {
+            if let shelfBook { ReaderView(book: shelfBook) }
+        }
         .sheet(isPresented: $showDiagnosis) {
             if let ref = currentRef, let raw = rawSources[ref.sourceId] {
                 NavigationStack {
