@@ -17,6 +17,34 @@ struct ReaderScrollMetrics {
 
 /// 正文视图：UITextView 承载（真选中、两端对齐、首行缩进）。
 /// scrollable=true 为上下滚动模式；false 为分页模式的单页。
+/// TTS 高亮精确几何：用当前正文 UITextView 的 layoutManager 取段落 rect。
+enum TTSHighlight {
+    static weak var textView: UITextView?
+    static func rect(characterRange: NSRange,
+                     scrollToUpperThird: Bool) -> CGRect? {
+        guard let view = textView else { return nil }
+        let layout = view.layoutManager
+        let glyphRange = layout.glyphRange(
+            forCharacterRange: characterRange, actualCharacterRange: nil)
+        var rect = layout.boundingRect(
+            forGlyphRange: glyphRange, in: view.textContainer)
+        rect.origin.x += view.textContainerInset.left
+            + view.textContainer.lineFragmentPadding
+        rect.origin.y += view.textContainerInset.top
+        if scrollToUpperThird, view.isScrollEnabled {
+            let targetY = max(0, rect.minY - view.bounds.height / 3)
+            view.setContentOffset(
+                CGPoint(x: 0, y: targetY), animated: true)
+            rect.origin.y -= targetY
+        } else if view.isScrollEnabled {
+            rect.origin.y -= view.contentOffset.y
+        }
+        // 换算到 window 坐标供覆盖层定位
+        let inWindow = view.convert(rect, to: nil)
+        return inWindow
+    }
+}
+
 struct ReaderTextView: UIViewRepresentable {
     let attributedText: NSAttributedString
     var scrollable: Bool = false
@@ -50,6 +78,7 @@ struct ReaderTextView: UIViewRepresentable {
         view.showsVerticalScrollIndicator = false
         view.delegate = context.coordinator
         view.attributedText = attributedText
+        TTSHighlight.textView = view
         context.coordinator.onSelection = onSelection
         context.coordinator.onScrollProgress = onScrollProgress
         context.coordinator.onScrollMetrics = onScrollMetrics

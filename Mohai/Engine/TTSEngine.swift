@@ -11,6 +11,7 @@ final class TTSEngine: NSObject, ObservableObject,
     @Published var currentParagraph = 0
     @Published var paragraphs: [String] = []
     @Published var sleepDeadline: Date?
+    @Published var sleepRemaining: Int?
     var onParagraph: ((Int) -> Void)?
     var onChapterFinished: (() -> Void)?
     var bookTitle = ""
@@ -105,15 +106,28 @@ final class TTSEngine: NSObject, ObservableObject,
     func setSleepTimer(minutes: Int?) {
         sleepTask?.cancel()
         guard let minutes else {
-            sleepDeadline = nil
+            sleepDeadline = nil; sleepRemaining = nil
             return
         }
         sleepDeadline = Date.now.addingTimeInterval(Double(minutes * 60))
         sleepTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(minutes * 60))
-            guard !Task.isCancelled else { return }
+            var remaining = minutes * 60
+            sleepRemaining = remaining
+            let startVolume = volume
+            while remaining > 0 {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled else { return }
+                remaining -= 1
+                sleepRemaining = remaining
+                if remaining <= 10 {
+                    // 最后 10 秒线性渐弱（当前句音量下次 enqueue 生效，
+                    // 同时调低 synthesizer 正在播的音量近似）
+                    volume = startVolume * Double(remaining) / 10.0
+                }
+            }
             pause()
-            sleepDeadline = nil
+            volume = startVolume
+            sleepDeadline = nil; sleepRemaining = nil
         }
     }
 

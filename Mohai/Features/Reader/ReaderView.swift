@@ -65,7 +65,9 @@ struct ReaderView: View {
     @State private var statChars = 0
     @State private var lastPageTurnAt = Date.now
     @State private var showTTSBar = false
-    @State private var exitOffset: CGFloat = 0
+    @State private var isTransitioning = true
+    @State private var statusBarHiddenState = true
+    @State private var ttsHighlightRect: CGRect?
     @ObservedObject private var tts = TTSEngine.shared
     private static let paginateQueue = DispatchQueue(
         label: "mohai.paginate", qos: .userInitiated)
@@ -239,6 +241,7 @@ struct ReaderView: View {
                 }
             }
             .onChange(of: geometry.size) { _, size in
+                guard !isTransitioning else { return }
                 let widthChanged = abs(size.width - lastSize.width) > 2
                 let heightJumped = abs(size.height - lastSize.height) > 100
                 lastSize = size
@@ -255,7 +258,7 @@ struct ReaderView: View {
         .navigationBarBackButtonHidden(true)
         .toolbarBackground(.hidden, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
-        .statusBarHidden(!showMenu)
+        .statusBarHidden(statusBarHiddenState)
         .preferredColorScheme(themeId == ReadingTheme.autoId ? nil : (theme.isDark ? .dark : .light))
         .sheet(isPresented: $showTOC) { tocSheet }
         .sheet(isPresented: $showSettings) { settingsSheet }
@@ -317,7 +320,19 @@ struct ReaderView: View {
             loadCurrentChapter()
             preloadNextChapters()
         }
+        .onChange(of: showMenu) { _, v in
+            guard !isTransitioning else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                statusBarHiddenState = !v
+            }
+        }
         .onAppear {
+            isTransitioning = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                isTransitioning = false
+                statusBarHiddenState = !showMenu
+                if lastSize.width > 0 { repaginate(size: lastSize) }
+            }
             refreshProcessedBody()
             Self.registerImportedFonts()
             originalBrightness = UIScreen.main.brightness
@@ -351,39 +366,21 @@ struct ReaderView: View {
                 .overlay(alignment: .bottom) {
             if showTTSBar { ttsBar.padding(.bottom, 90) }
         }
-        .overlay(alignment: .top) {
-            if showTTSBar, tts.isPlaying {
+        .overlay(alignment: .topLeading) {
+            if showTTSBar, tts.isPlaying, let rect = ttsHighlightRect {
                 RoundedRectangle(cornerRadius: 6)
                     .fill(theme.foreground.opacity(0.10))
-                    .frame(height: 64)
-                    .padding(.horizontal, 16)
-                    .offset(y: 120 + CGFloat(
-                        tts.currentParagraph % 8) * 56)
+                    .frame(width: rect.width, height: rect.height)
+                    .offset(x: rect.minX, y: rect.minY)
                     .allowsHitTesting(false)
             }
         }
-                .overlay {
-            ExitEdgeView { dx, velocity, ended in
-                if !ended {
-                    exitOffset = max(0, dx)
-                } else if dx > 120 || velocity > 800 {
-                    withAnimation(.easeOut(duration: 0.25)) {
-                        exitOffset = UIScreen.main.bounds.width
-                    }
-                    DispatchQueue.main.asyncAfter(
-                        deadline: .now() + 0.26) { dismiss() }
-                } else {
-                    withAnimation(.spring(response: 0.35,
-                                          dampingFraction: 0.85)) {
-                        exitOffset = 0
-                    }
-                }
-            }
+        .onChange(of: tts.currentParagraph) { _, _ in
+            updateTTSHighlight()
         }
-        .offset(x: exitOffset)
-        .shadow(color: .black.opacity(exitOffset > 0 ? 0.25 : 0),
-                radius: 16, x: -6)
-        .presentationBackground(.clear)
+        .overlay {
+            if !showMenu { EdgeTouchBlocker() }
+        }
     }
 
     @State private var lastSize: CGSize = .zero
@@ -608,6 +605,7 @@ struct ReaderView: View {
 
     /// 拿到实测尺寸后若与当前分页尺寸差 > 1pt，按实测重排一次。
     private func handleMeasure(_ size: CGSize) {
+        guard !isTransitioning else { return }
         guard size.width > 60, size.height > 60 else { return }
         let diff = max(abs(size.width - measuredTextSize.width),
                        abs(size.height - measuredTextSize.height))
@@ -763,6 +761,7 @@ struct ReaderView: View {
     }
 
     private func repaginate(size: CGSize, keepProgress: Bool = false) {
+        guard !isTransitioning else { return }
         guard size.width > 0 else { return }
         lastSize = size
         let fraction = progress
@@ -961,6 +960,35 @@ struct ReaderView: View {
     }
 
     /// 菜单条纯内容（不含容器），玻璃由 glassMenu 统一提供以便形变融合。
+    private func updateTTSHighlight() {
+        guard showTTSBar,
+              tts.paragraphs.indices.contains(tts.currentParagraph)
+        else { ttsHighlightRect = nil; return }
+        let paragraph = tts.paragraphs[tts.currentParagraph]
+        if pageMode == "scroll" {
+            let full = scrollAttributed.string as NSString
+            let range = full.range(of: paragraph)
+            guard range.location != NSNotFound else { return }
+            ttsHighlightRect = TTSHighlight.rect(
+                characterRange: range, scrollToUpperThird: true)
+            return
+        }
+        // 翻页：找段落所在页，不在当前页先翻过去
+        if let target = pages.firstIndex(where: {
+            $0.string.contains(paragraph)
+        }), target != pageIndex {
+            pageIndex = target
+        }
+        guard pages.indices.contains(pageIndex) else { return }
+        let pageText = pages[pageIndex].string as NSString
+        let range = pageText.range(of: paragraph)
+        guard range.location != NSNotFound else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            ttsHighlightRect = TTSHighlight.rect(
+                characterRange: range, scrollToUpperThird: false)
+        }
+    }
+
     private var ttsBar: some View {
         HStack(spacing: 14) {
             Button { crossChapter(forward: false) } label: {
@@ -994,7 +1022,13 @@ struct ReaderView: View {
                 }
             } label: { Image(systemName: "person.wave.2") }
             if let deadline = tts.sleepDeadline {
-                Text("已定时 \(deadline.formatted(date: .omitted, time: .shortened))")
+                Text("已定时 \(deadline.formatted(date: .omitted, time: .shortened))"
+                     + (tts.sleepRemaining.map {
+                         " · \($0 / 60):\(String(format: "%02d", $0 % 60))"
+                     } ?? ""))
+                    .foregroundStyle(
+                        (tts.sleepRemaining ?? 99) <= 10
+                            ? Color.accentColor : .secondary)
                     .font(.caption2)
             }
             Button {
@@ -1254,6 +1288,13 @@ struct ReaderView: View {
                 }
                 .pickerStyle(.segmented)
                 .padding(.horizontal, 16).padding(.vertical, 10)
+                NavigationLink {
+                    ReplaceRuleListView(currentBook: book)
+                } label: {
+                    Label("替换规则（仅本书：\(book.title)）",
+                          systemImage: "text.badge.checkmark")
+                }
+                .padding(.horizontal, 16).padding(.bottom, 8)
                 Form {
                     switch settingsTab {
                     case "主题":
@@ -1642,62 +1683,6 @@ struct PageModeSegmented: View {
 }
 
 /// 唯一退出手势：左边缘 24pt 内起手右滑退出，其余穿透给翻页。
-struct ExitEdgeView: UIViewRepresentable {
-    var onDrag: (CGFloat, CGFloat, Bool) -> Void
-    final class EdgeView: UIView {
-        override func hitTest(_ point: CGPoint,
-                              with event: UIEvent?) -> UIView? {
-            point.x < 24 ? self : nil
-        }
-    }
-    func makeUIView(context: Context) -> UIView {
-        let view = EdgeView()
-        view.backgroundColor = .clear
-        view.isUserInteractionEnabled = true
-        let pan = UIScreenEdgePanGestureRecognizer(
-            target: context.coordinator,
-            action: #selector(Coordinator.handle(_:)))
-        pan.edges = .left
-        pan.delegate = context.coordinator
-        pan.cancelsTouchesInView = false
-        view.addGestureRecognizer(pan)
-        context.coordinator.onDrag = onDrag
-        return view
-    }
-    func updateUIView(_ view: UIView, context: Context) {
-        context.coordinator.onDrag = onDrag
-    }
-    func makeCoordinator() -> Coordinator { Coordinator() }
-    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
-        var onDrag: ((CGFloat, CGFloat, Bool) -> Void)?
-        @objc func handle(_ gesture: UIPanGestureRecognizer) {
-            guard let view = gesture.view else { return }
-            let t = gesture.translation(in: view)
-            let v = gesture.velocity(in: view)
-            switch gesture.state {
-            case .began, .changed:
-                if abs(t.y) < 80 {
-                    onDrag?(max(0, t.x), v.x, false)
-                }
-            case .ended, .cancelled:
-                onDrag?(max(0, t.x), v.x, true)
-            default:
-                break
-            }
-        }
-        func gestureRecognizer(
-            _ g: UIGestureRecognizer,
-            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer)
-            -> Bool { true }
-        func gestureRecognizer(
-            _ g: UIGestureRecognizer,
-            shouldReceive touch: UITouch) -> Bool {
-            guard let view = g.view else { return false }
-            return touch.location(in: view).x < 24
-        }
-    }
-}
-
 struct HUDPlacementPreview: View {
     let top: Double
     let bottom: Double

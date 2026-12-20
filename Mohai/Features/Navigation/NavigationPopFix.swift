@@ -27,10 +27,21 @@ struct NavigationPopFix: UIViewControllerRepresentable {
             super.viewDidAppear(animated); apply()
         }
         private func apply() {
-            guard let nav = navigationController else { return }
-            nav.interactivePopGestureRecognizer?.isEnabled = true
-            nav.interactivePopGestureRecognizer?.delegate = PopDelegate.shared
+            guard let nav = navigationController,
+                  let gesture = nav.interactivePopGestureRecognizer
+            else { return }
+            gesture.isEnabled = true
+            if gesture.delegate !== PopDelegate.shared {
+                gesture.delegate = PopDelegate.shared
+            }
             PopDelegate.shared.nav = nav
+        }
+        deinit {
+            if navigationController?.interactivePopGestureRecognizer?
+                .delegate === PopDelegate.shared {
+                navigationController?.interactivePopGestureRecognizer?
+                    .delegate = nil
+            }
         }
     }
 }

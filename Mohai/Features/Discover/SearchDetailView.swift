@@ -146,7 +146,7 @@ struct SearchDetailView: View {
         }
         .navigationTitle("书籍详情")
         .navigationBarTitleDisplayMode(.inline)
-        .fullScreenCover(isPresented: $showReader) {
+        .navigationDestination(isPresented: $showReader) {
             if let shelfBook { ReaderView(book: shelfBook) }
         }
         .sheet(isPresented: $showDiagnosis) {

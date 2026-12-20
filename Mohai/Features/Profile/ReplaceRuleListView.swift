@@ -2,6 +2,8 @@ import SwiftUI
 import SwiftData
 
 struct ReplaceRuleListView: View {
+    var currentBook: Book? = nil
+    @Query private var allBooks: [Book]
     @Environment(\.modelContext) private var context
     @Query(sort: \ReplaceRule.sortIndex) private var rules: [ReplaceRule]
     @State private var editing: ReplaceRule?
@@ -52,10 +54,10 @@ struct ReplaceRuleListView: View {
             }
         }
         .sheet(isPresented: $creating) {
-            ReplaceRuleEditor(rule: nil, sortIndex: rules.count)
+            ReplaceRuleEditor(rule: nil, sortIndex: rules.count, currentBook: currentBook, allBooks: allBooks)
         }
         .sheet(item: $editing) { rule in
-            ReplaceRuleEditor(rule: rule, sortIndex: rule.sortIndex)
+            ReplaceRuleEditor(rule: rule, sortIndex: rule.sortIndex, currentBook: currentBook, allBooks: allBooks)
         }
     }
 }
@@ -63,6 +65,8 @@ struct ReplaceRuleListView: View {
 struct ReplaceRuleEditor: View {
     var rule: ReplaceRule?
     var sortIndex: Int
+    var currentBook: Book? = nil
+    var allBooks: [Book] = []
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
@@ -102,12 +106,26 @@ struct ReplaceRuleEditor: View {
                     TextField("替换为（空 = 删除）", text: $replacement)
                     Toggle("正则表达式", isOn: $isRegex)
                     Toggle("启用", isOn: $enabled)
-                    Picker("作用范围", selection: $globalScope) {
-                        Text("全局").tag(true)
-                        Text("当前书").tag(false)
+                    if currentBook != nil || !bookId.isEmpty {
+                        Picker("作用范围", selection: $globalScope) {
+                            Text("全局").tag(true)
+                            Text(currentBook.map {
+                                "仅本书：\($0.title)"
+                            } ?? "仅绑定书").tag(false)
+                        }
                     }
                     if !globalScope {
-                        TextField("书籍 ID", text: $bookId)
+                        if let bound = allBooks.first(
+                            where: { $0.id == bookId }) {
+                            Text("仅本书：\(bound.title)")
+                                .foregroundStyle(.secondary)
+                        } else if !bookId.isEmpty {
+                            Text("已失效的书（规则仍按全局生效），建议改为全局")
+                                .foregroundStyle(.orange)
+                            Button("改为全局") {
+                                globalScope = true; bookId = ""
+                            }
+                        }
                     }
                 }
                 Section("预览") {
@@ -128,6 +146,9 @@ struct ReplaceRuleEditor: View {
                 }
             }
             .onAppear {
+                if rule == nil, let currentBook {
+                    globalScope = false; bookId = currentBook.id
+                }
                 guard let rule else { return }
                 name = rule.name; pattern = rule.pattern
                 replacement = rule.replacement; isRegex = rule.isRegex
