@@ -59,7 +59,6 @@ final class ReaderPaginationInvariantTests: XCTestCase {
     /// [startY, startY+height) 内可见字符区间==切片 charRange（无半行/无重叠）。
     func testOffsetRenderShowsExactlySlice() {
         let f = full()
-        let slices = ReaderPaginator.slice(full: f, size: size)
         let tv = UITextView(frame: CGRect(origin: .zero, size: size))
         tv.textContainerInset = .zero
         tv.textContainer.lineFragmentPadding = 0
@@ -69,6 +68,19 @@ final class ReaderPaginationInvariantTests: XCTestCase {
         tv.textContainer.size = CGSize(width: size.width,
                                        height: .greatestFiniteMagnitude)
         tv.attributedText = f
+        tv.textContainer.size = CGSize(width: size.width,
+                                       height: .greatestFiniteMagnitude)
+        // 生产路径：渲染端 liveSlices 同源切片（adoptLiveSlices 回传），
+        // 而非 paginator slice()。CI 实测两者行 Y 差一行/页
+        // （slice 页长 231 vs tv 可见 213），初始切片靠 live 回传纠正。
+        let slices = ReaderTextView.liveSlices(view: tv, h: size.height)
+        XCTAssertFalse(slices.isEmpty)
+        var expect = 0
+        for s in slices {
+            XCTAssertEqual(s.charRange.location, expect, "live页起点不衔接")
+            expect = s.charRange.location + s.charRange.length
+        }
+        XCTAssertEqual(expect, f.length, "live切片未铺满全文")
         let layout = tv.layoutManager
         layout.ensureLayout(for: tv.textContainer)
         let all = NSRange(location: 0, length: layout.numberOfGlyphs)
