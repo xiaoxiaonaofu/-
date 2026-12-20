@@ -40,6 +40,15 @@ final class CoverHostController: UIViewController {
     private var lastIndex = Int.min
     private var offset: CGFloat = 0
     private var animating = false
+    private var watchdog: Task<Void, Never>?
+    private func armWatchdog() {
+        watchdog?.cancel()
+        watchdog = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            guard let self, self.animating else { return }
+            self.animating = false; self.offset = 0; self.layout(offset: 0); self.drain()
+        }
+    }
     private var queue: [Int] = []
 
     override func viewDidLoad() {
@@ -198,7 +207,7 @@ final class CoverHostController: UIViewController {
     }
 
     private func springBack() {
-        animating = true
+        animating = true; armWatchdog()
         UIView.animate(withDuration: 0.32, delay: 0, options: .curveEaseOut) {
             self.layout(offset: 0)
         } completion: { _ in
@@ -216,7 +225,7 @@ final class CoverHostController: UIViewController {
             owner.onCommit(delta)   // 跨章交给 ReaderView
             return
         }
-        animating = true
+        animating = true; armWatchdog()
         let incoming = delta > 0 ? nxt : prv
         let fast = !queue.isEmpty
         UIView.animate(withDuration: fast ? 0.12 : 0.32, delay: 0,
