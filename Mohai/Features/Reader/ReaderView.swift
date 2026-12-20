@@ -433,11 +433,11 @@ struct ReaderView: View {
                                    onMeasure: handleMeasure,
                                    contentInsets: insets,
                                    tapMode: tapMode,
-                                   revision: contentRevision ^ pageIndex,
                                    onPageDrag: { x, ended in
                                        handleCoverDrag(x, ended: ended,
                                                        width: size.width)
-                                   })
+                                   },
+                                   revision: contentRevision ^ pageIndex)
                         .offset(x: dragOffset)
                         .shadow(color: .black.opacity(0.25), radius: 12, x: -6)
                         .id("cur-\(pageIndex)")
