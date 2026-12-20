@@ -1,5 +1,6 @@
 import SwiftUI
 import SwiftData
+import LocalAuthentication
 
 struct RootView: View {
     @Environment(\.modelContext) private var context
@@ -8,6 +9,8 @@ struct RootView: View {
     @AppStorage("didPurgeSampleData") private var didPurgeSampleData = false
     @State private var showBackups = false
     @State private var backupFiles: [String] = []
+    @AppStorage("faceIDLock") private var faceIDLock = false
+    @State private var unlocked = false
 
     private func refreshBackups() {
         let dir = FileManager.default.urls(
@@ -33,6 +36,16 @@ struct RootView: View {
     }
 
     var body: some View {
+        if faceIDLock, !unlocked {
+            VStack(spacing: 16) {
+                Image(systemName: "faceid").font(.largeTitle)
+                Text("墨海阅读已锁定")
+                Button("用 Face ID 解锁") { unlock() }
+                    .buttonStyle(.borderedProminent)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .task { unlock() }
+        } else {
         VStack(spacing: 0) {
             if !backupFiles.isEmpty {
                 HStack {
@@ -76,9 +89,7 @@ struct RootView: View {
         .task {
             refreshBackups()
             purgeSampleDataIfNeeded()
-            // 启动自动同步一轮；云端变化时再同步（增量，只传变化的书）
             CloudSync.shared.sync(context: context)
-            // WebDAV 每日自动备份：开启且距上次超过 24 小时才跑
             let webdav = WebDAVConfig.load()
             if webdav.autoDaily, !webdav.address.isEmpty {
                 let client = WebDAVClient(config: webdav)
@@ -92,6 +103,16 @@ struct RootView: View {
         .onReceive(NotificationCenter.default.publisher(
             for: NSUbiquitousKeyValueStore.didChangeExternallyNotification)) { _ in
             Task { @MainActor in CloudSync.shared.sync(context: context) }
+        }
+        }
+    }
+    private func unlock() {
+        let ctx = LAContext()
+        var err: NSError?
+        guard ctx.canEvaluatePolicy(.deviceOwnerAuthentication, error: &err) else { unlocked = true; return }
+        ctx.evaluatePolicy(.deviceOwnerAuthentication,
+                           localizedReason: "解锁墨海阅读") { ok, _ in
+            DispatchQueue.main.async { if ok { unlocked = true } }
         }
     }
 }

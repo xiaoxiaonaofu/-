@@ -10,6 +10,7 @@ final class TTSEngine: NSObject, ObservableObject,
     @Published var isPlaying = false
     @Published var currentParagraph = 0
     @Published var paragraphs: [String] = []
+    var paragraphRanges: [NSRange] = [] // 原文顺序扫描，重复段落不串位
     @Published var sleepDeadline: Date?
     @Published var sleepRemaining: Int?
     var onParagraph: ((Int) -> Void)?
@@ -47,6 +48,15 @@ final class TTSEngine: NSObject, ObservableObject,
         paragraphs = text.components(separatedBy: "\n")
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
+        let ns = text as NSString
+        var cursor = 0
+        paragraphRanges = paragraphs.map { para in
+            let r = ns.range(of: para, options: [],
+                             range: NSRange(location: cursor,
+                                            length: max(0, ns.length - cursor)))
+            if r.location != NSNotFound { cursor = r.location + r.length }
+            return r
+        }
         currentParagraph = 0
         activateSession()
         speak(from: 0)

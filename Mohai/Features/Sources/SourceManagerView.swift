@@ -233,6 +233,16 @@ struct SourceManagerView: View {
             }
             Spacer()
             Text("已选 \(selection.count)").foregroundStyle(.secondary)
+            Button("启用") {
+                displayed.filter { selection.contains($0.id) }
+                    .forEach { $0.enabled = true }
+                try? context.save(); toast = "已启用 \(selection.count) 个书源"
+            }.disabled(selection.isEmpty)
+            Button("禁用") {
+                displayed.filter { selection.contains($0.id) }
+                    .forEach { $0.enabled = false }
+                try? context.save(); toast = "已禁用 \(selection.count) 个书源"
+            }.disabled(selection.isEmpty)
             Button("测速") {
                 Task {
                     await testSources(displayed.filter {

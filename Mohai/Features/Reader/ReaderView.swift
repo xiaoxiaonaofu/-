@@ -3,6 +3,7 @@ import SwiftData
 import UIKit
 import UniformTypeIdentifiers
 import CoreText
+import AVFoundation
 
 /// reader.log：每次进阅读页覆盖写，真机卡死时用「文件」App 导出定位。
 private let readerLogQueue = DispatchQueue(label: "mohai.readerlog")
@@ -64,6 +65,8 @@ struct ReaderView: View {
     @AppStorage("hudBottomOffset") private var hudBottomOffset = 0.0   // curl / cover / scroll
     @AppStorage("chineseMode") private var chineseMode = "off"
     @AppStorage("readerBrightness") private var brightness = -1.0
+    @AppStorage("volumeKeyPaging") private var volumeKeyPaging = false
+    @AppStorage("autoScroll") private var autoScroll = false
 
     @State private var chapterIndex: Int
     @State private var pageIndex = 0
@@ -75,7 +78,10 @@ struct ReaderView: View {
     @State private var showTOC = false
     @State private var showSwitchSource = false
     @State private var showSettings = false
-    @State private var dragOffset: CGFloat = 0
+    @StateObject private var dragState = ReaderDragState()
+    @State private var lastVolume: Float = AVAudioSession.sharedInstance().outputVolume
+    @State private var autoScrollTick = 0
+    @State private var turnLockedUntil = Date.distantPast // 单击/拖动翻页互斥锁，防双触发跳多页
     @State private var scrollProgress = 0.0
     @State private var annotateText: String?
     @State private var annotationDraft = ""
@@ -334,6 +340,27 @@ struct ReaderView: View {
             if entryReady, scenePhase == .active,
                Date.now.timeIntervalSince(lastPageTurnAt) < 180 {
                 statSeconds += 1
+            }
+            if volumeKeyPaging, entryReady, !showMenu {
+                let v = AVAudioSession.sharedInstance().outputVolume
+                if v > lastVolume + 0.01 { animatedTurn(-1) }
+                else if v < lastVolume - 0.01 { animatedTurn(1) }
+                lastVolume = v
+            }
+            if autoScroll, entryReady, !showMenu, scenePhase == .active {
+                if pageMode == "scroll" {
+                    if let tv = TTSHighlight.textView, tv.isScrollEnabled {
+                        tv.setContentOffset(
+                            CGPoint(x: 0, y: tv.contentOffset.y + 36),
+                            animated: true)
+                    }
+                } else {
+                    autoScrollTick += 1
+                    if autoScrollTick >= 8 {
+                        autoScrollTick = 0
+                        animatedTurn(1)
+                    }
+                }
             }
         }
         .onChange(of: pageIndex) { _, new in
@@ -677,48 +704,18 @@ struct ReaderView: View {
                     .transition(.opacity)
             }
         default:   // cover 覆盖 / slide 平移：整页跟手滑动
-            let isSlide = pageMode == "slide"
-            ZStack {
-                // 覆盖：左右一致，当前页滑走，目标页在底下露出
-                // 平移：目标页从侧边跟进来
-                if pages.indices.contains(pageIndex + 1) {
-                    ReaderPageView(attributedText: pages[pageIndex + 1],
-                                   background: theme.background,
-                                   onMeasure: handleMeasure,
-                                   contentInsets: insets,
-                                   tapMode: tapMode,
-                                   revision: contentRevision ^ (pageIndex + 1))
-                        .offset(x: isSlide ? size.width + dragOffset : 0)
-                        .id("next-\(pageIndex + 1)")
-                }
-                if pages.indices.contains(pageIndex - 1) {
-                    ReaderPageView(attributedText: pages[pageIndex - 1],
-                                   background: theme.background,
-                                   onMeasure: handleMeasure,
-                                   contentInsets: insets,
-                                   tapMode: tapMode,
-                                   revision: contentRevision ^ (pageIndex - 1))
-                        .offset(x: isSlide ? dragOffset - size.width : 0)
-                        .id("prev-\(pageIndex - 1)")
-                }
-                if pages.indices.contains(pageIndex) {
-                    ReaderPageView(attributedText: pages[pageIndex],
-                                   background: theme.background,
-                                   onSelection: handleSelection,
-                                   onEdgeTap: handleEdgeTap,
-                                   onMeasure: handleMeasure,
-                                   contentInsets: insets,
-                                   tapMode: tapMode,
-                                   onPageDrag: { x, ended in
-                                       handleCoverDrag(x, ended: ended,
-                                                       width: size.width)
-                                   },
-                                   revision: contentRevision ^ pageIndex)
-                        .offset(x: dragOffset)
-                        .shadow(color: .black.opacity(0.25), radius: 12, x: -6)
-                        .id("cur-\(pageIndex)")
-                }
-            }
+            CoverPagerView(pages: pages, pageIndex: pageIndex,
+                           isSlide: pageMode == "slide", size: size,
+                           background: theme.background, insets: insets,
+                           tapMode: tapMode, contentRevision: contentRevision,
+                           dragState: dragState,
+                           onSelection: handleSelection,
+                           onEdgeTap: handleEdgeTap,
+                           onMeasure: handleMeasure,
+                           onPageDrag: { x, velocity, ended in
+                               handleCoverDrag(x, velocity: velocity,
+                                               ended: ended, width: size.width)
+                           })
         }
         }
     }
@@ -866,6 +863,9 @@ struct ReaderView: View {
             if !showMenu { menuTab = nil }
             return
         }
+        // 仿真模式 UIPageViewController 自带点按翻页，这里再 turnPage
+        // 会一次单击翻两页；左右区交给 PVC，中间区出菜单。
+        if pageMode == "curl", zone != 0 { return }
         switch zone {
         case -1: animatedTurn(-1)
         case 1: animatedTurn(1)
@@ -876,43 +876,54 @@ struct ReaderView: View {
     }
 
     /// 覆盖/平移跟手拖动（UIKit pan 回调）。
-    private func handleCoverDrag(_ x: CGFloat, ended: Bool, width: CGFloat) {
-        guard !showMenu else { dragOffset = 0; return }
+    private func handleCoverDrag(_ x: CGFloat, velocity: CGFloat = 0, ended: Bool, width: CGFloat) {
+        guard !showMenu else { dragState.offset = 0; return }
         if !ended {
-            dragOffset = x
+            dragState.offset = x
             return
         }
         let threshold: CGFloat = 70
-        if x < -threshold {
-            withAnimation(.easeOut(duration: 0.28)) { dragOffset = -width }
+        guard Date.now >= turnLockedUntil else { dragState.offset = 0; return }
+        // 速度判定对齐系统：快甩即使位移小也翻页
+        let goNext = x < -threshold || (x < -20 && velocity < -500)
+        let goPrev = x > threshold || (x > 20 && velocity > 500)
+        if goNext || goPrev {
+            turnLockedUntil = Date.now.addingTimeInterval(0.45)
+        }
+        if goNext {
+            withAnimation(.easeOut(duration: 0.28)) { dragState.offset = -width }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
                 turnPage(1)
-                dragOffset = 0
+                dragState.offset = 0
             }
-        } else if x > threshold {
-            withAnimation(.easeOut(duration: 0.28)) { dragOffset = width }
+        } else if goPrev {
+            withAnimation(.easeOut(duration: 0.28)) { dragState.offset = width }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
                 turnPage(-1)
-                dragOffset = 0
+                dragState.offset = 0
             }
         } else {
-            withAnimation(Motion.standard) { dragOffset = 0 }
+            withAnimation(Motion.standard) { dragState.offset = 0 }
         }
     }
 
     /// 单击翻页也带效果：覆盖/平移整页滑出，淡入在 turnPage 内。
     private func animatedTurn(_ delta: Int) {
+        // 互斥锁：一次单击只推进一页。覆盖三页叠放时多个 UITextView
+        // 的 tap/pan 可能重复回调，动画未完的二次触发也必须丢弃。
+        guard Date.now >= turnLockedUntil else { return }
+        turnLockedUntil = Date.now.addingTimeInterval(0.45)
         guard pageMode == "cover" || pageMode == "slide" else {
             turnPage(delta)
             return
         }
         let width = lastSize.width > 0 ? lastSize.width : 390
         withAnimation(.easeOut(duration: 0.3)) {
-            dragOffset = delta > 0 ? -width : width
+            dragState.offset = delta > 0 ? -width : width
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
             turnPage(delta)
-            dragOffset = 0
+            dragState.offset = 0
         }
     }
 
@@ -1210,7 +1221,21 @@ struct ReaderView: View {
         let paragraph = tts.paragraphs[tts.currentParagraph]
         if pageMode == "scroll" {
             let full = scrollAttributed.string as NSString
-            let range = full.range(of: paragraph)
+            // 精确段落 range（顺序扫描），标题前缀差用顺序查找兜底
+            var range = tts.paragraphRanges.indices.contains(tts.currentParagraph)
+                ? tts.paragraphRanges[tts.currentParagraph]
+                : full.range(of: paragraph)
+            if range.location == NSNotFound
+                || range.location + range.length > full.length
+                || full.substring(with: range) != paragraph {
+                let from = min(max(0, range.location), full.length)
+                range = full.range(of: paragraph, options: [],
+                                   range: NSRange(location: from,
+                                                  length: full.length - from))
+                if range.location == NSNotFound {
+                    range = full.range(of: paragraph)
+                }
+            }
             guard range.location != NSNotFound else { return }
             ttsHighlightRect = TTSHighlight.rect(
                 characterRange: range, scrollToUpperThird: true)
@@ -1641,6 +1666,8 @@ struct ReaderView: View {
                         Section("状态条位置") {
                             Toggle("阅读状态栏（章节 / 页码 / 时间 / 电量）",
                                    isOn: $showReaderHUD)
+                            Toggle("音量键翻页", isOn: $volumeKeyPaging)
+                            Toggle("自动滚动 / 自动翻页", isOn: $autoScroll)
                             HStack {
                                 Text("顶部")
                                 Slider(value: $hudTopOffset,
@@ -1970,5 +1997,57 @@ struct HUDPlacementPreview: View {
             }
         }
         .frame(height: 90)
+    }
+}
+
+// MARK: 拖动状态隔离：每帧 offset 只重算 CoverPager 子树，
+// 不触发 ReaderView 全树 body（菜单/HUD/玻璃不重绘）。
+final class ReaderDragState: ObservableObject {
+    @Published var offset: CGFloat = 0
+}
+struct CoverPagerView: View {
+    let pages: [NSAttributedString]
+    let pageIndex: Int
+    let isSlide: Bool
+    let size: CGSize
+    let background: Color
+    let insets: EdgeInsets
+    let tapMode: String
+    let contentRevision: Int
+    @ObservedObject var dragState: ReaderDragState
+    var onSelection: ((ReaderSelectionAction, String) -> Void)? = nil
+    var onEdgeTap: ((Int) -> Void)? = nil
+    var onMeasure: ((CGSize) -> Void)? = nil
+    var onPageDrag: ((CGFloat, CGFloat, Bool) -> Void)? = nil
+    var body: some View {
+        ZStack {
+            if pages.indices.contains(pageIndex + 1) {
+                ReaderPageView(attributedText: pages[pageIndex + 1],
+                               background: background, onMeasure: onMeasure,
+                               contentInsets: insets, tapMode: tapMode,
+                               revision: contentRevision ^ (pageIndex + 1))
+                    .offset(x: isSlide ? size.width + dragState.offset : 0)
+                    .id("next-\(pageIndex + 1)").allowsHitTesting(false)
+            }
+            if pages.indices.contains(pageIndex - 1) {
+                ReaderPageView(attributedText: pages[pageIndex - 1],
+                               background: background, onMeasure: onMeasure,
+                               contentInsets: insets, tapMode: tapMode,
+                               revision: contentRevision ^ (pageIndex - 1))
+                    .offset(x: isSlide ? dragState.offset - size.width : 0)
+                    .id("prev-\(pageIndex - 1)").allowsHitTesting(false)
+            }
+            if pages.indices.contains(pageIndex) {
+                ReaderPageView(attributedText: pages[pageIndex],
+                               background: background, onSelection: onSelection,
+                               onEdgeTap: onEdgeTap, onMeasure: onMeasure,
+                               contentInsets: insets, tapMode: tapMode,
+                               onPageDrag: onPageDrag,
+                               revision: contentRevision ^ pageIndex)
+                    .offset(x: dragState.offset)
+                    .shadow(color: .black.opacity(0.25), radius: 12, x: -6)
+                    .id("cur-\(pageIndex)")
+            }
+        }
     }
 }

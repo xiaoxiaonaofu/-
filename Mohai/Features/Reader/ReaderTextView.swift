@@ -56,7 +56,7 @@ struct ReaderTextView: UIViewRepresentable {
     var initialScrollProgress: Double = 0
     /// 分页模式横拖（位移，是否结束）：UITextView 会吞 SwiftUI 手势，
     /// 必须用 UIKit pan 才能跟手。
-    var onPageDrag: ((CGFloat, Bool) -> Void)? = nil
+    var onPageDrag: ((CGFloat, CGFloat, Bool) -> Void)? = nil
     var revision: Int = 0
 
     func makeUIView(context: Context) -> UITextView {
@@ -138,20 +138,27 @@ struct ReaderTextView: UIViewRepresentable {
         var onScrollMetrics: ((ReaderScrollMetrics) -> Void)?
         var onEdgeTap: ((Int) -> Void)?
         var tapMode: String = "zones"
-        var onPageDrag: ((CGFloat, Bool) -> Void)?
+        var onPageDrag: ((CGFloat, CGFloat, Bool) -> Void)?
         var lastRevision: Int = Int.min
+        var lastPanEndAt = Date.distantPast
+        var lastPanX: CGFloat = 0
 
         @objc func handlePagePan(_ gesture: UIPanGestureRecognizer) {
             guard let view = gesture.view else { return }
             let x = gesture.translation(in: view).x
             switch gesture.state {
-            case .changed: onPageDrag?(x, false)
-            case .ended, .cancelled, .failed: onPageDrag?(x, true)
+            case .changed: onPageDrag?(x, gesture.velocity(in: view).x, false)
+            case .ended, .cancelled, .failed:
+                lastPanEndAt = .now; lastPanX = x
+                onPageDrag?(x, gesture.velocity(in: view).x, true)
             default: break
             }
         }
 
         @objc func handleTap(_ gesture: UITapGestureRecognizer) {
+            // 滑动结束紧接着的 tap 回调丢弃，防一次手势翻两页
+            if Date.now.timeIntervalSince(lastPanEndAt) < 0.35,
+               abs(lastPanX) > 10 { return }
             guard let view = gesture.view else { return }
             let location = gesture.location(in: view)
             if location.x < 24 { return }
@@ -219,7 +226,7 @@ struct CurlPageView: UIViewControllerRepresentable {
     var onMeasure: ((CGSize) -> Void)? = nil
     var contentInsets: EdgeInsets = EdgeInsets()
     var tapMode: String = "zones"
-    var onPageDrag: ((CGFloat, Bool) -> Void)? = nil
+    var onPageDrag: ((CGFloat, CGFloat, Bool) -> Void)? = nil
 
     func makeUIViewController(context: Context) -> UIPageViewController {
         let controller = UIPageViewController(
@@ -406,7 +413,7 @@ struct ReaderPageView: View {
     var onMeasure: ((CGSize) -> Void)? = nil
     var contentInsets: EdgeInsets = EdgeInsets()
     var tapMode: String = "zones"
-    var onPageDrag: ((CGFloat, Bool) -> Void)? = nil
+    var onPageDrag: ((CGFloat, CGFloat, Bool) -> Void)? = nil
     var revision: Int = 0
 
     private var hardwareTopInset: CGFloat {

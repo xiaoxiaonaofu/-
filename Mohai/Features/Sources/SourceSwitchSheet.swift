@@ -88,6 +88,17 @@ struct SourceSwitchSheet: View {
                     }) {
                     candidates.append(item)
                 }
+                // 优先级：测速档位好的源排前面
+                let gradeOrder = ["swift": 0, "good": 1, "fair": 2,
+                                  "slow": 3, "untested": 4, "dead": 5]
+                let grades = Dictionary(
+                    uniqueKeysWithValues: ((try? context.fetch(
+                        FetchDescriptor<BookSource>())) ?? [])
+                        .map { ($0.id, $0.grade) })
+                candidates.sort {
+                    (gradeOrder[grades[$0.sourceId] ?? "untested"] ?? 4)
+                        < (gradeOrder[grades[$1.sourceId] ?? "untested"] ?? 4)
+                }
             }
         }
         if candidates.isEmpty {

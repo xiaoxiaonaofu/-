@@ -29,6 +29,30 @@ struct BookshelfView: View {
             : books.filter { $0.title.contains(searchText) || $0.author.contains(searchText) }
     }
 
+    private struct FullTextHit: Identifiable {
+        let id: String; let title: String; let snippet: String
+    }
+    private var fullTextHits: [FullTextHit] {
+        guard searchText.count >= 2 else { return [] }
+        let keyword = searchText
+        var descriptor = FetchDescriptor<Chapter>(
+            predicate: #Predicate { $0.content.contains(keyword) })
+        descriptor.fetchLimit = 50
+        let chapters = (try? context.fetch(descriptor)) ?? []
+        return chapters.map { chapter in
+            let bookTitle = books.first { $0.id == chapter.bookId }?.title ?? ""
+            let ns = chapter.content as NSString
+            let r = ns.range(of: keyword)
+            let start = max(0, r.location - 20)
+            let len = min(ns.length - start, keyword.count + 40)
+            return FullTextHit(
+                id: chapter.id,
+                title: "\(bookTitle) · \(chapter.title)",
+                snippet: r.location == NSNotFound ? ""
+                    : ns.substring(with: NSRange(location: start, length: len)))
+        }
+    }
+
     var body: some View {
         NavigationStack {
             ZStack {
@@ -41,6 +65,15 @@ struct BookshelfView: View {
                         actionTitle: "导入书源",
                         action: { showImporter = true }
                     )
+                } else if !searchText.isEmpty, !fullTextHits.isEmpty {
+                    List(fullTextHits, id: \.id) { hit in
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(hit.title).font(.subheadline.weight(.medium))
+                            Text(hit.snippet).font(.caption)
+                                .foregroundStyle(.secondary).lineLimit(2)
+                        }
+                    }
+                    .listStyle(.plain)
                 } else if isGrid {
                     grid
                 } else {
@@ -49,7 +82,7 @@ struct BookshelfView: View {
             }
             .background(NavigationPopFix())
             .navigationTitle("书架")
-            .searchable(text: $searchText, prompt: "搜书名或作者")
+            .searchable(text: $searchText, prompt: "搜书名、作者或已缓存正文")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
@@ -304,11 +337,10 @@ struct BookDetailView: View {
         .background(theme.background)
         .navigationBarTitleDisplayMode(.inline)
         .navigationDestination(isPresented: $showReader) {
-            // 与详情页返回同款 zoom 转场：右滑跟手缩放回封面，
-            // 而不是普通横滑。入口瘦身保持不变，不加重入场。
+            // 阅读页不用 zoom 转场：zoom 的交互手势全屏任意位置
+            // 右滑都能返回，绕过 PopDelegate 的 x<24 限制。
+            // 用系统 push/pop + 左边缘 24pt 限制保住规则。
             ReaderView(book: book)
-                .navigationTransition(.zoom(sourceID: book.id,
-                                            in: zoomNamespace))
         }
     }
 }

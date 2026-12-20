@@ -5,6 +5,7 @@ struct ProfileView: View {
     @Query private var sources: [BookSource]
     @Query private var books: [Book]
     @AppStorage("themeId") private var themeId = "xuanzhi"
+    @AppStorage("faceIDLock") private var faceIDLock = false
     @Environment(\.colorScheme) private var colorScheme
 
     private var theme: ReadingTheme { ReadingTheme.resolved(themeId, dark: colorScheme == .dark) }
@@ -58,6 +59,9 @@ struct ProfileView: View {
                     }
                 }
 
+                Section("隐私") {
+                    Toggle("Face ID 锁", isOn: $faceIDLock)
+                }
                 Section("外观") {
                     Picker("阅读主题", selection: $themeId) {
                         Label("跟随系统", systemImage: "circle.lefthalf.filled")
