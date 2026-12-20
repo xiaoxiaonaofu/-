@@ -244,7 +244,9 @@ struct ReaderView: View {
                           trailing: i.right)
     }
 
-    var body: some View {
+    var body: some View { AnyView(readerBody) }
+
+    private var readerBody: some View {
         GeometryReader { geometry in
             ZStack(alignment: .bottom) {
                 theme.background.ignoresSafeArea()
