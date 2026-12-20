@@ -173,6 +173,78 @@ enum ReaderPaginator {
         }
         return pages.isEmpty ? [attributed] : pages
     }
+
+    /// v1.4 页切片：startY/height/charRange。height=该页内容高（末行 maxY-startY），
+    /// 渲染端按 height 裁剪（而非固定页高 h），杜绝「页边界落行中间」导致的
+    /// 半行下沉/上下页重叠或跳字。下一页 startY=本页 startY+height，严格铺满。
+    struct PageSlice {
+        var startY: CGFloat
+        var height: CGFloat
+        var charRange: NSRange
+    }
+
+    /// 单一整章排版按行框切页（测量源）。渲染端可用自身 layoutManager 复核同源切片。
+    static func slice(full: NSAttributedString, size: CGSize) -> [PageSlice] {
+        guard size.width > 40, size.height > 40, full.length > 0 else {
+            return [PageSlice(startY: 0, height: size.height,
+                              charRange: NSRange(location: 0, length: full.length))]
+        }
+        let storage = NSTextStorage(attributedString: full)
+        let layout = NSLayoutManager()
+        storage.addLayoutManager(layout)
+        let container = NSTextContainer(size: CGSize(width: size.width,
+                                                    height: .greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        layout.addTextContainer(container)
+        layout.ensureLayout(for: container)
+        let all = NSRange(location: 0, length: layout.numberOfGlyphs)
+        var slices: [PageSlice] = []
+        var pageStartY: CGFloat = 0
+        var pageStartGlyph = 0
+        var lastMaxY: CGFloat = 0
+        var lastEndGlyph = 0
+        layout.enumerateLineFragments(forGlyphRange: all) { _, used, _, glyphRange, stop in
+            if used.maxY - pageStartY > size.height, lastEndGlyph > pageStartGlyph {
+                let cr = layout.characterRange(
+                    forGlyphRange: NSRange(location: pageStartGlyph,
+                                           length: lastEndGlyph - pageStartGlyph),
+                    actualGlyphRange: nil)
+                slices.append(PageSlice(startY: pageStartY,
+                                        height: lastMaxY - pageStartY, charRange: cr))
+                pageStartY = used.minY
+                pageStartGlyph = glyphRange.location
+            }
+            lastMaxY = used.maxY
+            lastEndGlyph = glyphRange.location + glyphRange.length
+            _ = stop
+        }
+        let cr = layout.characterRange(
+            forGlyphRange: NSRange(location: pageStartGlyph,
+                                   length: lastEndGlyph - pageStartGlyph),
+            actualGlyphRange: nil)
+        slices.append(PageSlice(startY: pageStartY,
+                                height: max(lastMaxY - pageStartY, 1), charRange: cr))
+        return slices
+    }
+
+    /// v1.4 一次返回 页子串(供统计/搜索/TTS) + 切片(供偏移渲染) + 整章全文。
+    static func paginateWithSlices(title: String, body: String, size: CGSize,
+                                   typography: ReaderTypography,
+                                   foreground: UIColor,
+                                   highlights: [String] = [],
+                                   onTruncate: ((Int) -> Void)? = nil)
+        -> (pages: [NSAttributedString], slices: [PageSlice], full: NSAttributedString) {
+        var body = body
+        if body.count > 60000 {
+            onTruncate?(body.count)
+            body = String(body.prefix(60000))
+        }
+        let full = typography.attributedText(
+            title: title, body: body, foreground: foreground, highlights: highlights)
+        let slices = slice(full: full, size: size)
+        let pages = slices.map { full.attributedSubstring(from: $0.charRange) }
+        return (pages.isEmpty ? [full] : pages, slices, full)
+    }
 }
 
 /// 繁简转换（ICU 转写，系统自带）。

@@ -70,11 +70,56 @@ struct ReaderTextView: UIViewRepresentable {
     var isPrimary: Bool = true   // B22 仅当前页/滚动正文注册 TTS 高亮
     /// v1.3 淡入：pan 让位长按选词 + minimumDistance  emulation，防选词误翻。
     var deferPanToSelection: Bool = false
+    /// v1.4 偏移渲染：整章单一排版 + contentOffset 定位 + 按内容高裁剪。
+    var offsetPaging: Bool = false
+    var pageStartY: CGFloat = 0
+    var pageAvailableHeight: CGFloat = 0
+    var onSlices: (([ReaderPaginator.PageSlice]) -> Void)? = nil
+
+    /// v1.4 从渲染 UITextView 自身 layoutManager 切页（测量==渲染同源）。
+    static func liveSlices(view: UITextView, h: CGFloat) -> [ReaderPaginator.PageSlice] {
+        let layout = view.layoutManager
+        let container = view.textContainer
+        layout.ensureLayout(for: container)
+        let all = NSRange(location: 0, length: layout.numberOfGlyphs)
+        var slices: [ReaderPaginator.PageSlice] = []
+        var pageStartY: CGFloat = 0
+        var pageStartGlyph = 0
+        var lastMaxY: CGFloat = 0
+        var lastEndGlyph = 0
+        layout.enumerateLineFragments(forGlyphRange: all) { _, used, _, glyphRange, _ in
+            if used.maxY - pageStartY > h, lastEndGlyph > pageStartGlyph {
+                let cr = layout.characterRange(
+                    forGlyphRange: NSRange(location: pageStartGlyph,
+                                           length: lastEndGlyph - pageStartGlyph),
+                    actualGlyphRange: nil)
+                slices.append(.init(startY: pageStartY, height: lastMaxY - pageStartY,
+                                    charRange: cr))
+                pageStartY = used.minY
+                pageStartGlyph = glyphRange.location
+            }
+            lastMaxY = used.maxY
+            lastEndGlyph = glyphRange.location + glyphRange.length
+        }
+        let cr = layout.characterRange(
+            forGlyphRange: NSRange(location: pageStartGlyph,
+                                   length: lastEndGlyph - pageStartGlyph),
+            actualGlyphRange: nil)
+        slices.append(.init(startY: pageStartY, height: max(lastMaxY - pageStartY, 1),
+                            charRange: cr))
+        return slices
+    }
 
     func makeUIView(context: Context) -> UITextView {
         let view = ReaderUITextView()
         _ = view.layoutManager   // 强制 TextKit 1，与分页器 NSLayoutManager 一致
         view.isScrollEnabled = scrollable   // makeUIView 里就要设，不能只在 updateUIView
+        if offsetPaging {
+            view.isScrollEnabled = true
+            view.panGestureRecognizer.isEnabled = false   // 禁用户滚动，仅程序定位
+            view.showsVerticalScrollIndicator = false
+            view.bounces = false
+        }
         view.textContainer.widthTracksTextView = true
         view.textContainer.heightTracksTextView = false
         view.textContainer.lineBreakMode = .byWordWrapping
@@ -126,8 +171,15 @@ struct ReaderTextView: UIViewRepresentable {
     }
 
     func updateUIView(_ view: UITextView, context: Context) {
-        view.isScrollEnabled = scrollable
-        if !scrollable {
+        view.isScrollEnabled = scrollable || offsetPaging
+        if offsetPaging {
+            view.panGestureRecognizer.isEnabled = false
+            view.showsVerticalScrollIndicator = false
+            view.bounces = false
+            let target = CGSize(width: view.bounds.width,
+                                height: .greatestFiniteMagnitude)
+            if view.textContainer.size != target { view.textContainer.size = target }
+        } else if !scrollable {
             let target = CGSize(width: view.bounds.width,
                                 height: .greatestFiniteMagnitude)
             if view.textContainer.size != target {
@@ -154,6 +206,19 @@ struct ReaderTextView: UIViewRepresentable {
             let offset = view.contentOffset
             view.attributedText = attributedText
             if scrollable { view.contentOffset = offset }
+        }
+        // v1.4 偏移渲染：同源切片复核 + contentOffset 定位（测量==渲染）。
+        if offsetPaging {
+            view.layoutManager.ensureLayout(for: view.textContainer)
+            if isPrimary, let onSlices, pageAvailableHeight > 40 {
+                onSlices(Self.liveSlices(view: view, h: pageAvailableHeight))
+            }
+            let y = pageStartY
+            DispatchQueue.main.async {
+                if abs(view.contentOffset.y - y) > 0.5 {
+                    view.contentOffset = CGPoint(x: 0, y: y)
+                }
+            }
         }
         context.coordinator.onSelection = onSelection
         context.coordinator.onScrollProgress = onScrollProgress
@@ -276,6 +341,11 @@ struct CurlPageView: UIViewControllerRepresentable {
     var onSwipeTurn: ((Int) -> Void)? = nil
     var onTransitionBegin: (() -> Void)? = nil
     var onTransitionEnd: (() -> Void)? = nil
+    /// v1.4 偏移渲染透传。
+    var offsetPaging: Bool = false
+    var fullAttributed = NSAttributedString()
+    var pageSlices: [ReaderPaginator.PageSlice] = []
+    var onSlices: (([ReaderPaginator.PageSlice]) -> Void)? = nil
 
     func makeUIViewController(context: Context) -> UIPageViewController {
         let controller = UIPageViewController(
@@ -286,11 +356,11 @@ struct CurlPageView: UIViewControllerRepresentable {
         controller.view.clipsToBounds = true
         controller.dataSource = context.coordinator
         controller.delegate = context.coordinator
-        // B1 禁用 PVC 内置全页 tap，三区全走 handleEdgeTap
-        // v1.2 同时禁用 PVC 内置 interactive pan：手滑改由自录 pan 松手触发
-        // 与单击同一条卷角动画（manual==tap），避免内置交互抢手势/进书自动翻。
+        // B1 禁用 PVC 内置全页 tap，三区全走 handleEdgeTap。
+        // v1.4 保留 PVC 原生 interactive pan：真跟手卷角、UIKit 满帧；
+        // 自录 pan 仅作 simultaneous 观察者记录位移供边界判定，不抢手势。
         for gesture in controller.view.gestureRecognizers ?? []
-        where gesture is UITapGestureRecognizer || gesture is UIPanGestureRecognizer {
+        where gesture is UITapGestureRecognizer {
             gesture.isEnabled = false
         }
         context.coordinator.parent = self
@@ -363,10 +433,14 @@ struct CurlPageView: UIViewControllerRepresentable {
                 let x = gesture.translation(in: gesture.view).x
                 panTranslationX = x
                 let v = gesture.velocity(in: gesture.view).x
+                // v1.4 原生 interactive 负责卷角跟手与翻页；观察者只判边界跨章
+                // 与轻拖回弹解锁，不再自触发动画（避免双翻）。
                 if x < -70 || (x < -20 && v < -500) {
-                    parent?.onSwipeTurn?(1)
+                    if parent?.pageIndex == (parent?.pages.count ?? 0) - 1 {
+                        parent?.onReachEnd?()
+                    }
                 } else if x > 70 || (x > 20 && v > 500) {
-                    parent?.onSwipeTurn?(-1)
+                    if parent?.pageIndex == 0 { parent?.onReachStart?() }
                 } else {
                     parent?.onTransitionEnd?()   // 轻拖回弹，解锁
                 }
@@ -386,14 +460,20 @@ struct CurlPageView: UIViewControllerRepresentable {
         func pageController(at index: Int) -> ReaderPageHostingController? {
             guard let parent, parent.pages.indices.contains(index) else { return nil }
             let view = ReaderPageView(
-                attributedText: parent.pages[index],
+                attributedText: parent.offsetPaging ? parent.fullAttributed : parent.pages[index],
                 background: parent.background,
                 onSelection: parent.onSelection,
                 onEdgeTap: parent.onEdgeTap,
                 onMeasure: parent.onMeasure,
                 contentInsets: parent.contentInsets,
                 tapMode: parent.tapMode,
-                revision: index, isPrimary: index == parent.pageIndex)
+                revision: index, isPrimary: index == parent.pageIndex,
+                offsetPaging: parent.offsetPaging,
+                pageStartY: parent.pageSlices.indices.contains(index)
+                    ? parent.pageSlices[index].startY : 0,
+                pageHeight: parent.pageSlices.indices.contains(index)
+                    ? parent.pageSlices[index].height : nil,
+                onSlices: index == parent.pageIndex ? parent.onSlices : nil)
             let host = ReaderPageHostingController(rootView: view)
             host.pageIndex = index
             host.view.backgroundColor = .clear
@@ -497,6 +577,11 @@ struct ReaderPageView: View {
     var revision: Int = 0
     var isPrimary: Bool = true
     var deferPanToSelection: Bool = false
+    /// v1.4 偏移渲染参数。
+    var offsetPaging: Bool = false
+    var pageStartY: CGFloat = 0
+    var pageHeight: CGFloat? = nil
+    var onSlices: (([ReaderPaginator.PageSlice]) -> Void)? = nil
 
     private var hardwareTopInset: CGFloat {
         (UIApplication.shared.connectedScenes.first as? UIWindowScene)?
@@ -517,8 +602,13 @@ struct ReaderPageView: View {
                                onEdgeTap: onEdgeTap, tapMode: tapMode,
                                onPageDrag: onPageDrag,
                                revision: revision, isPrimary: isPrimary,
-                               deferPanToSelection: deferPanToSelection)
-                    .frame(width: w, height: h, alignment: .topLeading)
+                               deferPanToSelection: deferPanToSelection,
+                               offsetPaging: offsetPaging,
+                               pageStartY: pageStartY,
+                               pageAvailableHeight: h,
+                               onSlices: onSlices)
+                    .frame(width: w, height: offsetPaging ? (pageHeight ?? h) : h,
+                           alignment: .topLeading)
                     .clipped()
                     .offset(x: contentInsets.leading + 22,
                             y: topInset + 28)
