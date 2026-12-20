@@ -73,6 +73,8 @@ struct ReaderView: View {
     @State private var chapterIndex: Int
     @State private var pageIndex = 0
     @State private var pages: [NSAttributedString] = []
+    /// v1.5 本章曾渲染过正文： thereafter 不再掉灰骨架（灰字根因门控）。
+    @State private var everHadPages = false
     /// v1.4 偏移渲染：整章全文 + 行框切片（startY/height/charRange）。
     @AppStorage("offsetPaging") private var offsetPaging = true
     @State private var pageSlices: [ReaderPaginator.PageSlice] = []
@@ -457,8 +459,10 @@ struct ReaderView: View {
         .onChange(of: turn.pendingDelta) { _, d in
             guard let d else { return }
             turnPage(d)
-            let commitLog: String = "turn-commit page=\(pageIndex) pages=\(pages.count) isTurning=\(turn.isTurning) offset=\(turn.offset) bodyBuilding=\(bodyBuilding) state=\(contentState) theme=\(themeId) font=\(fontSize)"
-            readerLog(commitLog)
+            readerLog("turn-commit page=\(pageIndex) pages=\(pages.count) " +
+                "isTurning=\(turn.isTurning) offset=\(turn.offset) " +
+                "bodyBuilding=\(bodyBuilding) state=\(contentState) " +
+                "theme=\(themeId) font=\(fontSize)")
             turn.pendingDelta = nil
             turn.drainNext()
         }
@@ -531,6 +535,7 @@ struct ReaderView: View {
         flushStats()
         if showTTSBar { tts.stop(); pendingTTSRestart = true }
         pages = []
+        everHadPages = false   // v1.5 新章重新允许首载骨架
         turn.reset()
         processedBody = ""
         scrollAttributed = NSAttributedString()
@@ -747,7 +752,7 @@ struct ReaderView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background { ReaderNavGestureLayer() }
-        } else if (pageMode == "scroll" && scrollAttributed.length == 0) || (pageMode != "scroll" && pages.isEmpty) {
+        } else if (pageMode == "scroll" && scrollAttributed.length == 0) || (pageMode != "scroll" && pages.isEmpty && !everHadPages) {
             VStack(spacing: 12) {
                 SkeletonShimmer().frame(width: 220, height: 16).clipShape(Capsule())
                 SkeletonShimmer().frame(width: 160, height: 16).clipShape(Capsule())
@@ -795,24 +800,21 @@ struct ReaderView: View {
                 .ignoresSafeArea(edges: .top)
         case "fade":
             if pages.indices.contains(pageIndex) {
-                ReaderPageView(attributedText: offsetPaging ? fullAttributed : pages[pageIndex],
-                               background: theme.background,
-                               onSelection: handleSelection,
-                               onEdgeTap: handleEdgeTap,
-                               onMeasure: handleMeasure,
-                               contentInsets: insets,
-                               tapMode: tapMode,
-                               onPageDrag: { x, velocity, ended in
-                                   handleFadeDrag(x, velocity: velocity, ended: ended)
-                               },
-                               revision: contentRevision ^ pageIndex,
-                               deferPanToSelection: true,
-                               offsetPaging: offsetPaging,
-                               pageStartY: slice(at: pageIndex)?.startY ?? 0,
-                               pageHeight: slice(at: pageIndex)?.height,
-                               onSlices: { adoptLiveSlices($0) })
-                    .id(pageIndex)
-                    .transition(.opacity)
+                FadePagerView(pages: pages, pageIndex: pageIndex, size: size,
+                              background: theme.background, insets: insets,
+                              tapMode: tapMode, contentRevision: contentRevision,
+                              offsetBox: turn.offsetBox,
+                              onSelection: handleSelection,
+                              onEdgeTap: handleEdgeTap,
+                              onMeasure: handleMeasure,
+                              onPageDrag: { x, velocity, ended in
+                                  handleFadeDrag(x, velocity: velocity, ended: ended)
+                              },
+                              offsetPaging: offsetPaging,
+                              fullAttributed: fullAttributed,
+                              pageSlices: pageSlices,
+                              onSlices: { adoptLiveSlices($0) })
+                    .id(chapterIndex)
             }
         default:   // cover 覆盖 / slide 平移：整页跟手滑动
             CoverPagerView(pages: pages, pageIndex: pageIndex,
@@ -820,6 +822,7 @@ struct ReaderView: View {
                            background: theme.background, insets: insets,
                            tapMode: tapMode, contentRevision: contentRevision,
                            engine: turn,
+                           offsetBox: turn.offsetBox,
                            onSelection: handleSelection,
                            onEdgeTap: handleEdgeTap,
                            onMeasure: handleMeasure,
@@ -1015,9 +1018,9 @@ struct ReaderView: View {
     /// v1.2 淡入跟手：走 UIKit pan（SwiftUI DragGesture 会被 UITextView 手势抢），
     /// 松手过阈值触发与单击同一条交叉淡入。
     private func handleFadeDrag(_ x: CGFloat, velocity: CGFloat = 0, ended: Bool) {
-        guard !showMenu, !turn.isTurning, ended else { return }
-        if x < -60 || (x < -20 && velocity < -500) { animatedTurn(1) }
-        else if x > 60 || (x > 20 && velocity > 500) { animatedTurn(-1) }
+        guard !showMenu else { return }
+        // v1.5 淡入跟手：与覆盖/平移同走引擎 drag（交叉淡入预览），松手同通道落页。
+        turn.drag(x, velocity: velocity, ended: ended)
     }
 
     /// v1.1 单击/音量/自动滚动统一入口：与松手 settle 同通道、同时长。
@@ -1196,12 +1199,16 @@ struct ReaderView: View {
     }
     /// v1.4 渲染端同源切片回传：仅当变化时更新，防 updateUIView 循环。
     func adoptLiveSlices(_ s: [ReaderPaginator.PageSlice]) {
-        guard offsetPaging, !s.isEmpty else { return }
+        guard offsetPaging, !s.isEmpty, fullAttributed.length > 0 else { return }
         let same = s.count == pageSlices.count
             && zip(s, pageSlices).allSatisfy {
                 abs($0.startY - $1.startY) < 0.5 && abs($0.height - $1.height) < 0.5
             }
         guard !same else { return }
+        // v1.5 防越界崩溃：切片 charRange 必须落在当前全文内，否则丢弃（防旧切片 substring 新全文 NSRangeException）。
+        let total = fullAttributed.length
+        guard s.allSatisfy({ $0.charRange.location >= 0
+            && $0.charRange.location + $0.charRange.length <= total }) else { return }
         pageSlices = s
         pages = s.map { fullAttributed.attributedSubstring(from: $0.charRange) }
     }
@@ -1211,7 +1218,14 @@ struct ReaderView: View {
                             slices: [ReaderPaginator.PageSlice]? = nil,
                             full: NSAttributedString? = nil) {
         turn.reset(clearQueue: false)   // v1.3 重排取消 settle 但保连点队列
+        // v1.5 灰字根因：新页为空时保留旧页，绝不掉进灰骨架/空白卡死。
+        if newPages.isEmpty, !pages.isEmpty {
+            if let slices { pageSlices = slices }
+            if let full { fullAttributed = full }
+            return
+        }
         pages = newPages
+        if !newPages.isEmpty { everHadPages = true }
         if let slices { pageSlices = slices }
         if let full { fullAttributed = full }
         if !newPages.isEmpty, !processedBody.isEmpty { scheduleEntryReady() }
@@ -2169,6 +2183,8 @@ struct CoverPagerView: View {
     let tapMode: String
     let contentRevision: Int
     @ObservedObject var engine: ReaderTurnEngine
+    /// v1.5 跟手位移只观测本子树，ReaderView 不每帧重算。
+    @ObservedObject var offsetBox: TurnOffsetBox
     var onSelection: ((ReaderSelectionAction, String) -> Void)? = nil
     var onEdgeTap: ((Int) -> Void)? = nil
     var onMeasure: ((CGSize) -> Void)? = nil
@@ -2188,15 +2204,15 @@ struct CoverPagerView: View {
             if isSlide {
                 if pages.indices.contains(pageIndex + 1) {
                     underlay(pageIndex + 1)
-                        .offset(x: size.width + engine.offset)
+                        .offset(x: size.width + offsetBox.offset)
                 }
                 if pages.indices.contains(pageIndex - 1) {
                     underlay(pageIndex - 1)
-                        .offset(x: engine.offset - size.width)
+                        .offset(x: offsetBox.offset - size.width)
                 }
-            } else if engine.offset < 0, pages.indices.contains(pageIndex + 1) {
+            } else if offsetBox.offset < 0, pages.indices.contains(pageIndex + 1) {
                 underlay(pageIndex + 1)
-            } else if engine.offset > 0, pages.indices.contains(pageIndex - 1) {
+            } else if offsetBox.offset > 0, pages.indices.contains(pageIndex - 1) {
                 underlay(pageIndex - 1)
             }
             if pages.indices.contains(pageIndex) {
@@ -2210,8 +2226,8 @@ struct CoverPagerView: View {
                                pageStartY: slice(pageIndex)?.startY ?? 0,
                                pageHeight: slice(pageIndex)?.height,
                                onSlices: onSlices)
-                    .offset(x: engine.offset)
-                    .id("cur-\(pageIndex)")
+                    .offset(x: offsetBox.offset)
+                    .id("cur")   // v1.5 稳定 id：落页不重建 UITextView，靠 revision 更新内容（连点性能根因）
             }
         }
         .background(background.ignoresSafeArea())
@@ -2225,7 +2241,58 @@ struct CoverPagerView: View {
                        offsetPaging: offsetPaging,
                        pageStartY: slice(idx)?.startY ?? 0,
                        pageHeight: slice(idx)?.height)
-            .id("under-\(idx)").allowsHitTesting(false)
+            .id(idx > pageIndex ? "under-next" : "under-prev").allowsHitTesting(false)
+    }
+}
+
+/// v1.5 淡入跟手：当前页与目标页按 |offset|/width 交叉淡入预览，
+/// 只观测 offsetBox 子树；松手过阈值由引擎 timed 落页（与单击同通道）。
+struct FadePagerView: View {
+    let pages: [NSAttributedString]
+    let pageIndex: Int
+    let size: CGSize
+    let background: Color
+    let insets: EdgeInsets
+    let tapMode: String
+    let contentRevision: Int
+    @ObservedObject var offsetBox: TurnOffsetBox
+    var onSelection: ((ReaderSelectionAction, String) -> Void)? = nil
+    var onEdgeTap: ((Int) -> Void)? = nil
+    var onMeasure: ((CGSize) -> Void)? = nil
+    var onPageDrag: ((CGFloat, CGFloat, Bool) -> Void)? = nil
+    var offsetPaging: Bool = false
+    var fullAttributed = NSAttributedString()
+    var pageSlices: [ReaderPaginator.PageSlice] = []
+    var onSlices: (([ReaderPaginator.PageSlice]) -> Void)? = nil
+
+    var body: some View {
+        let p = min(1, abs(offsetBox.offset) / max(1, size.width))
+        let target = offsetBox.offset < 0 ? pageIndex + 1 : pageIndex - 1
+        ZStack {
+            if pages.indices.contains(pageIndex) {
+                page(pageIndex, primary: true).opacity(1 - p)
+            }
+            if p > 0.001, pages.indices.contains(target) {
+                page(target, primary: false).opacity(p)
+            }
+        }
+        .background(background.ignoresSafeArea())
+    }
+
+    private func page(_ i: Int, primary: Bool) -> some View {
+        ReaderPageView(attributedText: offsetPaging ? fullAttributed : pages[i],
+                       background: background,
+                       onSelection: primary ? onSelection : nil,
+                       onEdgeTap: primary ? onEdgeTap : nil,
+                       onMeasure: onMeasure,
+                       contentInsets: insets, tapMode: tapMode,
+                       onPageDrag: primary ? onPageDrag : nil,
+                       deferPanToSelection: true,
+                       revision: contentRevision ^ i, isPrimary: primary,
+                       offsetPaging: offsetPaging,
+                       pageStartY: pageSlices.indices.contains(i) ? pageSlices[i].startY : 0,
+                       pageHeight: pageSlices.indices.contains(i) ? pageSlices[i].height : nil,
+                       onSlices: primary ? onSlices : nil)
     }
 }
 

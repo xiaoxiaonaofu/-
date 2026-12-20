@@ -208,15 +208,25 @@ struct ReaderTextView: UIViewRepresentable {
             if scrollable { view.contentOffset = offset }
         }
         // v1.4 偏移渲染：同源切片复核 + contentOffset 定位（测量==渲染）。
+        // v1.5 每帧闸门：拖拽只改 transform，不重排/不复核/不重定位。
         if offsetPaging {
-            view.layoutManager.ensureLayout(for: view.textContainer)
-            if isPrimary, let onSlices, pageAvailableHeight > 40 {
-                onSlices(Self.liveSlices(view: view, h: pageAvailableHeight))
-            }
-            let y = pageStartY
-            DispatchQueue.main.async {
-                if abs(view.contentOffset.y - y) > 0.5 {
-                    view.contentOffset = CGPoint(x: 0, y: y)
+            let c = context.coordinator
+            let changed = c.lastOffRevision != revision
+                || abs(c.lastStartY - pageStartY) > 0.5
+                || abs(c.lastH - pageAvailableHeight) > 0.5
+            if changed {
+                c.lastOffRevision = revision
+                c.lastStartY = pageStartY
+                c.lastH = pageAvailableHeight
+                view.layoutManager.ensureLayout(for: view.textContainer)
+                if isPrimary, let onSlices, pageAvailableHeight > 40 {
+                    onSlices(Self.liveSlices(view: view, h: pageAvailableHeight))
+                }
+                let y = pageStartY
+                DispatchQueue.main.async {
+                    if abs(view.contentOffset.y - y) > 0.5 {
+                        view.contentOffset = CGPoint(x: 0, y: y)
+                    }
                 }
             }
         }
@@ -239,6 +249,11 @@ struct ReaderTextView: UIViewRepresentable {
         var tapMode: String = "zones"
         var onPageDrag: ((CGFloat, CGFloat, Bool) -> Void)?
         var lastRevision: Int = Int.min
+        /// v1.5 偏移渲染每帧闸门：仅 revision/startY/可用高变化才重排/复核/定位，
+        /// 跟手拖拽每帧不再 ensureLayout+enumerate（满帧根因之一）。
+        var lastOffRevision: Int = Int.min
+        var lastStartY: CGFloat = -1
+        var lastH: CGFloat = -1
         var deferPan = false   // v1.3 淡入 minimumDistance emulation
         var lastPanEndAt = Date.distantPast
         var lastPanX: CGFloat = 0
@@ -378,12 +393,19 @@ struct CurlPageView: UIViewControllerRepresentable {
             ?? context.coordinator.placeholderController()
         controller.setViewControllers([first], direction: .forward, animated: false)
         context.coordinator.lastPages = pages
+        context.coordinator.controller = controller
         return controller
     }
 
     func updateUIViewController(_ controller: UIPageViewController, context: Context) {
         context.coordinator.parent = self
         let coordinator = context.coordinator
+        coordinator.controller = controller
+        // v1.5 转场进行中不同步页（防 UIKit transition-in-progress 崩溃），积压到 didFinish 补。
+        if coordinator.isAnimating {
+            coordinator.pendingJump = pageIndex
+            return
+        }
         let current = controller.viewControllers?.first
             as? ReaderPageHostingController
         if pages != coordinator.lastPages {
@@ -418,6 +440,10 @@ struct CurlPageView: UIViewControllerRepresentable {
         var parent: CurlPageView?
         var lastPages: [NSAttributedString] = []
         var justLoaded = true   // v1.2 首载/恢复进度不走卷角动画，防进书自动翻
+        /// v1.5 转场进行中禁止再 setViewControllers（UIKit transition-in-progress 崩溃根因）。
+        var isAnimating = false
+        var pendingJump: Int? = nil
+        weak var controller: UIPageViewController?
         private var pendingReachEnd = false
         private var pendingReachStart = false
         private var panTranslationX: CGFloat = 0
@@ -444,6 +470,9 @@ struct CurlPageView: UIViewControllerRepresentable {
                 } else {
                     parent?.onTransitionEnd?()   // 轻拖回弹，解锁
                 }
+            case .cancelled, .failed:
+                // v1.5 手势被取消也要解锁，防 isTurning 永锁卡死。
+                parent?.onTransitionEnd?()
             default:
                 break
             }
@@ -524,6 +553,7 @@ struct CurlPageView: UIViewControllerRepresentable {
 
         func pageViewController(_ pageViewController: UIPageViewController,
                                 willBeginAnimating animated: Bool) {
+            isAnimating = true
             parent?.onTransitionBegin?()
         }
 
@@ -541,6 +571,18 @@ struct CurlPageView: UIViewControllerRepresentable {
             let reachStart = pendingReachStart
             pendingReachEnd = false
             pendingReachStart = false
+            // v1.5 转场结束解锁；积压的外部跳页在此补应用（转场中禁止 setViewControllers）。
+            isAnimating = false
+            if let j = pendingJump {
+                pendingJump = nil
+                if let c = controller,
+                   let target = pageController(at: j),
+                   (c.viewControllers?.first as? ReaderPageHostingController)?.pageIndex != j {
+                    c.setViewControllers([target],
+                                         direction: j > (parent?.pageIndex ?? 0) ? .forward : .reverse,
+                                         animated: false)
+                }
+            }
             guard let host, let parent else { return }
             if reachEnd, host.pageIndex == parent.pages.count - 1,
                panTranslationX < -80 {
