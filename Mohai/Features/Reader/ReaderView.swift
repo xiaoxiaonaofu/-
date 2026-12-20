@@ -12,7 +12,8 @@ struct ReaderView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dismiss) private var dismiss
-    @Query private var chapters: [Chapter]
+    @State private var chapters: [Chapter] = []
+    @State private var chaptersLoaded = false
     @Query private var notes: [Note]
     @Query private var replaceRules: [ReplaceRule]
 
@@ -55,9 +56,11 @@ struct ReaderView: View {
     @State private var scrollInitial: Double         // 滚动模式初始位置
     @State private var lastChapterChange = Date.distantPast  // 滚动跨章防抖
     @State private var measuredTextSize: CGSize = .zero  // 实测文字框尺寸（已扣 padding）
+    @State private var lastMeasureRepaginateSize: CGSize = .zero
     @State private var processedBody = ""
     @State private var scrollAttributed = NSAttributedString()
     @State private var paginateToken = 0
+    @State private var paginatingKey: String?
     @State private var contentRevision = 0
     @State private var loadTimedOut = false
     @State private var saveTask: Task<Void, Never>?
@@ -81,10 +84,6 @@ struct ReaderView: View {
         self.book = book
         _chapterIndex = State(initialValue: max(0, book.chapterIndex))
         _scrollInitial = State(initialValue: book.chapterOffset)
-        let bookId = book.id
-        _chapters = Query(
-            filter: #Predicate<Chapter> { $0.bookId == bookId },
-            sort: \Chapter.index)
         _notes = Query(filter: #Predicate<Note> { $0.bookId == bookId })
         _replaceRules = Query(filter: #Predicate<ReplaceRule> { $0.enabled })
     }
@@ -116,6 +115,7 @@ struct ReaderView: View {
     /// 正文四态：有缓存 / 加载中 / 加载失败 / 空正文。
     private enum ContentState { case ready, loading, failed, empty }
     private var contentState: ContentState {
+        if !chaptersLoaded { return .loading }
         if chapter?.content.isEmpty == false { return .ready }
         if loadingChapterIndex == chapterIndex { return .loading }
         if loadError != nil { return .failed }
@@ -329,25 +329,30 @@ struct ReaderView: View {
             }
         }
         .onAppear {
+            launchLog("reader appear book=\(book.id) chapter=\(chapterIndex) mode=\(pageMode)")
             isTransitioning = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
                 isTransitioning = false
                 statusBarHiddenState = !showMenu
+                loadChaptersIfNeeded()
+                refreshProcessedBody()
+                loadCurrentChapter()
                 // 无论转场期间有没有量到尺寸，这里都必须触发一次首排；
                 // 量不到就用屏幕尺寸兜底（repaginate 内部还会再扣边距）。
                 repaginate(size: fallbackPageSize())
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                    preloadNextChapters()
+                }
             }
-            refreshProcessedBody()
             Self.registerImportedFonts()
             normalizeCustomFontName()
             originalBrightness = UIScreen.main.brightness
             if brightness >= 0 { UIScreen.main.brightness = brightness }
             lastChapterChange = .now
-            loadCurrentChapter()
-            preloadNextChapters()
             Task { @MainActor in
                 try? await Task.sleep(for: .seconds(5))
                 if pages.isEmpty {
+                    launchLog("reader watchdog pages empty state=\(contentState) chapters=\(chapters.count) bodyChars=\(processedBody.count)")
                     if contentState != .ready {
                         loadTimedOut = true
                     } else {
@@ -396,9 +401,32 @@ struct ReaderView: View {
     @State private var lastSize: CGSize = .zero
     @State private var baseInsets = EdgeInsets(top: 59, leading: 0, bottom: 34, trailing: 0)
 
+    /// 目录只取元数据字段，正文 content 不进内存、用到哪章 fault 哪章。
+    /// 旧版 @Query 全量 fetch，缓存全本的书（上千章带正文）在 push
+    /// 转场期间同步物化，主线程被占满表现为点继续阅读卡死。
+    private func loadChaptersIfNeeded() {
+        guard !chaptersLoaded else { return }
+        let t0 = Date.now
+        let bookId = book.id
+        var descriptor = FetchDescriptor<Chapter>(
+            predicate: #Predicate { $0.bookId == bookId },
+            sortBy: [SortDescriptor(\.index)])
+        descriptor.propertiesToFetch = [\.id, \.bookId, \.index, \.title,
+                                        \.url, \.volumeTitle, \.isCached]
+        chapters = (try? context.fetch(descriptor)) ?? []
+        chaptersLoaded = true
+        launchLog("reader chapters loaded count=\(chapters.count) ms=\(Int(Date.now.timeIntervalSince(t0) * 1000))")
+    }
+
     private func refreshProcessedBody() {
+        let t0 = Date.now
         contentRevision += 1
         processedBody = computeBodyText()
+        if processedBody.count > 150000 {
+            launchLog("reader body truncated chars=\(processedBody.count)")
+            processedBody = String(processedBody.prefix(150000))
+        }
+        launchLog("reader body ready chars=\(processedBody.count) ms=\(Int(Date.now.timeIntervalSince(t0) * 1000))")
         scrollAttributed = typography.attributedText(
             title: chapterTitle, body: processedBody,
             foreground: UIColor(theme.foreground), highlights: highlights)
@@ -433,6 +461,12 @@ struct ReaderView: View {
             : rawInsets
         if contentState != .ready {
             contentStateView
+        } else if pages.isEmpty, pageMode != "scroll" {
+            VStack(spacing: 12) {
+                ProgressView()
+                Text("正在排版…").foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
         switch pageMode {
         case "curl":
@@ -620,7 +654,10 @@ struct ReaderView: View {
                        abs(size.height - measuredTextSize.height))
         measuredTextSize = size          // 转场期间也记录，只跳过重排
         guard !isTransitioning else { return }
-        if diff > 1, lastSize.width > 0 {
+        let loopDiff = max(abs(size.width - lastMeasureRepaginateSize.width),
+                           abs(size.height - lastMeasureRepaginateSize.height))
+        if diff > 1, loopDiff > 1, lastSize.width > 0 {
+            lastMeasureRepaginateSize = size
             repaginate(size: lastSize, keepProgress: true)
         }
     }
@@ -805,6 +842,9 @@ struct ReaderView: View {
             ? measuredTextSize
             : CGSize(width: max(80, size.width - 44),
                      height: max(80, size.height - 56))
+        if paginatingKey == key { return }
+        paginatingKey = key
+        launchLog("reader paginate start chapter=\(chapterIndex) chars=\(processedBody.count)")
         paginateToken += 1
         let token = paginateToken
         let forChapter = chapterIndex
@@ -819,7 +859,9 @@ struct ReaderView: View {
                 typography: typo, foreground: foreground,
                 highlights: marks))
             DispatchQueue.main.async {
+                if paginatingKey == key { paginatingKey = nil }
                 guard token == paginateToken, forChapter == chapterIndex else { return }
+                launchLog("reader paginate end pages=\(box.pages.count)")
                 pageCache[key] = box.pages
                 pageCacheOrder.removeAll { $0 == key }
                 pageCacheOrder.append(key)
