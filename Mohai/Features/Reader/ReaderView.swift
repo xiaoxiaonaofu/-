@@ -711,8 +711,10 @@ struct ReaderView: View {
                     repaginate(size: fallbackPageSize())
                 }
                 .buttonStyle(.borderedProminent)
+                stateActionButtons
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background { ReaderNavGestureLayer() }
         } else if (pageMode == "scroll" && scrollAttributed.length == 0) || (pageMode != "scroll" && pages.isEmpty) {
             VStack(spacing: 12) {
                 ProgressView()
@@ -720,7 +722,7 @@ struct ReaderView: View {
                     .foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .overlay { PanAbsorber() }
+            .background { ReaderNavGestureLayer() }
         } else {
         switch pageMode {
         case "curl":
@@ -781,6 +783,18 @@ struct ReaderView: View {
         }
     }
 
+    /// E组：失败/空态操作行：重试 / 换源 / 返回。
+    private var stateActionButtons: some View {
+        HStack(spacing: 12) {
+            Button("重试") { loadCurrentChapter(force: true) }
+                .buttonStyle(.borderedProminent)
+            Button("换源") { showSwitchSource = true }
+                .buttonStyle(.bordered)
+            Button("返回") { dismiss() }
+                .buttonStyle(.bordered)
+        }
+    }
+
     /// 加载中 / 失败 / 空正文状态页，绝不显示假正文。
     private var contentStateView: some View {
         VStack(spacing: 16) {
@@ -806,18 +820,17 @@ struct ReaderView: View {
                 Text(loadError ?? "加载失败")
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
-                Button("重试") { loadCurrentChapter(force: true) }
-                    .buttonStyle(.borderedProminent)
+                stateActionButtons
             default:
                 Text(chapters.isEmpty
                      ? "这本书还没有目录，回到详情页重新加载"
                      : "本章正文为空")
                     .foregroundStyle(.secondary)
-                Button("重试") { loadCurrentChapter(force: true) }
-                    .buttonStyle(.borderedProminent)
+                stateActionButtons
             }
         }
         .padding(32)
+        .background { ReaderNavGestureLayer() }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
@@ -2126,18 +2139,36 @@ struct CoverPagerView: View {
     }
 }
 
-/// build-115 R4：跨章加载空窗吸收滑动，防 zoom pan 接管。
-struct PanAbsorber: UIViewRepresentable {
+/// E组：加载/失败状态导航手势层（替换 PanAbsorber）。
+/// 左边缘 24pt 触摸放行给 interactivePop（zoom 跟手退出）；
+/// 其余区域 pan 被本层吸收且与祖先 zoom pan 互斥，防误退出；
+/// 作为 background 挂载，前景按钮照常可点。
+struct ReaderNavGestureLayer: UIViewRepresentable {
     func makeUIView(context: Context) -> UIView {
         let v = UIView(); v.backgroundColor = .clear
         let pan = UIPanGestureRecognizer(target: context.coordinator,
                                          action: #selector(Coordinator.absorb(_:)))
         pan.cancelsTouchesInView = false
+        pan.delegate = context.coordinator
         v.addGestureRecognizer(pan); return v
     }
     func updateUIView(_ v: UIView, context: Context) {}
     func makeCoordinator() -> Coordinator { Coordinator() }
-    final class Coordinator: NSObject { @objc func absorb(_ g: UIGestureRecognizer) {} }
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        @objc func absorb(_ g: UIGestureRecognizer) {}
+        func gestureRecognizer(_ g: UIGestureRecognizer,
+                               shouldReceive touch: UITouch) -> Bool {
+            guard let v = g.view else { return true }
+            return touch.location(in: v).x >= 24
+        }
+        func gestureRecognizer(_ g: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+            guard let gv = g.view, let ov = other.view else { return true }
+            if gv === ov { return true }
+            if gv.isDescendant(of: ov) { return false }
+            return true
+        }
+    }
 }
 
 /// B18 隐藏 MPVolumeView 压制系统音量 HUD（音量键翻页时）。
