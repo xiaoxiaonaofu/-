@@ -353,7 +353,7 @@ struct ReaderView: View {
             Task { @MainActor in
                 try? await Task.sleep(for: .seconds(5))
                 if pages.isEmpty {
-                    launchLog("reader watchdog pages empty state=\(contentState) chapters=\(chapters.count) bodyChars=\(processedBody.count)")
+                    readerWatchdogLog()
                     if contentState != .ready {
                         loadTimedOut = true
                     } else {
@@ -405,6 +405,12 @@ struct ReaderView: View {
     /// 目录只取元数据字段，正文 content 不进内存、用到哪章 fault 哪章。
     /// 旧版 @Query 全量 fetch，缓存全本的书（上千章带正文）在 push
     /// 转场期间同步物化，主线程被占满表现为点继续阅读卡死。
+    private func readerWatchdogLog() {
+        let chaptersCount: Int = chapters.count
+        let bodyChars: Int = processedBody.count
+        launchLog("reader watchdog pages empty chapters=\(chaptersCount) bodyChars=\(bodyChars)")
+    }
+
     private func readerDidAppear() {
         launchLog("reader appear chapter=\(chapterIndex) mode=\(pageMode)")
     }
