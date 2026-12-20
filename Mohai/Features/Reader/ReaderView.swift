@@ -387,24 +387,7 @@ struct ReaderView: View {
             originalBrightness = UIScreen.main.brightness
             if brightness >= 0 { UIScreen.main.brightness = brightness }
             lastChapterChange = .now
-            Task { @MainActor in
-                // 看门狗最多三次 5s/10s/20s；排出页即取消后续检查。
-                for (n, delay) in [(1, 5.0), (2, 5.0), (3, 10.0)] {
-                    try? await Task.sleep(for: .seconds(delay))
-                    if !pages.isEmpty { return }
-                    readerLog("watchdog(\(n))")
-                    readerWatchdogLog()
-                    if contentState != .ready {
-                        if n == 1 { loadTimedOut = true }
-                    } else if !bodyBuilding {
-                        // 正文已缓存却没排出页：兜底再排一次，绝不留白屏
-                        repaginate(size: fallbackPageSize())
-                    }
-                    if n == 3, pages.isEmpty, contentState == .ready {
-                        paginateFailed = true
-                    }
-                }
-            }
+            startReaderWatchdog()
         }
         .onDisappear {
             UIScreen.main.brightness = originalBrightness
@@ -448,6 +431,27 @@ struct ReaderView: View {
     /// 目录只取元数据字段，正文 content 不进内存、用到哪章 fault 哪章。
     /// 旧版 @Query 全量 fetch，缓存全本的书（上千章带正文）在 push
     /// 转场期间同步物化，主线程被占满表现为点继续阅读卡死。
+    /// 看门狗最多三次 5s/10s/20s；排出页即取消后续检查。
+    private func startReaderWatchdog() {
+        Task { @MainActor in
+            let steps: [(Int, Double)] = [(1, 5), (2, 5), (3, 10)]
+            for (n, delay) in steps {
+                try? await Task.sleep(for: .seconds(delay))
+                if !pages.isEmpty { return }
+                readerLog("watchdog(\(n))")
+                readerWatchdogLog()
+                if contentState != .ready {
+                    if n == 1 { loadTimedOut = true }
+                } else if !bodyBuilding {
+                    repaginate(size: fallbackPageSize())
+                }
+                if n == 3, pages.isEmpty, contentState == .ready {
+                    paginateFailed = true
+                }
+            }
+        }
+    }
+
     private func readerWatchdogLog() {
         let chaptersCount: Int = chapters.count
         let bodyChars: Int = processedBody.count
