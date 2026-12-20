@@ -173,8 +173,9 @@ final class TTSEngine: NSObject, ObservableObject,
     nonisolated func speechSynthesizer(
         _ synthesizer: AVSpeechSynthesizer,
         didStart utterance: AVSpeechUtterance) {
+        let spoken = utterance.speechString
         Task { @MainActor in
-            if let index = paragraphs.firstIndex(of: utterance.speechString) {
+            if let index = paragraphs.firstIndex(of: spoken) {
                 currentParagraph = index
                 onParagraph?(index)
                 updateNowPlaying()
@@ -185,8 +186,9 @@ final class TTSEngine: NSObject, ObservableObject,
     nonisolated func speechSynthesizer(
         _ synthesizer: AVSpeechSynthesizer,
         didFinish utterance: AVSpeechUtterance) {
+        let spoken = utterance.speechString
         Task { @MainActor in
-            if utterance.speechString == paragraphs.last {
+            if spoken == paragraphs.last {
                 isPlaying = false
                 if autoNext { onChapterFinished?() }
             }
