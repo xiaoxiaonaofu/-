@@ -5,6 +5,7 @@ struct DiscoverView: View {
     @Query(sort: \BookSource.sortOrder) private var sources: [BookSource]
     @AppStorage("themeId") private var themeId = "xuanzhi"
     @AppStorage("includeLowCompatibilitySources") private var includeLowCompatibility = false
+    @AppStorage("includeSlowUntestedSources") private var includeSlowUntested = false
     @Environment(\.colorScheme) private var colorScheme
     @State private var keyword = ""
     @State private var results: [SearchResult] = []
@@ -54,7 +55,13 @@ struct DiscoverView: View {
     }
 
     private var theme: ReadingTheme { ReadingTheme.resolved(themeId, dark: colorScheme == .dark) }
-    private var enabledSources: [BookSource] { sources.filter(\.enabled) }
+    private var enabledSources: [BookSource] {
+        sources.filter { source in
+            guard source.enabled else { return false }
+            if includeSlowUntested { return true }
+            return ["swift", "good", "fair"].contains(source.grade)
+        }
+    }
 
     var body: some View {
         NavigationStack {
@@ -177,6 +184,7 @@ struct DiscoverView: View {
                         }
                         Toggle("按来源数量排序", isOn: $sortBySourceCount)
                         Toggle("包含兼容性较低的书源", isOn: $includeLowCompatibility)
+                        Toggle("包含慢速/未测书源", isOn: $includeSlowUntested)
                         .onChange(of: sortBySourceCount) { _, _ in refreshSorted() }
                     } label: {
                         Image(systemName: "slider.horizontal.3")

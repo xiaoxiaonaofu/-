@@ -17,6 +17,11 @@ final class BookSource {
     var compatibility: String
     var compatibilityReport: String               // 逐条失败字段与原因，换行分隔
     var importedAt: Date
+    // 测速评优（带默认值，SwiftData 自动轻量迁移，无 MigrationPlan）
+    var lastTestAt: Date? = nil
+    var latencyMs: Int = 0
+    var grade: String = "untested"   // swift/good/fair/slow/dead/untested
+    var failStage: String = ""       // search/detail/toc/content/parse
 
     init(id: String, name: String, group: String = "", type: Int = 0,
          enabled: Bool = true, sortOrder: Int = 0, rawJSON: String = "{}",

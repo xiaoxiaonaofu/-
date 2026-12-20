@@ -4,6 +4,49 @@ import UIKit
 import UniformTypeIdentifiers
 import Network
 
+/// 测速等级：五档 + 未测。
+enum SourceGrade: String, CaseIterable {
+    case swift, good, fair, slow, dead, untested
+    var label: String {
+        switch self {
+        case .swift: return "极速"
+        case .good: return "良好"
+        case .fair: return "一般"
+        case .slow: return "慢速"
+        case .dead: return "失效"
+        case .untested: return "未测"
+        }
+    }
+    var color: Color {
+        switch self {
+        case .swift: return .green
+        case .good: return .teal
+        case .fair: return .orange
+        case .slow: return .red
+        case .dead: return .gray
+        case .untested: return .secondary
+        }
+    }
+    var rank: Int {
+        switch self {
+        case .swift: return 0
+        case .good: return 1
+        case .fair: return 2
+        case .slow: return 3
+        case .untested: return 4
+        case .dead: return 5
+        }
+    }
+    static func from(latencyMs: Int) -> SourceGrade {
+        switch latencyMs {
+        case ..<3000: return .swift
+        case ..<8000: return .good
+        case ..<15000: return .fair
+        default: return .slow
+        }
+    }
+}
+
 struct SourceManagerView: View {
     @Environment(\.modelContext) private var context
     @Query(sort: \BookSource.sortOrder) private var sources: [BookSource]
@@ -12,64 +55,65 @@ struct SourceManagerView: View {
     @State private var toast: String?
     @State private var testResults: [String: String] = [:]
     @State private var testing = false
+    @State private var searchText = ""
+    @State private var gradeFilter: SourceGrade?
+    @State private var selecting = false
+    @State private var selection: Set<String> = []
     @State private var qrImporting = false
+    @State private var confirmDelete: String?
+
+    private var displayed: [BookSource] {
+        sources.filter { source in
+            if let gradeFilter, source.grade != gradeFilter.rawValue {
+                return false
+            }
+            if !searchText.isEmpty,
+               !source.name.localizedCaseInsensitiveContains(searchText),
+               !source.id.localizedCaseInsensitiveContains(searchText),
+               !source.group.localizedCaseInsensitiveContains(searchText) {
+                return false
+            }
+            return true
+        }.sorted {
+            let l = SourceGrade(rawValue: $0.grade)?.rank ?? 4
+            let r = SourceGrade(rawValue: $1.grade)?.rank ?? 4
+            if l != r { return l < r }
+            if $0.latencyMs != $1.latencyMs {
+                return $0.latencyMs < $1.latencyMs
+            }
+            return $0.sortOrder < $1.sortOrder
+        }
+    }
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            List {
-                ForEach(sources) { source in
-                    NavigationLink {
-                        SourceDetailView(source: source)
-                    } label: {
-                        HStack(spacing: 12) {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(source.name).font(.body.weight(.medium))
-                                Text(source.id)
-                                    .font(.caption2).foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                                if let result = testResults[source.id] {
-                                    Text(result).font(.caption2)
-                                        .foregroundStyle(result.hasPrefix("可用")
-                                            ? .green : .orange)
-                                        .lineLimit(1)
-                                }
-                                HStack(spacing: 6) {
-                                    if !source.group.isEmpty {
-                                        tag(source.group, color: .secondary)
-                                    }
-                                    if let legado = try? JSONDecoder().decode(
-                                        LegadoSource.self,
-                                        from: Data(source.rawJSON.utf8)) {
-                                        let level = legado.compatibilityLevel
-                                        tag(level.rawValue,
-                                            color: level == .standard
-                                                ? .green : .secondary)
-                                    }
-                                    switch source.compatibility {
-                                    case "full": tag("完全兼容", color: .green)
-                                    case "partial": tag("部分兼容", color: .orange)
-                                    default: tag("未检测", color: .secondary)
-                                    }
-                                }
+            VStack(spacing: 0) {
+                filterChips
+                List {
+                    ForEach(displayed) { source in
+                        HStack(spacing: 10) {
+                            if selecting {
+                                Image(systemName: selection.contains(source.id)
+                                      ? "checkmark.circle.fill" : "circle")
+                                    .foregroundStyle(selection.contains(source.id)
+                                                     ? Color.accentColor : .secondary)
+                                    .onTapGesture { toggleSelect(source.id) }
                             }
-                            Spacer()
-                            Toggle("", isOn: Binding(
-                                get: { source.enabled },
-                                set: { source.enabled = $0 }
-                            ))
-                            .labelsHidden()
+                            NavigationLink {
+                                SourceDetailView(source: source)
+                            } label: {
+                                sourceRow(source)
+                            }
                         }
-                        .padding(.vertical, 2)
+                    }
+                    .onDelete { offsets in
+                        offsets.map { displayed[$0] }
+                            .forEach { context.delete($0) }
+                        try? context.save()
                     }
                 }
-                .onMove { from, to in
-                    var reordered = sources
-                    reordered.move(fromOffsets: from, toOffset: to)
-                    for (i, s) in reordered.enumerated() { s.sortOrder = i }
-                }
-                .onDelete { offsets in
-                    offsets.map { sources[$0] }.forEach { context.delete($0) }
-                }
+                .searchable(text: $searchText, prompt: "搜名称/地址/分组")
+                if selecting { selectionBar }
             }
             .overlay {
                 if sources.isEmpty {
@@ -97,10 +141,28 @@ struct SourceManagerView: View {
         .navigationTitle("书源管理")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button(testing ? "测源中…" : "一键测源") {
-                    Task { await testAllSources() }
+                Menu {
+                    Button(testing ? "测速中…" : "一键测速评优") {
+                        Task { await testSources(displayed) }
+                    }
+                    .disabled(testing || displayed.isEmpty)
+                    Button(selecting ? "退出多选" : "多选") {
+                        selecting.toggle()
+                        if !selecting { selection.removeAll() }
+                    }
+                    Divider()
+                    Button("删除全部失效源", role: .destructive) {
+                        confirmDelete = "dead"
+                    }
+                    Button("删除全部未测试源", role: .destructive) {
+                        confirmDelete = "untested"
+                    }
+                    Button("删除当前筛选（\(displayed.count)）", role: .destructive) {
+                        confirmDelete = "filtered"
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
                 }
-                .disabled(testing || sources.isEmpty)
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Button { showQRImport = true } label: {
@@ -108,13 +170,18 @@ struct SourceManagerView: View {
                 }
                 .accessibilityLabel("扫码导入")
             }
-            ToolbarItem(placement: .topBarTrailing) { EditButton() }
             ToolbarItem(placement: .topBarTrailing) {
                 Button { showImporter = true } label: {
                     Image(systemName: "plus")
                 }
                 .accessibilityLabel("导入书源")
             }
+        }
+        .confirmationDialog("确认删除？", isPresented: Binding(
+            get: { confirmDelete != nil },
+            set: { if !$0 { confirmDelete = nil } })) {
+            Button("删除", role: .destructive) { performConfirmDelete() }
+            Button("取消", role: .cancel) { confirmDelete = nil }
         }
         .sheet(isPresented: $showQRImport) {
             QRImportView { code in
@@ -131,6 +198,124 @@ struct SourceManagerView: View {
             }
         }
         .animation(Motion.standard, value: toast)
+    }
+
+    private var filterChips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                chip(nil, label: "全部 \(sources.count)")
+                ForEach(SourceGrade.allCases, id: \.self) { grade in
+                    chip(grade, label: "\(grade.label) \(sources.filter { $0.grade == grade.rawValue }.count)")
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+        }
+    }
+
+    private func chip(_ grade: SourceGrade?, label: String) -> some View {
+        Button(label) { gradeFilter = grade }
+            .font(.caption.weight(.medium))
+            .padding(.horizontal, 12).padding(.vertical, 6)
+            .background(gradeFilter == grade
+                        ? Color.accentColor.opacity(0.2)
+                        : Color.secondary.opacity(0.12),
+                        in: Capsule())
+            .foregroundStyle(gradeFilter == grade ? Color.accentColor : .primary)
+    }
+
+    private var selectionBar: some View {
+        HStack(spacing: 16) {
+            Button("全选") { selection = Set(displayed.map(\.id)) }
+            Button("反选") {
+                let all = Set(displayed.map(\.id))
+                selection = all.subtracting(selection)
+            }
+            Spacer()
+            Text("已选 \(selection.count)").foregroundStyle(.secondary)
+            Button("测速") {
+                Task {
+                    await testSources(displayed.filter {
+                        selection.contains($0.id)
+                    })
+                }
+            }
+            .disabled(testing || selection.isEmpty)
+            Button("删除", role: .destructive) {
+                displayed.filter { selection.contains($0.id) }
+                    .forEach { context.delete($0) }
+                try? context.save()
+                selection.removeAll()
+            }
+            .disabled(selection.isEmpty)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .glassSurface(cornerRadius: 0)
+    }
+
+    private func toggleSelect(_ id: String) {
+        if selection.contains(id) { selection.remove(id) }
+        else { selection.insert(id) }
+    }
+
+    private func performConfirmDelete() {
+        let targets: [BookSource]
+        switch confirmDelete {
+        case "dead":
+            targets = sources.filter { $0.grade == "dead" }
+        case "untested":
+            targets = sources.filter { $0.grade == "untested" }
+        default:
+            targets = displayed
+        }
+        targets.forEach { context.delete($0) }
+        try? context.save()
+        toast = "已删除 \(targets.count) 个书源"
+        confirmDelete = nil
+    }
+
+    private func sourceRow(_ source: BookSource) -> some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(source.name).font(.body.weight(.medium))
+                Text(source.id)
+                    .font(.caption2).foregroundStyle(.secondary)
+                    .lineLimit(1)
+                if let result = testResults[source.id] {
+                    Text(result).font(.caption2)
+                        .foregroundStyle(result.hasPrefix("可用")
+                            ? .green : .orange)
+                        .lineLimit(1)
+                }
+                HStack(spacing: 6) {
+                    gradeCapsule(source)
+                    if !source.group.isEmpty {
+                        tag(source.group, color: .secondary)
+                    }
+                    switch source.compatibility {
+                    case "full": tag("完全兼容", color: .green)
+                    case "partial": tag("部分兼容", color: .orange)
+                    default: tag("未检测", color: .secondary)
+                    }
+                }
+            }
+            Spacer()
+            Toggle("", isOn: Binding(
+                get: { source.enabled },
+                set: { source.enabled = $0 }
+            ))
+            .labelsHidden()
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func gradeCapsule(_ source: BookSource) -> some View {
+        let grade = SourceGrade(rawValue: source.grade) ?? .untested
+        let text = grade == .untested
+            ? grade.label
+            : "\(grade.label) \(source.latencyMs)ms"
+        return tag(text, color: grade.color)
     }
 
     private func importFromCode(_ code: String) async {
@@ -160,11 +345,15 @@ struct SourceManagerView: View {
                         .map { "\($0.field)：\($0.reason)" }
                         .joined(separator: "\n")))
                 imported += 1
+                if imported % 200 == 0 {
+                    try? context.save()
+                    await Task.yield()
+                }
             }
             try? context.save()
             toast = "导入 \(imported) / 更新 0 / 跳过 \(skipped)"
         } catch {
-            toast = error.localizedDescription
+            toast = "导入失败：\(error.localizedDescription)"
         }
         Task {
             try? await Task.sleep(for: .seconds(3))
@@ -172,62 +361,96 @@ struct SourceManagerView: View {
         }
     }
 
-    /// 并发 8 测源：搜索→详情→目录→第一章正文四步全链路。
-    private func testAllSources() async {
+    struct TestOutcome: Sendable {
+        let id: String
+        let latencyMs: Int
+        let failStage: String
+        let message: String
+    }
+
+    /// 测速评优：四步全链路，并发 6，结果持久化 grade/latency/failStage。
+    private func testSources(_ list: [BookSource]) async {
+        guard !list.isEmpty else { return }
         testing = true
         defer { testing = false }
-        let list = sources
-        var usable: [String: Bool] = [:]
-        await withTaskGroup(of: (String, String).self) { group in
+        let byId = Dictionary(uniqueKeysWithValues: list.map { ($0.id, $0) })
+        var done = 0
+        await withTaskGroup(of: TestOutcome.self) { group in
             var iterator = list.makeIterator()
             func enqueue() {
                 guard let source = iterator.next() else { return }
                 let raw = source.rawJSON
                 let id = source.id
                 group.addTask {
+                    let t0 = Date.now
+                    func outcome(_ stage: String, _ message: String) -> TestOutcome {
+                        TestOutcome(id: id,
+                                    latencyMs: Int(Date.now.timeIntervalSince(t0) * 1000),
+                                    failStage: stage, message: message)
+                    }
                     guard let legado = try? JSONDecoder().decode(
                         LegadoSource.self, from: Data(raw.utf8)) else {
-                        return (id, "不可用：书源 JSON 无法解析")
+                        return outcome("parse", "不可用：书源 JSON 无法解析")
                     }
+                    let engine = LegadoEngine()
                     do {
-                        let engine = LegadoEngine()
                         let results = try await engine.search(
                             source: legado, keyword: "斗罗大陆", page: 1)
                         guard let first = results.first else {
-                            return (id, "不可用：规则未命中，搜索无结果")
+                            return outcome("search", "不可用：搜索无结果")
                         }
-                        let detail = try await engine.bookInfo(
-                            source: legado, result: first)
-                        let toc = try await engine.tableOfContents(
-                            source: legado, bookURL: detail.bookURL)
+                        let detail: SearchResult
+                        do {
+                            detail = try await engine.bookInfo(
+                                source: legado, result: first)
+                        } catch {
+                            return outcome("detail", "不可用：详情失败 \(error.localizedDescription)")
+                        }
+                        let toc: [ChapterInfo]
+                        do {
+                            toc = try await engine.tableOfContents(
+                                source: legado, bookURL: detail.bookURL)
+                        } catch {
+                            return outcome("toc", "不可用：目录失败 \(error.localizedDescription)")
+                        }
                         guard let chapter = toc.first else {
-                            return (id, "不可用：目录步骤失败，没解析出目录")
+                            return outcome("toc", "不可用：目录为空")
                         }
-                        let content = try await engine.chapterContent(
-                            source: legado, chapter: chapter)
+                        let content: String
+                        do {
+                            content = try await engine.chapterContent(
+                                source: legado, chapter: chapter)
+                        } catch {
+                            return outcome("content", "不可用：正文失败 \(error.localizedDescription)")
+                        }
                         return content.isEmpty
-                            ? (id, "不可用：正文步骤失败，正文为空")
-                            : (id, "可用（\(toc.count) 章）")
+                            ? outcome("content", "不可用：正文为空")
+                            : outcome("", "可用（\(toc.count) 章）")
                     } catch {
-                        return (id, "不可用：\(error.localizedDescription)")
+                        return outcome("search", "不可用：\(error.localizedDescription)")
                     }
                 }
             }
-            for _ in 0..<8 { enqueue() }
-            for await (id, result) in group {
-                testResults[id] = result
-                usable[id] = result.hasPrefix("可用")
+            for _ in 0..<6 { enqueue() }
+            for await result in group {
+                testResults[result.id] = result.message
+                if let source = byId[result.id] {
+                    source.lastTestAt = .now
+                    source.latencyMs = result.latencyMs
+                    source.failStage = result.failStage
+                    source.grade = result.failStage.isEmpty
+                        ? SourceGrade.from(latencyMs: result.latencyMs).rawValue
+                        : SourceGrade.dead.rawValue
+                }
+                done += 1
+                if done % 50 == 0 { try? context.save() }
+                toast = "测速中 \(done)/\(list.count)"
                 enqueue()
             }
         }
-        UserDefaults.standard.set(usable, forKey: "sourceUsable")
-        let ok = usable.values.filter { $0 }.count
-        let searchOK = testResults.values.filter {
-            !$0.contains("搜索无结果") }.count
-        let tocOK = testResults.values.filter {
-            $0.hasPrefix("可用") || $0.contains("正文步骤") }.count
-        toast = "测源完成：\(ok)/\(list.count) 可用"
-            + "（搜索\(searchOK) 目录\(tocOK) 正文\(ok)）"
+        try? context.save()
+        let ok = list.filter { $0.grade != "dead" }.count
+        toast = "测速完成：\(ok)/\(list.count) 可用，已按等级排序"
     }
 
     private func tag(_ text: String, color: Color) -> some View {
@@ -382,6 +605,11 @@ struct SourceImportView: View {
                 if phase != .idle {
                     Section("进度") {
                         progressRow
+                        if stalledHint, phase.busy {
+                            Label("15 秒无进度，网络可能很慢，可继续等或取消重试",
+                                  systemImage: "clock.badge.exclamationmark")
+                                .font(.caption).foregroundStyle(.orange)
+                        }
                     }
                 }
             }
