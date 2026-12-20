@@ -19,7 +19,7 @@ struct ReaderScrollMetrics {
 /// scrollable=true 为上下滚动模式；false 为分页模式的单页。
 /// TTS 高亮精确几何：用当前正文 UITextView 的 layoutManager 取段落 rect。
 enum TTSHighlight {
-    static weak var textView: UITextView?
+    nonisolated(unsafe) static weak var textView: UITextView?
     static func rect(characterRange: NSRange,
                      scrollToUpperThird: Bool) -> CGRect? {
         guard let view = textView else { return nil }
