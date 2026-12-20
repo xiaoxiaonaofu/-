@@ -1808,7 +1808,7 @@ struct ReaderView: View {
     }
 
     /// 启动时重新注册已导入字体（注册是进程级的，重启后要再注册）。
-    static func registerImportedFonts() {
+    nonisolated static func registerImportedFonts() {
         let directory = FileManager.default.urls(
             for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Fonts", isDirectory: true)
