@@ -141,11 +141,13 @@ struct ReaderTextView: UIViewRepresentable {
         context.coordinator.deferPan = deferPanToSelection
         if !scrollable {
             // v1.3 灰字取证：闸门是否漏更新 / 文本色 / 内容长度是否对齐
-            readerLog("gray-probe rev=\(revision) oldRev=\(context.coordinator.lastRevision) " +
-                "gateSkipped=\(context.coordinator.lastRevision == revision) " +
-                "textColor=\(view.textColor.description) " +
-                "attrLen=\(view.attributedText.length) expectLen=\(attributedText.length) " +
-                "isPrimary=\(isPrimary)")
+            let oldRev: Int = context.coordinator.lastRevision
+            let skipped: Bool = (oldRev == revision)
+            let colorDesc: String = String(describing: view.textColor)
+            let attrLen: Int = view.attributedText?.length ?? -1
+            let expectLen: Int = attributedText.length
+            let probe: String = "gray-probe rev=\(revision) oldRev=\(oldRev) gateSkipped=\(skipped) textColor=\(colorDesc) attrLen=\(attrLen) expectLen=\(expectLen) isPrimary=\(isPrimary)"
+            readerLog(probe)
         }
         if context.coordinator.lastRevision != revision {
             context.coordinator.lastRevision = revision

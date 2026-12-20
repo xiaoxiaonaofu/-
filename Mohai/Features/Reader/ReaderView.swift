@@ -451,10 +451,8 @@ struct ReaderView: View {
         .onChange(of: turn.pendingDelta) { _, d in
             guard let d else { return }
             turnPage(d)
-            readerLog("turn-commit page=\(pageIndex) pages=\(pages.count) " +
-                "isTurning=\(turn.isTurning) offset=\(turn.offset) " +
-                "bodyBuilding=\(bodyBuilding) state=\(contentState) " +
-                "theme=\(themeId) font=\(fontSize)")
+            let commitLog: String = "turn-commit page=\(pageIndex) pages=\(pages.count) isTurning=\(turn.isTurning) offset=\(turn.offset) bodyBuilding=\(bodyBuilding) state=\(contentState) theme=\(themeId) font=\(fontSize)"
+            readerLog(commitLog)
             turn.pendingDelta = nil
             turn.drainNext()
         }
@@ -797,8 +795,8 @@ struct ReaderView: View {
                                onPageDrag: { x, velocity, ended in
                                    handleFadeDrag(x, velocity: velocity, ended: ended)
                                },
-                               deferPanToSelection: true,
-                               revision: contentRevision ^ pageIndex)
+                               revision: contentRevision ^ pageIndex,
+                               deferPanToSelection: true)
                     .id(pageIndex)
                     .transition(.opacity)
             }
