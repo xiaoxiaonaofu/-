@@ -519,7 +519,7 @@ final class TemplateAndClassTests: XCTestCase {
     func testSingleBraceTemplate() {
         let collector = IssueCollector()
         let engine = RuleEngine(baseURL: "", collector: collector)
-        let context = RuleContext.from(#"{"wapBookId": 123}"#, baseURL: nil)
+        let context = RuleContext.from(#"{"wapBookId": 123}"#)
         let values = engine.strings(
             rule: "http://sma.yueyouxs.com/b/{$.wapBookId}.html",
             field: "chapterUrl", in: context)
