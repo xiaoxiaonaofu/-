@@ -24,6 +24,18 @@ struct DiscoverView: View {
     @State private var directBook: Book?
     @State private var showDirectReader = false
     @State private var openingResultId: String?
+    @State private var searchTab = "exact"   // exact 精确 / all 全部
+    @State private var searchDone = 0
+    @State private var searchTotal = 0
+    private var allResults: [SearchResult] { sortedResults + weakResults }
+    private var exactResults: [SearchResult] {
+        let kw = keyword.trimmingCharacters(in: .whitespaces).lowercased()
+        return allResults.filter {
+            $0.title.trimmingCharacters(in: .whitespaces).lowercased() == kw
+            || $0.author.trimmingCharacters(in: .whitespaces).lowercased() == kw
+        }
+    }
+    private var tabResults: [SearchResult] { searchTab == "exact" ? exactResults : allResults }
     private var displayedResults: [SearchResult] { sortedResults }
     private func refreshSorted() {
         let kw = keyword
@@ -77,13 +89,21 @@ struct DiscoverView: View {
                     LazyVStack(alignment: .leading, spacing: 20) {
                         searchBar
                         if isSearching {
-                            HStack(spacing: 10) {
-                                ProgressView()
-                                Text("正在并发搜索 \(enabledSources.count) 个书源（并发 \(concurrency)）…")
-                                    .font(.subheadline).foregroundStyle(.secondary)
-                                Spacer()
-                                Button("取消") { searchTask?.cancel() }
-                                    .font(.subheadline)
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(spacing: 10) {
+                                    ProgressView()
+                                    Text(searchTotal > 0
+                                         ? "正在搜索 \(searchDone)/\(searchTotal) 个书源…"
+                                         : "正在并发搜索 \(enabledSources.count) 个书源（并发 \(concurrency)）…")
+                                        .font(.subheadline).foregroundStyle(.secondary)
+                                    Spacer()
+                                    Button("取消") { searchTask?.cancel() }
+                                        .font(.subheadline)
+                                }
+                                if searchTotal > 0 {
+                                    ProgressView(value: Double(searchDone),
+                                                 total: Double(max(searchTotal, 1)))
+                                }
                             }
                         }
                         if filteredCount > 0 {
@@ -103,8 +123,16 @@ struct DiscoverView: View {
                             .buttonStyle(.plain)
                         }
                         if !results.isEmpty {
-                            Text("搜索结果").font(.headline)
-                            ForEach(displayedResults) { result in
+                            Picker("结果", selection: $searchTab) {
+                                Text("精确（\(exactResults.count)）").tag("exact")
+                                Text("全部（\(allResults.count)）").tag("all")
+                            }
+                            .pickerStyle(.segmented)
+                            if tabResults.isEmpty {
+                                Text(searchTab == "exact" ? "暂无精确匹配，看全部结果" : "暂无结果")
+                                    .font(.subheadline).foregroundStyle(.secondary)
+                            }
+                            ForEach(tabResults) { result in
                                 Button { Task { await openDirect(result) } } label: {
                                     resultRow(result)
                                         .overlay(alignment: .trailing) {
@@ -115,19 +143,6 @@ struct DiscoverView: View {
                                 .contextMenu {
                                     NavigationLink("书籍详情") {
                                         SearchDetailView(result: result, rawSources: rawSourceMap)
-                                    }
-                                }
-                            }
-                            if !weakResults.isEmpty {
-                                DisclosureGroup("更多可能相关的结果（\(weakResults.count)）") {
-                                    ForEach(weakResults) { result in
-                                        Button { Task { await openDirect(result) } } label: { resultRow(result) }
-                                        .buttonStyle(.plain)
-                                        .contextMenu {
-                                            NavigationLink("书籍详情") {
-                                                SearchDetailView(result: result, rawSources: rawSourceMap)
-                                            }
-                                        }
                                     }
                                 }
                             }
@@ -349,6 +364,7 @@ struct DiscoverView: View {
         weakResults = []
         filteredCount = 0
         suspicious = []
+        searchDone = 0; searchTotal = 0; searchTab = "exact"
 
         let rawSources = enabledSources.map(\.rawJSON)
         guard !rawSources.isEmpty else {
@@ -378,7 +394,10 @@ struct DiscoverView: View {
             var lastFlush = Date.distantPast
             let failures = await engine.searchStreaming(
                 sources: legadoSources, keyword: key,
-                concurrency: limit, timeout: 20
+                concurrency: limit, timeout: 20,
+                onProgress: { done, total in
+                    await MainActor.run { searchDone = done; searchTotal = total }
+                }
             ) { batch in
                 await MainActor.run {
                     let relevant = batch.filter {

@@ -563,6 +563,7 @@ struct LegadoEngine: SourceEngineProtocol {
     @discardableResult
     func searchStreaming(sources: [LegadoSource], keyword: String, page: Int = 1,
                          concurrency: Int = 8, timeout: TimeInterval = 15,
+                         onProgress: (@Sendable (Int, Int) async -> Void)? = nil,
                          onBatch: @Sendable ([SearchResult]) async -> Void) async -> Int {
         let limit = max(1, concurrency)
         var failures = 0
@@ -576,7 +577,10 @@ struct LegadoEngine: SourceEngineProtocol {
                 }
             }
             for _ in 0..<limit { enqueueNext() }
+            var done = 0
             for await batch in group {
+                done += 1
+                await onProgress?(done, sources.count)
                 if batch.isEmpty { failures += 1 }
                 if !batch.isEmpty { await onBatch(batch) }
                 if Task.isCancelled { group.cancelAll(); break }
