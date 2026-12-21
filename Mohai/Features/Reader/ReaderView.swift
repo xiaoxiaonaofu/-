@@ -258,7 +258,7 @@ struct ReaderView: View {
             ZStack(alignment: .bottom) {
                 theme.background.ignoresSafeArea()
                     .animation(Motion.gentle, value: theme.id)  // G6 主题交叉渐变
-                PaperNoise().ignoresSafeArea()  // G4 静态纸纹
+                PaperNoise().ignoresSafeArea().allowsHitTesting(false)  // G4 静态纸纹
                 readerContent(size: geometry.size,
                               insets: baseInsets)
                 if showReaderHUD, entryReady {
@@ -270,13 +270,7 @@ struct ReaderView: View {
                               foreground: theme.foreground,
                               isDark: theme.isDark,
                               visible: !showMenu)
-                }
-                // 顶部边缘点击呼出菜单（全屏点击模式下靠它出菜单）
-                VStack {
-                    Color.clear.frame(height: 56)
-                        .contentShape(Rectangle())
-                        .onTapGesture { withAnimation(Motion.menu) { showMenu = true } }
-                    Spacer()
+                    .allowsHitTesting(false)
                 }
                 if showMenu {
                     // 菜单开时遮罩吸收点按/滑动，只关菜单不翻页
@@ -766,12 +760,11 @@ struct ReaderView: View {
                          chapterIndex: chapterIndex,
                          contentRevision: contentRevision,
                          background: theme.background, insets: insets,
-                         fullAttributed: fullAttributed,
-                         pageSlices: pageSlices,
                          onEdgeTap: handleEdgeTap,
                          onSelection: handleSelection,
-                         onMeasure: handleMeasure,
-                         onSlices: adoptLiveSlices)
+                         onMeasure: handleMeasure)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .ignoresSafeArea()
         }
         }
     }

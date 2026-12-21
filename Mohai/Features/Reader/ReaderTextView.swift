@@ -64,11 +64,6 @@ struct ReaderTextView: UIViewRepresentable {
     var initialScrollProgress: Double = 0
     var revision: Int = 0
     var isPrimary: Bool = true   // B22 仅当前页/滚动正文注册 TTS 高亮
-    /// v1.4 偏移渲染：整章单一排版 + contentOffset 定位 + 按内容高裁剪。
-    var offsetPaging: Bool = false
-    var pageStartY: CGFloat = 0
-    var pageAvailableHeight: CGFloat = 0
-    var onSlices: (([ReaderPaginator.PageSlice]) -> Void)? = nil
 
     /// v1.6 主线程「与渲染同配置」的测量 UITextView 切页：
     /// 独立 NSLayoutManager 与 UITextView 排版不同源（实测每页差一行），
@@ -134,13 +129,11 @@ struct ReaderTextView: UIViewRepresentable {
     func makeUIView(context: Context) -> UITextView {
         let view = ReaderUITextView()
         _ = view.layoutManager   // 强制 TextKit 1，与分页器 NSLayoutManager 一致
-        view.isScrollEnabled = scrollable   // makeUIView 里就要设，不能只在 updateUIView
-        if offsetPaging {
-            view.isScrollEnabled = true
-            view.panGestureRecognizer.isEnabled = false   // 禁用户滚动，仅程序定位
-            view.showsVerticalScrollIndicator = false
-            view.bounces = false
-        }
+        // v2.0 单效果：分页单页不可滚动（isScrollEnabled=false），
+        // 跟手只归 PVC pan；只有上下滚动模式才可滚动。
+        view.isScrollEnabled = scrollable
+        view.bounces = scrollable
+        if !scrollable { view.panGestureRecognizer.isEnabled = false }
         view.textContainer.widthTracksTextView = true
         view.textContainer.heightTracksTextView = false
         view.textContainer.lineBreakMode = .byWordWrapping
@@ -161,12 +154,14 @@ struct ReaderTextView: UIViewRepresentable {
         context.coordinator.onScrollProgress = onScrollProgress
         context.coordinator.onScrollMetrics = onScrollMetrics
         context.coordinator.onEdgeTap = onEdgeTap
+        if scrollable {
         let tap = UITapGestureRecognizer(
             target: context.coordinator,
             action: #selector(Coordinator.handleTap(_:)))
         tap.cancelsTouchesInView = false
         tap.delegate = context.coordinator
         view.addGestureRecognizer(tap)
+        }
         if scrollable, initialScrollProgress > 0 {
             DispatchQueue.main.async {
                 let maxOffset = max(0, view.contentSize.height - view.bounds.height)
@@ -177,15 +172,10 @@ struct ReaderTextView: UIViewRepresentable {
     }
 
     func updateUIView(_ view: UITextView, context: Context) {
-        view.isScrollEnabled = scrollable || offsetPaging
-        if offsetPaging {
+        view.isScrollEnabled = scrollable
+        view.bounces = scrollable
+        if !scrollable {
             view.panGestureRecognizer.isEnabled = false
-            view.showsVerticalScrollIndicator = false
-            view.bounces = false
-            let target = CGSize(width: view.bounds.width,
-                                height: .greatestFiniteMagnitude)
-            if view.textContainer.size != target { view.textContainer.size = target }
-        } else if !scrollable {
             let target = CGSize(width: view.bounds.width,
                                 height: .greatestFiniteMagnitude)
             if view.textContainer.size != target {
@@ -212,29 +202,6 @@ struct ReaderTextView: UIViewRepresentable {
             view.attributedText = attributedText
             if scrollable { view.contentOffset = offset }
         }
-        // v1.4 偏移渲染：同源切片复核 + contentOffset 定位（测量==渲染）。
-        // v1.5 每帧闸门：拖拽只改 transform，不重排/不复核/不重定位。
-        if offsetPaging {
-            let c = context.coordinator
-            let changed = c.lastOffRevision != revision
-                || abs(c.lastStartY - pageStartY) > 0.5
-                || abs(c.lastH - pageAvailableHeight) > 0.5
-            if changed {
-                c.lastOffRevision = revision
-                c.lastStartY = pageStartY
-                c.lastH = pageAvailableHeight
-                view.layoutManager.ensureLayout(for: view.textContainer)
-                if isPrimary, let onSlices, pageAvailableHeight > 40 {
-                    onSlices(Self.liveSlices(view: view, h: pageAvailableHeight))
-                }
-                let y = pageStartY
-                DispatchQueue.main.async {
-                    if abs(view.contentOffset.y - y) > 0.5 {
-                        view.contentOffset = CGPoint(x: 0, y: y)
-                    }
-                }
-            }
-        }
         context.coordinator.onSelection = onSelection
         context.coordinator.onScrollProgress = onScrollProgress
         context.coordinator.onScrollMetrics = onScrollMetrics
@@ -250,11 +217,6 @@ struct ReaderTextView: UIViewRepresentable {
         var onScrollMetrics: ((ReaderScrollMetrics) -> Void)?
         var onEdgeTap: ((Int) -> Void)?
         var lastRevision: Int = Int.min
-        /// v1.5 偏移渲染每帧闸门：仅 revision/startY/可用高变化才重排/复核/定位，
-        /// 跟手拖拽每帧不再 ensureLayout+enumerate（满帧根因之一）。
-        var lastOffRevision: Int = Int.min
-        var lastStartY: CGFloat = -1
-        var lastH: CGFloat = -1
 
         @objc func handleTap(_ gesture: UITapGestureRecognizer) {
             guard let view = gesture.view else { return }
@@ -325,11 +287,6 @@ struct ReaderPageView: View {
     var contentInsets: EdgeInsets = EdgeInsets()
     var revision: Int = 0
     var isPrimary: Bool = true
-    /// v1.4 偏移渲染参数。
-    var offsetPaging: Bool = false
-    var pageStartY: CGFloat = 0
-    var pageHeight: CGFloat? = nil
-    var onSlices: (([ReaderPaginator.PageSlice]) -> Void)? = nil
 
     private var hardwareTopInset: CGFloat {
         (UIApplication.shared.connectedScenes.first as? UIWindowScene)?
@@ -348,12 +305,8 @@ struct ReaderPageView: View {
                 ReaderTextView(attributedText: attributedText,
                                onSelection: onSelection,
                                onEdgeTap: onEdgeTap,
-                               revision: revision, isPrimary: isPrimary,
-                               offsetPaging: offsetPaging,
-                               pageStartY: pageStartY,
-                               pageAvailableHeight: h,
-                               onSlices: onSlices)
-                    .frame(width: w, height: offsetPaging ? (pageHeight ?? h) : h,
+                               revision: revision, isPrimary: isPrimary)
+                    .frame(width: w, height: h,
                            alignment: .topLeading)
                     .clipped()
                     .offset(x: contentInsets.leading + 22,
