@@ -452,13 +452,15 @@ struct BookDetailView: View {
                 Button {
                     showReader = true
                 } label: {
+                    // v3.1 苹果液态玻璃Q弹圆润胶囊（非方形/普通圆角）
                     Label("继续阅读", systemImage: "book.pages")
                         .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
+                        .foregroundStyle(Color(hex: book.accentHex))
+                        .frame(maxWidth: .infinity, minHeight: 50)
+                        .contentShape(Capsule())
+                        .glassSurface(cornerRadius: 25, interactive: true)
                 }
-                .buttonStyle(PressableProminentButtonStyle())
-                .tint(Color(hex: book.accentHex))
+                .buttonStyle(PressableButtonStyle())
                 .padding(.horizontal, 20)
 
                 // B34：重新加载目录（目录为空/源站更新时不用删书重加）
@@ -470,15 +472,17 @@ struct BookDetailView: View {
                             ProgressView()
                             Text("正在加载目录…")
                         }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 6)
+                        .frame(maxWidth: .infinity, minHeight: 50)
+                        .contentShape(Capsule())
+                        .glassSurface(cornerRadius: 25, interactive: true)
                     } else {
                         Label("重新加载目录", systemImage: "arrow.clockwise")
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 6)
+                            .frame(maxWidth: .infinity, minHeight: 50)
+                            .contentShape(Capsule())
+                            .glassSurface(cornerRadius: 25, interactive: true)
                     }
                 }
-                .buttonStyle(PressableBorderedButtonStyle())
+                .buttonStyle(PressableButtonStyle())
                 .disabled(reloadingTOC)
                 .padding(.horizontal, 20)
 
