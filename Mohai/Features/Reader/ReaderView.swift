@@ -1378,25 +1378,41 @@ struct ReaderView: View {
 
     // MARK: 玻璃菜单（胶囊 ⇄ 横条形变）
 
-    /// v2.7 菜单改番茄式布局（亮度/字号/颜色/背景/翻页/其他/自动阅读/
-    /// 底栏），液态玻璃容器保留不变，只换内容排布。
+    /// v2.8 恢复原液态玻璃菜单（胶囊横条+展开面板）；番茄式布局移入设置页。
     private var glassMenu: some View {
         Group {
             if #available(iOS 26.0, *) {
                 GlassEffectContainer(spacing: 8) {
-                    tomatoPanel
-                        .glassEffect(.regular,
-                                     in: RoundedRectangle(cornerRadius: 32,
-                                                          style: .continuous))
-                        .glassEffectID("reader-panel", in: glassNamespace)
-                        .glassEffectTransition(.matchedGeometry)
+                    VStack(spacing: 8) {
+                        if let menuTab {
+                            expandedPanel(menuTab)
+                                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 32, style: .continuous))
+                                .glassEffectID("reader-panel", in: glassNamespace)
+                                .glassEffectTransition(.matchedGeometry)
+                                .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .bottom)))
+                        }
+                        menuBarContent
+                            .padding(.horizontal, 10).padding(.vertical, 6)
+                            .frame(maxWidth: menuTab == nil ? 340 : .infinity)
+                            .glassEffect(.clear.interactive(), in: Capsule(style: .continuous))
+                            .glassEffectID("reader-menu", in: glassNamespace)
+                            .glassEffectTransition(.matchedGeometry)
+                    }
                 }
             } else {
-                tomatoPanel.glassSurface(cornerRadius: 32)
+                VStack(spacing: 8) {
+                    if let menuTab { expandedPanel(menuTab).glassSurface(cornerRadius: 32) }
+                    menuBarContent
+                        .padding(.horizontal, 10).padding(.vertical, 6)
+                        .frame(maxWidth: menuTab == nil ? 340 : .infinity)
+                        .glassSurface(cornerRadius: 28)
+                }
             }
         }
+        .animation(Motion.standard, value: menuTab)
     }
 
+    /// 番茄式快捷面板：只在设置页出现，与菜单/设置共用同一批 @AppStorage 绑定（单一数据源，不另存状态）。
     private var tomatoPanel: some View {
         VStack(spacing: 14) {
             // 亮度 + 护眼
@@ -1438,7 +1454,7 @@ struct ReaderView: View {
                         .frame(maxWidth: .infinity, minHeight: 38)
                         .background(Capsule().fill(Color.primary.opacity(0.07)))
                 }.buttonStyle(.plain)
-                Button { showSettings = true } label: {
+                Button { settingsTab = "排版" } label: {
                     HStack(spacing: 2) {
                         Text(customFontName.isEmpty ? "系统字体" : "字体")
                             .font(.subheadline).lineLimit(1)
@@ -1496,12 +1512,12 @@ struct ReaderView: View {
             // 其他：间距设置 / 更多
             HStack(spacing: 10) {
                 Text("其他").font(.subheadline).frame(width: 36, alignment: .leading)
-                Button { showSettings = true } label: {
+                Button { settingsTab = "排版" } label: {
                     Text("间距设置").font(.subheadline)
                         .frame(maxWidth: .infinity, minHeight: 38)
                         .background(Capsule().fill(Color.primary.opacity(0.07)))
                 }.buttonStyle(.plain)
-                Button { showSettings = true } label: {
+                Button { settingsTab = "翻页" } label: {
                     HStack(spacing: 2) {
                         Text("更多").font(.subheadline)
                         Image(systemName: "chevron.right").font(.caption2)
@@ -1513,7 +1529,6 @@ struct ReaderView: View {
             // 自动阅读
             Button {
                 autoScroll.toggle()
-                if autoScroll { closeMenu() }
             } label: {
                 HStack(spacing: 4) {
                     Text(autoScroll ? "关闭自动阅读" : "开启自动阅读")
@@ -1525,38 +1540,6 @@ struct ReaderView: View {
                 .frame(maxWidth: .infinity, minHeight: 36)
                 .contentShape(Rectangle())
             }.buttonStyle(.plain)
-            Divider().opacity(0.4)
-            // 底栏：目录 / 夜间 / 设置 / 听书
-            HStack(spacing: 2) {
-                menuButton("list.bullet", label: "目录", tab: nil) {
-                    showTOC = true
-                }
-                menuButton(theme.isDark ? "sun.max" : "moon",
-                           label: theme.isDark ? "日间" : "夜间", tab: nil) {
-                    withAnimation(Motion.standard) {
-                        themeId = theme.isDark ? "xuanzhi" : "moye"
-                    }
-                }
-                menuButton("gearshape", label: "设置", tab: nil) {
-                    showSettings = true
-                }
-                menuButton("headphones", label: "听书", tab: nil) {
-                    closeMenu()
-                    showTTSBar = true
-                    tts.onParagraph = { index in followTTSParagraph(index) }
-                    tts.onChapterFinished = {
-                        pendingTTSRestart = true
-                        crossChapter(forward: true)
-                    }
-                    tts.start(text: processedBody, book: book.title,
-                              chapter: chapterTitle)
-                }
-                menuButton("arrow.triangle.2.circlepath", label: "换源",
-                           tab: nil) {
-                    closeMenu()
-                    showSwitchSource = true
-                }
-            }
         }
         .padding(16)
         .foregroundStyle(theme.foreground)
@@ -1917,6 +1900,11 @@ struct ReaderView: View {
                 }
                 .padding(.horizontal, 16).padding(.bottom, 8)
                 Form {
+                    Section("快捷设置") {
+                        tomatoPanel
+                            .listRowInsets(EdgeInsets())
+                            .listRowBackground(Color.clear)
+                    }
                     switch settingsTab {
                     case "主题":
                         Section("主题") {

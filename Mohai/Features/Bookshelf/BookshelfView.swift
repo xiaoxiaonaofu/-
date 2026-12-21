@@ -653,7 +653,7 @@ struct PopProgressProbe: UIViewControllerRepresentable {
         override func viewWillAppear(_ animated: Bool) {
             super.viewWillAppear(animated)
             guard let tc = coordinator else { setProgress(1); return }
-            setProgress(Double(tc.percentComplete))
+            setProgress(geometryProgress(tc))
             link?.invalidate()
             let l = CADisplayLink(target: self, selector: #selector(tick))
             l.preferredFramesPerSecond = 120
@@ -663,11 +663,6 @@ struct PopProgressProbe: UIViewControllerRepresentable {
                 self?.link?.invalidate(); self?.link = nil
                 // 完成→清晰(1)；取消→回糊(0)被阅读页盖住，下次侧滑从糊起
                 self?.setProgress(ctx.isCancelled ? 0 : 1)
-            }
-            tc.notifyWhenInteractionChanges { [weak self] ctx in
-                guard !ctx.isCancelled else { return }
-                // 松手决定完成：转场动画期间 displayLink 继续跟到 1
-                _ = self
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
                 guard let self, self.coordinator == nil else { return }
@@ -685,8 +680,16 @@ struct PopProgressProbe: UIViewControllerRepresentable {
             // 被 push 盖住时预置糊态，侧滑预览从糊渐清
             if coordinator != nil { setProgress(0) }
         }
-        /// 双向跟手：percentComplete 逐帧直写不钳制不取 max，
-        /// 往回拖模糊同步加深、往前拖同步变清。
+        /// v2.8 几何进度单一数据源：p = 退出页 frame.minX / 屏宽。
+        /// percentComplete 在 zoom 转场下更新迟滞/冻结，是双向失效与残留主因；
+        /// 几何位置与手指同帧，往回拖 minX 变小→模糊加深，往前拖变清。
+        private func geometryProgress(_ tc: UIViewControllerTransitionCoordinator) -> Double {
+            guard let from = tc.view(forKey: .from) else { return lastP }
+            let w = navigationController?.view.bounds.width ?? from.bounds.width
+            guard w > 0 else { return lastP }
+            return min(1, max(0, Double(from.frame.minX / w)))
+        }
+        /// 直写禁用动画事务（transaction nil 效果），不取 max 不单调。
         private func setProgress(_ p: Double) {
             if abs(p - lastP) < 0.001, p != 0, p != 1 { return }
             lastP = p
@@ -696,7 +699,7 @@ struct PopProgressProbe: UIViewControllerRepresentable {
         }
         @objc private func tick() {
             if let tc = coordinator {
-                let p = Double(tc.percentComplete)
+                let p = geometryProgress(tc)
                 setProgress(p)
                 if p >= 1 {
                     link?.invalidate(); link = nil
