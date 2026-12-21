@@ -402,12 +402,7 @@ struct BookDetailView: View {
         ScrollView {
             VStack(spacing: 20) {
                 ZStack {
-                    // 内容层：封面主色模糊背景
-                    AmbientGlow(hex: book.accentHex)   // G3 主色环境光呼吸
-                        .frame(height: 340)
-                        .blur(radius: 24)
-                        .mask(LinearGradient(colors: [.black, .clear],
-                                             startPoint: .top, endPoint: .bottom))
+                    // v3.1 封面区不再单独一块带色断层，模糊一体在全屏背景
                     BookCover(book: book, width: 140)
                         .matchedTransitionSource(id: book.id, in: zoomNamespace)
                         .padding(.top, 30)
@@ -497,7 +492,17 @@ struct BookDetailView: View {
             .frame(maxWidth: 720)  // I8 iPad/横屏限宽居中
             .frame(maxWidth: .infinity)
         }
-        .background(theme.background.ignoresSafeArea())  // v3.1 全屏铺满
+        .background {  // v3.1 模糊一体全屏：主色环境光糊满整页渐隐到主题底
+            ZStack {
+                theme.background
+                AmbientGlow(hex: book.accentHex)
+                    .blur(radius: 40)
+                    .mask(LinearGradient(
+                        colors: [.black, .black.opacity(0.55), .clear],
+                        startPoint: .top, endPoint: .bottom))
+            }
+            .ignoresSafeArea()
+        }
         .overlay(PopBlurOverlay(controller: popBlur).ignoresSafeArea())
         .background(PopProgressProbe(progress: $popProgress, blur: popBlur))
         .navigationBarBackButtonHidden(true)

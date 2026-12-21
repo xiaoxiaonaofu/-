@@ -129,7 +129,15 @@ struct ZoomEdgeOnlyLimiter: UIViewControllerRepresentable {
         func applyLimit(logFrame: Bool = false) {
             guard let nav = navigationController, isViewLoaded, view.window != nil else { return }
             if logFrame { logGestureTree(nav: nav) }
-            for gesture in nav.view.gestureRecognizers ?? []
+            // v3.1 阅读页偶发下滑退出：zoom pan 不只挂 nav.view，
+            // 还可能挂转场容器/顶层 VC view 本身。扫 nav.view +
+            // 全部直接子视图自身的手势（不深入子孙，PVC/滚动 pan 不受影响），
+            // 非 interactivePop 的 pan 一律禁用+delegate 限左边缘。
+            var hosts: [UIView] = [nav.view]
+            hosts.append(contentsOf: nav.view.subviews)
+            if let top = nav.topViewController?.view,
+               !hosts.contains(where: { $0 === top }) { hosts.append(top) }
+            for gesture in hosts.flatMap({ $0.gestureRecognizers ?? [] })
             where gesture is UIPanGestureRecognizer
                 && gesture !== nav.interactivePopGestureRecognizer {
                 // v2.3 竞态双保险：除禁用外再挂 delegate 限 x<24，
@@ -172,6 +180,11 @@ struct ZoomEdgeOnlyLimiter: UIViewControllerRepresentable {
         }
         func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
             guard let view = g.view else { return false }
+            // v3.1 下滑绝不退出：只许左边缘横向右滑
+            if let pan = g as? UIPanGestureRecognizer {
+                let v = pan.velocity(in: view)
+                if abs(v.y) > abs(v.x) { return false }
+            }
             return g.location(in: view).x < 24
         }
 
