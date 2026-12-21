@@ -69,28 +69,35 @@ struct ExploreView: View {
                     .font(.largeTitle.bold())
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
-                MohaiGlassCapsule(spacing: 10) {
-                    Button { showsBrowser = true } label: {
-                        Image(systemName: "globe")
-                            .font(.system(size: 22, weight: .regular))
-                            .frame(width: 44, height: 44)
-                            .mohaiGlass(cornerRadius: 15)
-                            .shadow(color: .black.opacity(0.06), radius: 4, y: 3)
-                    }
-                    .buttonStyle(MohaiJellyButtonStyle())
-                    .accessibilityLabel("浏览器")
-                    .accessibilityIdentifier("explore.browser")
-                    NavigationLink { SearchView() } label: {
-                        Image(systemName: "magnifyingglass")
-                            .font(.system(size: 22, weight: .regular))
-                            .frame(width: 44, height: 44)
-                            .mohaiGlass(cornerRadius: 15)
-                            .shadow(color: .black.opacity(0.06), radius: 4, y: 3)
-                    }
-                    .buttonStyle(MohaiJellyButtonStyle())
-                    .accessibilityLabel("搜索")
-                    .accessibilityIdentifier("explore.search")
+                // v2-h：空白纸面上的裸玻璃发灰发虚（真机反馈），回退实底圆角+果冻压感。
+                Button { showsBrowser = true } label: {
+                    Image(systemName: "globe")
+                        .font(.system(size: 22, weight: .regular))
+                        .foregroundStyle(ReadingTheme.ink)
+                        .frame(width: 44, height: 44)
+                        .background {
+                            RoundedRectangle(cornerRadius: 15, style: .continuous)
+                                .fill(ReadingTheme.groupedCanvas.opacity(0.75))
+                                .shadow(color: .black.opacity(0.06), radius: 4, y: 3)
+                        }
                 }
+                .buttonStyle(MohaiJellyButtonStyle())
+                .accessibilityLabel("浏览器")
+                .accessibilityIdentifier("explore.browser")
+                NavigationLink { SearchView() } label: {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 22, weight: .regular))
+                        .foregroundStyle(ReadingTheme.ink)
+                        .frame(width: 44, height: 44)
+                        .background {
+                            RoundedRectangle(cornerRadius: 15, style: .continuous)
+                                .fill(ReadingTheme.groupedCanvas.opacity(0.75))
+                                .shadow(color: .black.opacity(0.06), radius: 4, y: 3)
+                        }
+                }
+                .buttonStyle(MohaiJellyButtonStyle())
+                .accessibilityLabel("搜索")
+                .accessibilityIdentifier("explore.search")
             }
             Text("下一本好书，在这里遇见")
                 .font(.subheadline)
@@ -242,7 +249,11 @@ private struct ExploreSourceRow: View {
             ExploreSourceIcon(source: source, position: position)
                 .frame(width: 26, height: 26)
                 .frame(width: 44, height: 44)
-                .mohaiGlass(cornerRadius: 14)
+                .background {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(LinearGradient(colors: [ReadingTheme.groupedCanvas.opacity(0.65), ReadingTheme.groupedCanvas.opacity(0.9)],
+                                             startPoint: .topLeading, endPoint: .bottomTrailing))
+                }
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 Text(source.bookSourceName)

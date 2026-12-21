@@ -602,7 +602,6 @@ struct ReaderTextView: UIViewRepresentable {
             view.addGestureRecognizer(pan)
             tap.require(toFail: pan)
             pagePan = pan
-            ZoomPopCoordinator.registerReaderPan(pan)
             nextSwipe = next
             previousSwipe = previous
             selectionController.install(on: view, tap: tap) { [weak self] in
@@ -616,6 +615,12 @@ struct ReaderTextView: UIViewRepresentable {
         ) -> Bool {
             guard gestureRecognizer === readerTap || otherGestureRecognizer === readerTap else { return false }
             return !selectionController.owns(gestureRecognizer) && !selectionController.owns(otherGestureRecognizer)
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRequireFailureOf otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            (gestureRecognizer === previousSwipe || gestureRecognizer === pagePan)
+                && (otherGestureRecognizer as? UIScreenEdgePanGestureRecognizer)?.edges.contains(.left) == true
         }
 
         func updateInteractionMode(on view: UITextView, isScrollMode: Bool) {

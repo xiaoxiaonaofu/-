@@ -179,16 +179,35 @@ struct ReaderInteractivePopEnabler: UIViewControllerRepresentable {
     }
 
     final class Controller: UIViewController {
+        private weak var popGesture: UIGestureRecognizer?
+        private var previousDelegate: (any UIGestureRecognizerDelegate)?
+        private var releasedDelegate = false
+
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
             enableInteractivePopIfAvailable()
         }
 
-        // v2-1：系统 interactivePop delegate 接管已删除。
-        // 返回路径统一由 ZoomPopCoordinator 管理（单 recognizer、左缘 24pt 门控）。
-        func enableInteractivePopIfAvailable() {}
+        func enableInteractivePopIfAvailable() {
+            guard let navigationController,
+                  navigationController.viewControllers.count > 1,
+                  let gesture = navigationController.interactivePopGestureRecognizer else { return }
+            if gesture.delegate != nil {
+                previousDelegate = gesture.delegate
+                gesture.delegate = nil
+                releasedDelegate = true
+            }
+            gesture.isEnabled = true
+            popGesture = gesture
+        }
 
-        func restoreInteractivePopDelegate() {}
+        func restoreInteractivePopDelegate() {
+            guard releasedDelegate, let popGesture, popGesture.delegate == nil else { return }
+            popGesture.delegate = previousDelegate
+            previousDelegate = nil
+            releasedDelegate = false
+        }
+
     }
 }
 
@@ -478,7 +497,7 @@ enum ReaderChromePalette {
 }
 
 struct ReaderTactileButtonStyle: ButtonStyle {
-    // v2-g：改果冻芯（squash+双段 spring），阅读页/EPUB/菜单 25 处按钮统一 Q 弹。
+    // v2-i：果冻芯回加（纯 transform，无转场/玻璃风险），阅读页/EPUB/菜单按钮统一 Q 弹。
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .modifier(MohaiJellyPress(isPressed: configuration.isPressed))
@@ -489,66 +508,50 @@ struct ReaderFrostedChromeBackground: View {
     let isNight: Bool
     let isEInk: Bool
     var cornerRadius: CGFloat = 0
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
-        let rounded = cornerRadius > 0
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        ZStack {
-            if isEInk || reduceTransparency {
-                // 墨水屏 / 降低透明度：不透明实底保可读
-                if rounded {
-                    shape.fill(Color(uiColor: .systemBackground))
-                } else {
-                    Rectangle().fill(Color(uiColor: .systemBackground))
-                }
-            } else if #available(iOS 26.0, *) {
-                // 系统液态玻璃：真折射 lensing，自动随日夜 colorScheme 出暗色变体
-                if rounded {
-                    shape.fill(.clear).glassEffect(.regular, in: shape)
-                } else {
-                    Rectangle().fill(.clear).glassEffect(.regular, in: .rect)
-                }
+        if cornerRadius > 0 {
+            let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            if isEInk {
+                shape
+                    .fill(Color(uiColor: .systemBackground))
+                    .overlay {
+                        shape.strokeBorder(Color.primary.opacity(0.24), lineWidth: 0.75)
+                    }
             } else {
-                // iOS 15–25：ultraThinMaterial + 日夜 tint，高光描边模拟折射感
-                if rounded {
+                ZStack {
                     shape.fill(.ultraThinMaterial)
                     shape.fill(isNight ? ReaderChromePalette.nightChromeTint : ReaderChromePalette.lightChromeTint)
-                } else {
-                    Rectangle().fill(.ultraThinMaterial)
-                    Rectangle().fill(isNight ? ReaderChromePalette.nightChromeTint : ReaderChromePalette.lightChromeTint)
                 }
+                .overlay {
+                    shape.strokeBorder(
+                        LinearGradient(
+                            colors: isNight
+                                ? [Color.white.opacity(0.18), Color.white.opacity(0.05)]
+                                : [Color.white.opacity(0.82), Color.black.opacity(0.08)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: 0.75
+                    )
+                }
+                .shadow(
+                    color: Color.black.opacity(isNight ? 0.48 : 0.10),
+                    radius: 22,
+                    x: 0,
+                    y: 8
+                )
             }
-            if !isEInk && !reduceTransparency {
-                let edge = LinearGradient(
-                    colors: isNight
-                        ? [.white.opacity(0.30), .white.opacity(0.06), .white.opacity(0.16)]
-                        : [.white.opacity(0.85), .white.opacity(0.10), .black.opacity(0.10)],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
-                let specular = LinearGradient(
-                    colors: [.white.opacity(isNight ? 0.10 : 0.20), .clear],
-                    startPoint: .top,
-                    endPoint: .center
-                )
-                if rounded {
-                    shape.strokeBorder(edge, lineWidth: 0.8)
-                    shape.fill(specular)
-                } else {
-                    Rectangle().strokeBorder(edge, lineWidth: 0.8)
-                    Rectangle().fill(specular)
+        } else {
+            if isEInk {
+                Color(uiColor: .systemBackground)
+            } else {
+                ZStack {
+                    Rectangle().fill(.ultraThinMaterial)
+                    isNight ? ReaderChromePalette.nightChromeTint : ReaderChromePalette.lightChromeTint
                 }
-            } else if rounded {
-                shape.strokeBorder(Color.primary.opacity(0.24), lineWidth: 0.75)
             }
         }
-        .shadow(
-            color: rounded ? Color.black.opacity(isNight ? 0.40 : 0.10) : Color.clear,
-            radius: rounded ? 22 : 0,
-            x: 0,
-            y: rounded ? 8 : 0
-        )
     }
 }
 

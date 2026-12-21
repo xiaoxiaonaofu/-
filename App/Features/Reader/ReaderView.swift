@@ -343,13 +343,13 @@ struct ReaderView: View {
                         Button { returnPoint = nil } label: { Image(systemName: "xmark") }
                             .accessibilityLabel("关闭返回提示")
                     }
-                    .font(.footnote).padding(10).background(.clear).mohaiGlass(cornerRadius: 999).padding()
+                    .font(.footnote).padding(10).background(.regularMaterial, in: Capsule()).padding()
                 }
             }
             .overlay(alignment: .top) {
                 if usesCloudProgress, cloud.conflict != nil, activeSheet == nil, !showsReaderMenu, textSelection == nil {
                     Button("查看云端阅读位置") { activeSheet = .cloudProgress }
-                        .font(.footnote).padding(10).background(.clear).mohaiGlass(cornerRadius: 999)
+                        .font(.footnote).padding(10).background(.regularMaterial, in: Capsule())
                 }
             }
             .background { readerLoadingTasks.readerStageBoundary() }
@@ -366,7 +366,6 @@ struct ReaderView: View {
     private var readerStagedCanvas: some View {
         readerCanvas
             .readerStageBoundary()
-            .interactiveZoomPopEligible()
             .modifier(ReaderSystemChromeStage(
                 colorScheme: palette.linked ? nil : (isNightChrome ? .dark : .light),
                 hidesStatusBar: hideStatusBar,
@@ -1569,7 +1568,7 @@ struct ReaderView: View {
             .padding(.top, isHeader ? headerPaddingTop : footerPaddingTop)
             .padding(.bottom, isHeader ? headerPaddingBottom : footerPaddingBottom)
             .overlay(alignment: isHeader ? .bottom : .top) {
-                // v2-1：页脚横线移除（只保留页眉可选分隔线）。
+                // v2-i：页脚横线移除（只保留页眉可选分隔线），纯条件改动无转场风险。
                 if isHeader, showHeaderLine {
                     Divider().overlay(foregroundColor.opacity(0.35))
                 }
@@ -1741,12 +1740,9 @@ struct ReaderView: View {
                 )
         }
         .overlay(alignment: .bottom) {
-            // v2-2：玻璃边缘高光取代硬 hairline；仅墨水屏保留实线分界
-            if isEInkChrome {
-                Rectangle()
-                    .fill(Color.primary.opacity(0.2))
-                    .frame(height: 0.5)
-            }
+            Rectangle()
+                .fill(isEInkChrome ? Color.primary.opacity(0.2) : ReaderChromePalette.hairline)
+                .frame(height: 0.5)
         }
     }
 

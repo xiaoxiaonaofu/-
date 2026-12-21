@@ -110,7 +110,7 @@ final class ZoomPopCoordinator: NSObject, UIGestureRecognizerDelegate {
     private func beginTransition() {
         guard let nav, nav.viewControllers.count > 1,
               let top = nav.topViewController?.view else { return }
-        guard let below = nav.viewControllers[nav.viewControllers.count - 2].view else { return }
+        let below = nav.viewControllers[nav.viewControllers.count - 2].view
         outgoing = top
         destination = below
         if below.superview !== nav.view {
@@ -244,7 +244,10 @@ private struct ZoomPopProbe: UIViewControllerRepresentable {
 
 extension View {
     /// 详情页 / 阅读页共用：标记资格并安装单一 zoom 返回模块。
+    /// v2-h 暂关：真机"点书卡死闪退"疑似根因＝本模块向 SwiftUI 导航栈手动插/拔视图
+    /// （beginTransition 插 below、cleanup 拔 destination）与系统转场冲突。
+    /// 关闭后系统侧滑返回自动恢复；模块保留待快照法重做后再启用。
     func interactiveZoomPopEligible() -> some View {
-        background(ZoomPopProbe().allowsHitTesting(false))
+        self
     }
 }

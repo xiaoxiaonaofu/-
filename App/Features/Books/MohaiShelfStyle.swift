@@ -89,10 +89,12 @@ struct MohaiGlassSurface: ViewModifier {
         if reduceTransparency {
             content.background(shape.fill(Color(uiColor: .secondarySystemBackground)))
         } else if #available(iOS 26.0, *) {
+            // v2-h：无 tint 时补日夜 scrim，避免空白纸面上裸玻璃发灰发虚。
+            let effectiveTint = tint ?? (scheme == .dark ? Color.black.opacity(0.30) : Color.white.opacity(0.45))
             content.background(
                 shape.fill(.clear)
-                    .glassEffect(interactive ? .regular.tint(tint ?? .clear).interactive()
-                                             : .regular.tint(tint ?? .clear),
+                    .glassEffect(interactive ? .regular.tint(effectiveTint).interactive()
+                                             : .regular.tint(effectiveTint),
                                  in: shape)
             )
         } else {
