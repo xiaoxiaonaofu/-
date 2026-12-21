@@ -26,10 +26,28 @@ func launchLog(_ message: String, reset: Bool = false) {
     }
 }
 
+/// v3.3 完整日志：Documents/mohai.log 追加，崩溃/手势/帧率/翻页落盘。
+enum AppLog {
+    static var url: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("mohai.log")
+    }
+    static func write(_ msg: String) {
+        let line = "\(Date().formatted(.iso8601)) \(msg)\n"
+        if let h = try? FileHandle(forWritingTo: url) {
+            h.seekToEndOfFile(); h.write(Data(line.utf8)); try? h.close()
+        } else { try? line.write(to: url, atomically: true, encoding: .utf8) }
+    }
+    static func installCrashHandler() {
+        NSSetUncaughtExceptionHandler { e in
+            AppLog.write("CRASH \(e.name.rawValue) \(e.reason ?? "") \(e.callStackSymbols.joined(separator: " | "))")
+        }
+    }
+}
 @main
 struct MohaiApp: App {
     let container: ModelContainer = {
-        launchLog("v=\(Bundle.main.infoDictionary?["CFBundleVersion"] ?? "?")",
+        AppLog.installCrashHandler(); AppLog.write("launch"); launchLog("v=\(Bundle.main.infoDictionary?["CFBundleVersion"] ?? "?")",
                   reset: true)
         let schema = MohaiSchema.schema
         do {

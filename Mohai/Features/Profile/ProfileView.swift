@@ -67,6 +67,9 @@ struct ProfileView: View {
                 }
 
                 Section("数据") {
+                ShareLink(item: AppLog.url) {
+                    Label("导出日志", systemImage: "doc.text")
+                }
                     NavigationLink {
                         CloudSyncView()
                     } label: {
