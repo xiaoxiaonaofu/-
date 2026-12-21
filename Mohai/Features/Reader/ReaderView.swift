@@ -1445,149 +1445,6 @@ struct ReaderView: View {
         .animation(Motion.standard, value: menuTab)
     }
 
-    /// 番茄式快捷面板：只在设置页出现，与菜单/设置共用同一批 @AppStorage 绑定（单一数据源，不另存状态）。
-    private var tomatoPanel: some View {
-        VStack(spacing: 14) {
-            // 亮度 + 护眼
-            HStack(spacing: 10) {
-                Text("亮度").font(.subheadline).frame(width: 36, alignment: .leading)
-                Slider(value: brightnessBinding, in: 0.05...1)
-                Button {
-                    warmLight.toggle()
-                } label: {
-                    HStack(spacing: 2) {
-                        Text("护眼").font(.subheadline)
-                        Image(systemName: warmLight ? "eye.fill" : "eye.slash")
-                            .font(.caption)
-                    }
-                    .foregroundStyle(warmLight ? Color.accentColor : theme.foreground)
-                }
-                .buttonStyle(PressableButtonStyle())
-            }
-            HStack(spacing: 10) {
-                Text("").frame(width: 36)
-                Button {
-                    brightness = 1
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: brightness >= 0.999 ? "checkmark.circle.fill" : "circle")
-                        Text("跟随系统亮度（100%）").font(.subheadline)
-                    }
-                    .foregroundStyle(brightness >= 0.999 ? Color.accentColor : theme.foreground)
-                }.buttonStyle(PressableButtonStyle())
-                Spacer(minLength: 0)
-            }
-            // 字号 A- 数值 A+ 字体
-            HStack(spacing: 10) {
-                Text("字号").font(.subheadline).frame(width: 36, alignment: .leading)
-                Button {
-                    fontSize = max(14, fontSize - 0.5)
-                    commitTypographyRepaginate()
-                } label: {
-                    Text("A-").font(.body)
-                        .frame(maxWidth: .infinity, minHeight: 38)
-                        .background(Capsule().fill(Color.primary.opacity(0.07)))
-                }.buttonStyle(PressableButtonStyle())
-                Text("\(Int(fontSize))").monospacedDigit().frame(width: 26)
-                Button {
-                    fontSize = min(30, fontSize + 0.5)
-                    commitTypographyRepaginate()
-                } label: {
-                    Text("A+").font(.body)
-                        .frame(maxWidth: .infinity, minHeight: 38)
-                        .background(Capsule().fill(Color.primary.opacity(0.07)))
-                }.buttonStyle(PressableButtonStyle())
-                Button { settingsTab = "排版" } label: {
-                    HStack(spacing: 2) {
-                        Text(customFontName.isEmpty ? "系统字体" : "字体")
-                            .font(.subheadline).lineLimit(1)
-                        Image(systemName: "chevron.right").font(.caption2)
-                    }
-                    .padding(.horizontal, 10).frame(minHeight: 38)
-                    .background(Capsule().fill(Color.primary.opacity(0.07)))
-                }.buttonStyle(PressableButtonStyle())
-            }
-            // 颜色（主题圆点）
-            HStack(spacing: 10) {
-                Text("颜色").font(.subheadline).frame(width: 36, alignment: .leading)
-                ForEach(ReadingTheme.all) { item in
-                    Button {
-                        withAnimation(Motion.standard) { themeId = item.id }
-                    } label: {
-                        Circle().fill(item.background)
-                            .frame(width: 34, height: 34)
-                            .overlay(Circle().strokeBorder(
-                                themeId == item.id ? Color.accentColor
-                                    : Color.primary.opacity(0.25),
-                                lineWidth: themeId == item.id ? 2 : 1))
-                    }.buttonStyle(PressableButtonStyle())
-                }
-                Spacer(minLength: 0)
-            }
-            // 背景（主题色块）
-            HStack(spacing: 10) {
-                Text("背景").font(.subheadline).frame(width: 36, alignment: .leading)
-                ForEach(ReadingTheme.all) { item in
-                    Button {
-                        withAnimation(Motion.standard) { themeId = item.id }
-                    } label: {
-                        RoundedRectangle(cornerRadius: 8)
-                            .fill(item.background)
-                            .frame(width: 44, height: 30)
-                            .overlay {
-                                Text(item.name).font(.caption2)
-                                    .foregroundStyle(item.foreground)
-                            }
-                            .overlay(RoundedRectangle(cornerRadius: 8)
-                                .strokeBorder(
-                                    themeId == item.id ? Color.accentColor
-                                        : Color.primary.opacity(0.2),
-                                    lineWidth: themeId == item.id ? 2 : 1))
-                    }.buttonStyle(PressableButtonStyle())
-                }
-                Spacer(minLength: 0)
-            }
-            // 翻页方式胶囊（仿真/覆盖/平移/淡入/上下）
-            HStack(spacing: 10) {
-                Text("翻页").font(.subheadline).frame(width: 36, alignment: .leading)
-                PageModeSegmented(pageMode: $pageMode, isDark: isDark)
-            }
-            // 其他：间距设置 / 更多
-            HStack(spacing: 10) {
-                Text("其他").font(.subheadline).frame(width: 36, alignment: .leading)
-                Button { settingsTab = "排版" } label: {
-                    Text("间距设置").font(.subheadline)
-                        .frame(maxWidth: .infinity, minHeight: 38)
-                        .background(Capsule().fill(Color.primary.opacity(0.07)))
-                }.buttonStyle(PressableButtonStyle())
-                Button { settingsTab = "翻页" } label: {
-                    HStack(spacing: 2) {
-                        Text("更多").font(.subheadline)
-                        Image(systemName: "chevron.right").font(.caption2)
-                    }
-                    .padding(.horizontal, 12).frame(minHeight: 38)
-                    .background(Capsule().fill(Color.primary.opacity(0.07)))
-                }.buttonStyle(PressableButtonStyle())
-            }
-            // 自动阅读
-            Button {
-                autoScroll.toggle()
-            } label: {
-                HStack(spacing: 4) {
-                    Text(autoScroll ? "关闭自动阅读" : "开启自动阅读")
-                        .font(.subheadline)
-                    Image(systemName: autoScroll ? "pause.fill" : "play.fill")
-                        .font(.caption)
-                }
-                .foregroundStyle(autoScroll ? Color.accentColor : theme.foreground)
-                .frame(maxWidth: .infinity, minHeight: 36)
-                .contentShape(Rectangle())
-            }.buttonStyle(PressableButtonStyle())
-        }
-        .padding(16)
-        .foregroundStyle(theme.foreground)
-    }
-
     /// 菜单条纯内容（不含容器），玻璃由 glassMenu 统一提供以便形变融合。
     private func updateTTSHighlight() {
         guard showTTSBar,
@@ -1804,6 +1661,18 @@ struct ReaderView: View {
                     .firstIndex(of: label) ?? 0) * 0.03), value: showMenu)
     }
 
+    /// v2.9 字号/行距步进按钮（同观感胶囊）。
+    private func stepButton(_ label: String,
+                            action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(label).font(.body)
+                .frame(maxWidth: .infinity, minHeight: 38)
+                .background(Capsule().fill(Color.primary.opacity(0.07)))
+                .contentShape(Capsule())
+        }
+        .buttonStyle(PressableButtonStyle())
+    }
+
     @ViewBuilder
     private func expandedPanel(_ tab: String) -> some View {
         VStack(spacing: 12) {
@@ -1815,24 +1684,38 @@ struct ReaderView: View {
                     Image(systemName: "sun.max.fill")
                 }
             case "font":
-                // v2.9 亮度行放字号上方
+                // v2.9 亮度行放字号上方，护眼夹在亮度行右侧（无跟随系统行）
                 HStack(spacing: 12) {
                     Image(systemName: "sun.min")
                     Slider(value: brightnessBinding, in: 0.05...1)
                     Image(systemName: "sun.max.fill")
+                    Button {
+                        warmLight.toggle()
+                    } label: {
+                        HStack(spacing: 2) {
+                            Text("护眼").font(.subheadline)
+                            Image(systemName: warmLight ? "eye.fill" : "eye.slash")
+                                .font(.caption)
+                        }
+                        .foregroundStyle(warmLight ? Color.accentColor : theme.foreground)
+                    }
+                    .buttonStyle(PressableButtonStyle())
                 }
+                // v2.9 字号 A-/A+ 按钮（替换拖动滑杆）
                 HStack(spacing: 12) {
-                    Text("A").font(.caption)
-                    Slider(value: $fontSize, in: 14...30, step: 0.5, onEditingChanged: sliderEditingChanged)
-                    Text("A").font(.title3)
+                    Text("字号").font(.caption)
+                    stepButton("A-") { fontSize = max(14, fontSize - 0.5) }
                     Text("\(Int(fontSize))").font(.caption).monospacedDigit()
                         .frame(width: 28)
+                    stepButton("A+") { fontSize = min(30, fontSize + 0.5) }
                 }
+                // v2.9 行距同样按钮调节、同观感
                 HStack(spacing: 12) {
                     Text("行距").font(.caption)
-                    Slider(value: $lineSpacing, in: 1.3...2.2, step: 0.05, onEditingChanged: sliderEditingChanged)
+                    stepButton("-") { lineSpacing = max(1.3, lineSpacing - 0.05) }
                     Text(String(format: "%.2f", lineSpacing))
-                        .font(.caption).monospacedDigit().frame(width: 36)
+                        .font(.caption).monospacedDigit().frame(width: 40)
+                    stepButton("+") { lineSpacing = min(2.2, lineSpacing + 0.05) }
                 }
                 HStack(spacing: 8) {
                     Text("缩进").font(.caption)
@@ -1963,6 +1846,7 @@ struct ReaderView: View {
                         body: "墨海翻波，字里行间都是江湖。The quick brown fox jumps over the lazy dog。\n第二段接着读，段距与缩进都跟着设置走。",
                         foreground: UIColor(theme.foreground)))
                     .frame(height: 104)
+                    .id("\(customFontName)-\(fontSize)-\(lineSpacing)-\(themeId)")
                     .padding(.horizontal, 16)
                     .padding(.vertical, 8)
                     .background(theme.background)
@@ -1980,12 +1864,8 @@ struct ReaderView: View {
                           systemImage: "text.badge.checkmark")
                 }
                 .padding(.horizontal, 16).padding(.bottom, 8)
+                ScrollViewReader { proxy in
                 Form {
-                    Section("快捷设置") {
-                        tomatoPanel
-                            .listRowInsets(EdgeInsets())
-                            .listRowBackground(Color.clear)
-                    }
                     Section("功能") {
                         Button { showSettings = false; DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { showTOC = true } } label: {
                             Label("目录", systemImage: "list.bullet")
@@ -2012,6 +1892,7 @@ struct ReaderView: View {
                     switch settingsTab {
                     case "主题":
                         Section("主题") {
+                            EmptyView().id("sec-主题")
                             Button {
                                 withAnimation(Motion.standard) {
                                     themeId = ReadingTheme.autoId
@@ -2082,6 +1963,7 @@ struct ReaderView: View {
                         }
                     case "翻页":
                         Section("阅读方式") {
+                            EmptyView().id("sec-翻页")
                             Picker("阅读方式", selection: $pageMode) {
                                 Label("仿真翻页", systemImage: "book.pages").tag("curl")
                                 Label("覆盖翻页", systemImage: "rectangle.on.rectangle").tag("cover")
@@ -2096,6 +1978,7 @@ struct ReaderView: View {
                         }
                     default:
                         Section("状态条位置") {
+                            EmptyView().id("sec-排版")
                             Toggle("阅读状态栏（章节 / 页码 / 时间 / 电量）",
                                    isOn: $showReaderHUD)
                                                         Toggle("暖光护眼（暖色滤镜）", isOn: $warmLight)
@@ -2228,6 +2111,15 @@ struct ReaderView: View {
                             .pickerStyle(.segmented)
                         }
                     }
+                }
+                .onChange(of: settingsTab) { _, tab in
+                    // v2.9 标签跳对应设置区
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                        withAnimation(Motion.standard) {
+                            proxy.scrollTo("sec-\(tab)", anchor: .top)
+                        }
+                    }
+                }
                 }
             }
             .navigationTitle("阅读设置")
