@@ -660,7 +660,7 @@ struct PopProgressProbe: UIViewControllerRepresentable {
     }
     final class Probe: UIViewController {
         var owner: PopProgressProbe
-        private var link: CADisplayLink?
+        nonisolated(unsafe) private var link: CADisplayLink?
         private var lastP: Double = 1
         init(owner: PopProgressProbe) { self.owner = owner; super.init(nibName: nil, bundle: nil) }
         required init?(coder: NSCoder) { fatalError() }
