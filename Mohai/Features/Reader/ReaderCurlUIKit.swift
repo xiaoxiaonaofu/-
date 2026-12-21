@@ -63,6 +63,13 @@ struct CurlPageView: UIViewControllerRepresentable {
         if let parent = pvc.parent {
             pvc.view.frame = parent.view.bounds
         }
+        // v2.3 偶发划不动：PVC 自带 pan 若被系统/限制器误禁，update 时恢复；
+        // tap 保持禁用防双翻。当前页 alpha 强制 1 防整页灰字残留。
+        for g in pvc.gestureRecognizers where g is UIPanGestureRecognizer {
+            if !g.isEnabled { g.isEnabled = true }
+        }
+        pvc.view.alpha = 1
+        pvc.view.tintAdjustmentMode = .normal
         c.sync()
     }
 
@@ -136,6 +143,8 @@ struct CurlPageView: UIViewControllerRepresentable {
             h.view.backgroundColor = UIColor(owner.background)
             h.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             h.view.insetsLayoutMarginsFromSafeArea = false
+            h.view.alpha = 1
+            h.view.tintAdjustmentMode = .normal
             if let pvc { h.view.frame = pvc.view.bounds }
             hostCache[index] = h
             // 只留当前页 ±2，防整章 hosting 常驻。
@@ -267,12 +276,26 @@ struct CurlPageView: UIViewControllerRepresentable {
         }
 
         /// 锁必须带超时：动画 completion 丢失时强制解锁，不卡死。
+        /// v2.3 手拖转场：手指还在拖（pan began/changed）时只续期不解锁，
+        /// 旧版 1.2s 中途解锁会在 PVC 卷角中 setViewControllers，
+        /// 造成划不动/阴影残留整页灰字。
         private func armWatchdog() {
             watchdog?.cancel()
             watchdog = Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .seconds(1.2))
                 guard let self, !Task.isCancelled, self.animating else { return }
+                if self.gestureTransition,
+                   let pvc = self.pvc,
+                   pvc.gestureRecognizers.contains(where: {
+                       $0 is UIPanGestureRecognizer
+                           && ($0.state == .began || $0.state == .changed)
+                   }) {
+                    self.armWatchdog()
+                    return
+                }
                 self.animating = false
+                self.flipOverlay?.removeFromSuperview()
+                self.flipOverlay = nil
                 if let actual = self.pvc?.viewControllers?.first as? PageHost {
                     self.currentIndex = actual.index
                 }
@@ -299,8 +322,115 @@ struct CurlPageView: UIViewControllerRepresentable {
             let location = gesture.location(in: view)
             if location.x < 24 { return }   // 左边缘留给系统返回
             let third = view.bounds.width / 3
-            owner.onEdgeTap?(location.x < third ? -1
-                             : (location.x > third * 2 ? 1 : 0))
+            let delta = location.x < third ? -1
+                : (location.x > third * 2 ? 1 : 0)
+            guard delta != 0 else { owner.onEdgeTap?(0); return }
+            // 九宫格：上/中/下决定卷角起点行（-1 上 / 0 中 / 1 下）
+            let rowThird = view.bounds.height / 3
+            let row = location.y < rowThird ? -1
+                : (location.y > rowThird * 2 ? 1 : 0)
+            // 章内单击走九宫格自定义卷角；边界/动画中走原通道（跨章/排队）
+            let target = currentIndex + delta
+            if !animating, owner.pages.indices.contains(target),
+               customFlip(delta: delta, row: row, target: target) {
+                return
+            }
+            owner.onEdgeTap?(delta)
+        }
+
+
+        // MARK: 九宫格单击卷角（近似实现，诚实披露）
+        /// PVC pageCurl 不支持指定卷角起点（无公开 API）。
+        /// 近似：页面快照绕书脊（左边缘）做带透视的 rotateY 翻转，
+        /// anchorPoint.y 按九宫格行取 0/0.5/1，上下行附加 rotationZ 倾斜，
+        /// 视觉上从所点角/中间起翻；手拖仍是 PVC 原生真卷角。
+        private var flipOverlay: UIImageView?
+        private func snapshot(_ host: PageHost) -> UIImage? {
+            guard let pvc else { return nil }
+            host.view.frame = pvc.view.bounds
+            host.view.alpha = 1
+            // 未挂载的 hosting 直接 drawHierarchy 可能空白：临时入层级渲染
+            let wasInHierarchy = host.view.superview != nil
+            if !wasInHierarchy { pvc.view.addSubview(host.view) }
+            host.view.layoutIfNeeded()
+            defer { if !wasInHierarchy { host.view.removeFromSuperview() } }
+            let renderer = UIGraphicsImageRenderer(bounds: pvc.view.bounds)
+            return renderer.image { _ in
+                host.view.drawHierarchy(in: pvc.view.bounds,
+                                        afterScreenUpdates: true)
+            }
+        }
+        private func customFlip(delta: Int, row: Int, target: Int) -> Bool {
+            guard let pvc, let targetHost = host(target) else { return false }
+            // +1 翻走当前页快照；-1 上一页快照从书脊翻入覆盖当前页
+            let snapHost = delta > 0
+                ? (pvc.viewControllers?.first as? PageHost) : targetHost
+            guard let snapHost, let image = snapshot(snapHost) else { return false }
+            let overlay = UIImageView(image: image)
+            overlay.frame = pvc.view.bounds
+            overlay.isUserInteractionEnabled = false
+            overlay.backgroundColor = UIColor(owner.background)
+            let anchorY: CGFloat = row < 0 ? 0 : (row > 0 ? 1 : 0.5)
+            overlay.layer.anchorPoint = CGPoint(x: 0, y: anchorY)
+            overlay.layer.position = CGPoint(x: 0,
+                                             y: pvc.view.bounds.height * anchorY)
+            // 阴影渐变模拟卷角明暗
+            let shade = CAGradientLayer()
+            shade.frame = overlay.bounds
+            shade.colors = [UIColor.black.withAlphaComponent(0.28).cgColor,
+                            UIColor.clear.cgColor]
+            shade.startPoint = CGPoint(x: 1, y: 0.5)
+            shade.endPoint = CGPoint(x: 0, y: 0.5)
+            shade.opacity = delta > 0 ? 0 : 1
+            overlay.layer.addSublayer(shade)
+            pvc.view.addSubview(overlay)
+            flipOverlay = overlay
+            animating = true
+            armWatchdog()
+            let from = currentIndex
+            currentIndex = target
+            owner.pageIndex = target
+            if delta > 0 {
+                targetHost.view.frame = pvc.view.bounds
+                pvc.setViewControllers([targetHost], direction: .forward,
+                                       animated: false)
+            }
+            func transform(_ angle: CGFloat, _ tilt: CGFloat) -> CATransform3D {
+                var t = CATransform3DIdentity
+                t.m34 = -1.0 / 900.0
+                t = CATransform3DRotate(t, angle, 0, 1, 0)
+                t = CATransform3DRotate(t, tilt, 0, 0, 1)
+                return t
+            }
+            let tilt = CGFloat(row) * 0.07
+            let start = delta > 0 ? transform(0, 0) : transform(-1.45, -tilt)
+            let end = delta > 0 ? transform(-1.45, tilt) : transform(0, 0)
+            overlay.layer.transform = start
+            CATransaction.begin()
+            CATransaction.setAnimationDuration(0.45)
+            CATransaction.setAnimationTimingFunction(
+                CAMediaTimingFunction(name: .easeOut))
+            CATransaction.setCompletionBlock { [weak self] in
+                Task { @MainActor in
+                    guard let self else { return }
+                    if delta < 0 {
+                        targetHost.view.frame = pvc.view.bounds
+                        self.pvc?.setViewControllers(
+                            [targetHost], direction: .reverse, animated: false)
+                    }
+                    overlay.removeFromSuperview()
+                    if self.flipOverlay === overlay { self.flipOverlay = nil }
+                    self.animating = false
+                    self.watchdog?.cancel()
+                    _ = from
+                    self.drainPending()
+                }
+            }
+            overlay.layer.transform = end
+            shade.opacity = delta > 0 ? 1 : 0
+            CATransaction.commit()
+            readerLog("nineGridFlip delta=\(delta) row=\(row) target=\(target)")
+            return true
         }
 
         func gestureRecognizer(
@@ -329,6 +459,7 @@ struct CurlPageView: UIViewControllerRepresentable {
         func pageViewController(
             _ pvc: UIPageViewController, willTransitionTo pending: [UIViewController]) {
             animating = true
+            gestureTransition = true
             armWatchdog()
         }
 
@@ -340,7 +471,12 @@ struct CurlPageView: UIViewControllerRepresentable {
             watchdog?.cancel()
             // 无论完成还是取消，都以 PVC 实际显示页对齐两边，
             // 防取消后 currentIndex/pageIndex 与实际页脱节、之后翻不动。
+            for g in pvc.gestureRecognizers where g is UIPanGestureRecognizer {
+                if !g.isEnabled { g.isEnabled = true }
+            }
             if let h = pvc.viewControllers?.first as? PageHost {
+                h.view.alpha = 1
+                h.view.tintAdjustmentMode = .normal
                 currentIndex = h.index
                 if owner.pageIndex != h.index, pendingTarget == nil, !pendingReset {
                     owner.pageIndex = h.index

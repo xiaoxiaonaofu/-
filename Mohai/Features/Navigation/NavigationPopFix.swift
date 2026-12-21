@@ -9,6 +9,7 @@ import ObjectiveC
 /// 用的就是别人的栈深。
 final class PopDelegate: NSObject, UIGestureRecognizerDelegate {
     weak var nav: UINavigationController?
+    private var lastTouchX: CGFloat = .greatestFiniteMagnitude
 
     private nonisolated(unsafe) static var associationKey: UInt8 = 0
 
@@ -27,12 +28,15 @@ final class PopDelegate: NSObject, UIGestureRecognizerDelegate {
     }
 
     func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
-        (nav?.viewControllers.count ?? 0) > 1
+        // v2.3 双保险：shouldReceive 已限 x<24，shouldBegin 再验触摸起点，
+        // 防 delegate 被系统换掉/竞态时非边缘右滑误退出阅读。
+        (nav?.viewControllers.count ?? 0) > 1 && lastTouchX < 24
     }
     func gestureRecognizer(_ g: UIGestureRecognizer,
                            shouldReceive touch: UITouch) -> Bool {
         guard let view = g.view else { return false }
-        return touch.location(in: view).x < 24
+        lastTouchX = touch.location(in: view).x
+        return lastTouchX < 24
     }
 }
 
@@ -40,7 +44,7 @@ struct NavigationPopFix: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> UIViewController { Probe() }
     func updateUIViewController(_ vc: UIViewController, context: Context) {}
 
-    final class Probe: UIViewController {
+    final class Probe: UIViewController, UIGestureRecognizerDelegate {
         override func didMove(toParent parent: UIViewController?) {
             super.didMove(toParent: parent); apply()
         }
@@ -84,7 +88,7 @@ struct ZoomEdgeOnlyLimiter: UIViewControllerRepresentable {
         (vc as? Probe)?.applyLimit()
     }
 
-    final class Probe: UIViewController {
+    final class Probe: UIViewController, UIGestureRecognizerDelegate {
         private var disabledGestures: [UIGestureRecognizer] = []
         private var timer: Timer?
         private var logFrames = 0
@@ -128,6 +132,10 @@ struct ZoomEdgeOnlyLimiter: UIViewControllerRepresentable {
             for gesture in nav.view.gestureRecognizers ?? []
             where gesture is UIPanGestureRecognizer
                 && gesture !== nav.interactivePopGestureRecognizer {
+                // v2.3 竞态双保险：除禁用外再挂 delegate 限 x<24，
+                // 系统在两次定时检查间重新启用 zoom pan 时，
+                // 非边缘右滑仍被 shouldReceive 挡下，不误退出。
+                if gesture.delegate !== self { gesture.delegate = self }
                 if gesture.isEnabled {
                     gesture.isEnabled = false
                     if !disabledGestures.contains(where: { $0 === gesture }) {
@@ -157,8 +165,21 @@ struct ZoomEdgeOnlyLimiter: UIViewControllerRepresentable {
             readerLog("navGestureTree[\(logFrames)]=" + entries.joined(separator: ","))
         }
 
+        func gestureRecognizer(_ g: UIGestureRecognizer,
+                               shouldReceive touch: UITouch) -> Bool {
+            guard let view = g.view else { return false }
+            return touch.location(in: view).x < 24
+        }
+        func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+            guard let view = g.view else { return false }
+            return g.location(in: view).x < 24
+        }
+
         private func restoreGestures() {
-            for gesture in disabledGestures { gesture.isEnabled = true }
+            for gesture in disabledGestures {
+                gesture.isEnabled = true
+                if gesture.delegate === self { gesture.delegate = nil }
+            }
             disabledGestures.removeAll()
         }
     }

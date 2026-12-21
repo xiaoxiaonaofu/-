@@ -141,6 +141,8 @@ struct ReaderTextView: UIViewRepresentable {
         view.setContentHuggingPriority(.defaultLow, for: .vertical)
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         view.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
+        view.alpha = 1
+        view.tintAdjustmentMode = .normal
         view.isEditable = false
         view.isSelectable = true
         view.backgroundColor = .clear
@@ -172,6 +174,9 @@ struct ReaderTextView: UIViewRepresentable {
     }
 
     func updateUIView(_ view: UITextView, context: Context) {
+        // v2.3 整页灰字防线：alpha/tint 任何残留都强制恢复
+        if view.alpha != 1 { view.alpha = 1 }
+        if view.tintAdjustmentMode != .normal { view.tintAdjustmentMode = .normal }
         view.isScrollEnabled = scrollable
         view.bounces = scrollable
         if !scrollable {

@@ -142,7 +142,7 @@ struct AboutView: View {
                     .font(.body)
                     .foregroundStyle(.secondary)
                 Text("版本 \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0") · 构建 \(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1")")
-                Text("v2.2 更新：修复章首单击回退到上章末尾没有翻页效果，跨章改为卷角动画过渡（前进落下章首版同样有动画）。")
+                Text("v2.3 更新：修复偶发手滑划不动、右滑误退出阅读、整页字体变灰；单击翻页按九宫格上/中/下从对应角/中间起翻。")
                     .font(.caption).foregroundStyle(.secondary)
                     .font(.caption)
                     .foregroundStyle(.tertiary)
