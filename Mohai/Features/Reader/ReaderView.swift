@@ -333,6 +333,7 @@ struct ReaderView: View {
         .toolbarBackground(.hidden, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
         .statusBarHidden(statusBarHiddenState)
+        .persistentSystemOverlays(.hidden)  // v2.4 阅读页隐藏底部系统横条
         .preferredColorScheme(themeId == ReadingTheme.autoId ? nil : (theme.isDark ? .dark : .light))
         .sheet(isPresented: $showTOC) { tocSheet }
         .sheet(isPresented: $showSettings) { settingsSheet }

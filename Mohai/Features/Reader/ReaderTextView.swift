@@ -131,6 +131,8 @@ struct ReaderTextView: UIViewRepresentable {
         _ = view.layoutManager   // 强制 TextKit 1，与分页器 NSLayoutManager 一致
         // v2.0 单效果：分页单页不可滚动（isScrollEnabled=false），
         // 跟手只归 PVC pan；只有上下滚动模式才可滚动。
+        view.showsHorizontalScrollIndicator = false
+        view.showsVerticalScrollIndicator = false
         view.isScrollEnabled = scrollable
         view.bounces = scrollable
         if !scrollable { view.panGestureRecognizer.isEnabled = false }
@@ -149,6 +151,7 @@ struct ReaderTextView: UIViewRepresentable {
         view.textContainerInset = .zero
         view.textContainer.lineFragmentPadding = 0
         view.showsVerticalScrollIndicator = false
+        view.showsHorizontalScrollIndicator = false  // v2.4 底部多余横条=横向滚动指示器
         view.delegate = context.coordinator
         view.attributedText = attributedText
         if isPrimary { TTSHighlight.textView = view }
@@ -177,6 +180,8 @@ struct ReaderTextView: UIViewRepresentable {
         // v2.3 整页灰字防线：alpha/tint 任何残留都强制恢复
         if view.alpha != 1 { view.alpha = 1 }
         if view.tintAdjustmentMode != .normal { view.tintAdjustmentMode = .normal }
+        view.showsHorizontalScrollIndicator = false
+        view.showsVerticalScrollIndicator = false
         view.isScrollEnabled = scrollable
         view.bounces = scrollable
         if !scrollable {
