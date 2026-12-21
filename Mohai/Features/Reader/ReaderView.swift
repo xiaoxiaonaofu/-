@@ -82,9 +82,6 @@ struct ReaderView: View {
     @State private var pageCache: [String: [NSAttributedString]] = [:]
     @State private var pageCacheOrder: [String] = []   // LRU，最多 3 章
     @State private var showMenu = false
-    // v2.9 左右下角章节 chevron：闲置 3 秒自动隐藏，翻页/进页唤醒
-    @State private var showChapterNav = true
-    @State private var chapterNavHideTask: Task<Void, Never>?
     @State private var menuTab: String?          // brightness / font / page，展开横条
     @State private var showTOC = false
     @State private var showSwitchSource = false
@@ -314,7 +311,7 @@ struct ReaderView: View {
                     }
                     .padding(.top, 54)
                 }
-                if entryReady, !showMenu, showChapterNav {
+                if entryReady, showMenu {
                     chapterNavRow
                         .transition(.opacity)
                 }
@@ -398,7 +395,6 @@ struct ReaderView: View {
         .onReceive(Timer.publish(every: 1, on: .main, in: .common)
             .autoconnect()) { _ in handleSecondTick() }
         .onChange(of: pageIndex) { _, new in
-            wakeChapterNav()
             NotificationCenter.default.post(name: .mohaiPageChanged, object: nil)
             scheduleSaveProgress()
             lastPageTurnAt = .now
@@ -425,14 +421,14 @@ struct ReaderView: View {
             refreshProcessedBody(keepProgress: true)
             repaginate(size: lastSize, keepProgress: true)
         }
-        .onChange(of: chapterIndex) { _, _ in wakeChapterNav(); handleChapterChange() }
+        .onChange(of: chapterIndex) { _, _ in handleChapterChange() }
         .onChange(of: showMenu) { _, v in
             guard !isTransitioning else { return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
                 statusBarHiddenState = !v
             }
         }
-        .onAppear { readerDidAppear(); wakeChapterNav() }
+        .onAppear { readerDidAppear() }
         .onAppear {
             isTransitioning = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
@@ -1003,7 +999,6 @@ struct ReaderView: View {
             showMenu = false
             menuTab = nil
         }
-        wakeChapterNav()
     }
 
     private func handleEdgeTap(_ zone: Int) {
@@ -1710,16 +1705,18 @@ struct ReaderView: View {
     }
 
     /// v2.9 左右下角 44pt 圆形液态玻璃 chevron：左下上一章、右下下一章；
-    /// 菜单开时隐藏（调用处 gate），闲置 3 秒自动隐藏。
+    /// 只在菜单呼出时显示，菜单关隐藏（调用处 gate）。
     private var chapterNavRow: some View {
         HStack {
             chapterNavButton("上一章", icon: "chevron.left",
                              enabled: previousChapterIndex != nil) {
+                closeMenu()
                 crossChapter(forward: false)
             }
             Spacer()
             chapterNavButton("下一章", icon: "chevron.right",
                              enabled: nextChapterIndex != nil) {
+                closeMenu()
                 crossChapter(forward: true)
             }
         }
@@ -1742,17 +1739,6 @@ struct ReaderView: View {
         .opacity(enabled ? 1 : 0.35)
         .disabled(!enabled)
         .accessibilityLabel(label)
-    }
-
-    /// 唤醒章节 chevron 并重置 3 秒闲置隐藏计时。
-    private func wakeChapterNav() {
-        withAnimation(Motion.standard) { showChapterNav = true }
-        chapterNavHideTask?.cancel()
-        chapterNavHideTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(3))
-            guard !Task.isCancelled else { return }
-            withAnimation(Motion.standard) { showChapterNav = false }
-        }
     }
 
     private var menuBarContent: some View {
