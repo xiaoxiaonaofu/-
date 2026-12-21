@@ -1420,6 +1420,7 @@ struct ReaderView: View {
                                 .glassEffectTransition(.matchedGeometry)
                                 .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .bottom)))
                         }
+                        chapterNavRow
                         menuBarContent
                             .padding(.horizontal, 10).padding(.vertical, 6)
                             .frame(maxWidth: menuTab == nil ? 340 : .infinity)
@@ -1431,6 +1432,7 @@ struct ReaderView: View {
             } else {
                 VStack(spacing: 8) {
                     if let menuTab { expandedPanel(menuTab).glassSurface(cornerRadius: 32) }
+                    chapterNavRow
                     menuBarContent
                         .padding(.horizontal, 10).padding(.vertical, 6)
                         .frame(maxWidth: menuTab == nil ? 340 : .infinity)
@@ -1698,6 +1700,43 @@ struct ReaderView: View {
                 break
             }
         }
+    }
+
+    /// v2.9 菜单上一章/下一章液态玻璃按钮（菜单条上方一行两胶囊）。
+    private var chapterNavRow: some View {
+        HStack(spacing: 8) {
+            chapterNavButton("上一章", icon: "chevron.left",
+                             enabled: previousChapterIndex != nil) {
+                closeMenu()
+                crossChapter(forward: false)
+            }
+            chapterNavButton("下一章", icon: "chevron.right",
+                             enabled: nextChapterIndex != nil) {
+                closeMenu()
+                crossChapter(forward: true)
+            }
+        }
+        .frame(maxWidth: menuTab == nil ? 340 : .infinity)
+    }
+
+    private func chapterNavButton(_ label: String, icon: String,
+                                  enabled: Bool,
+                                  action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                if label == "上一章" { Image(systemName: icon).font(.caption.weight(.semibold)) }
+                Text(label).font(.subheadline.weight(.semibold))
+                if label == "下一章" { Image(systemName: icon).font(.caption.weight(.semibold)) }
+            }
+            .foregroundStyle(theme.foreground)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(PressableButtonStyle())
+        .modifier(ChapterNavGlass())
+        .opacity(enabled ? 1 : 0.35)
+        .disabled(!enabled)
+        .accessibilityLabel(label)
     }
 
     private var menuBarContent: some View {
@@ -2420,4 +2459,17 @@ struct HiddenVolumeView: UIViewRepresentable {
         return view
     }
     func updateUIView(_ view: MPVolumeView, context: Context) {}
+}
+
+
+/// v2.9 上一章/下一章胶囊玻璃：iOS 26 真液态玻璃，低版本毛玻璃。
+private struct ChapterNavGlass: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.glassEffect(.clear.interactive(),
+                                in: Capsule(style: .continuous))
+        } else {
+            content.glassSurface(cornerRadius: 22)
+        }
+    }
 }
