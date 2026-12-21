@@ -119,6 +119,7 @@ struct BookshelfView: View {
                 }
             }
             .blur(radius: 20 * (1 - popProgress))
+            .animation(nil, value: popProgress)  // v2.6 模糊直跟手指不走隐式动画
             .overlay(Color.black.opacity(0.15 * (1 - popProgress)).ignoresSafeArea()
                         .allowsHitTesting(false))
             .allowsHitTesting(popProgress >= 1)
@@ -514,6 +515,7 @@ struct BookDetailView: View {
         }
         .background(theme.background)
         .blur(radius: 18 * (1 - popProgress))
+        .animation(nil, value: popProgress)
         .allowsHitTesting(popProgress >= 1)
         .background(PopProgressProbe(progress: $popProgress))
         .navigationBarBackButtonHidden(true)
@@ -629,32 +631,49 @@ struct PopProgressProbe: UIViewControllerRepresentable {
         override func viewWillAppear(_ animated: Bool) {
             super.viewWillAppear(animated)
             guard let tc = transitionCoordinator, tc.isInteractive else {
-                owner.progress = 1; return
+                setProgress(1); return
             }
-            owner.progress = Double(tc.percentComplete)
+            setProgress(Double(tc.percentComplete))
             link?.invalidate()
             let l = CADisplayLink(target: self, selector: #selector(tick))
             l.add(to: .main, forMode: .common); link = l
             tc.animate(alongsideTransition: nil) { [weak self] ctx in
                 self?.link?.invalidate(); self?.link = nil
-                // v1.2 落定/取消都短动画快速清模糊，避免停留太久。
-                withAnimation(.easeOut(duration: 0.12)) { self?.owner.progress = 1 }
+                // v2.6 落定/取消立即清模糊（不走动画）：快速侧滑后
+                // 模糊残留 1-2s 正是动画/回调延迟叠加。
+                self?.setProgress(1)
+            }
+            // v2.6 兜底：转场回调丢失时 0.4s 强制清模糊
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                guard let self, self.transitionCoordinator == nil else { return }
+                self.link?.invalidate(); self.link = nil
+                self.setProgress(1)
             }
         }
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
-            // v1.2 兜底：转场真正结束立即清模糊，不依赖 coordinator 回调时机。
+            // v2.6 兜底：转场真正结束立即清模糊，不依赖 coordinator 回调。
             link?.invalidate(); link = nil
-            withAnimation(.easeOut(duration: 0.12)) { owner.progress = 1 }
+            setProgress(1)
+        }
+        /// v2.6 双向跟手：percentComplete 逐帧直写（禁用动画事务），
+        /// 手指往回拖模糊同步加深、往前拖同步变清，无滞后残留。
+        private func setProgress(_ p: Double) {
+            var tx = Transaction()
+            tx.disablesAnimations = true
+            withTransaction(tx) { owner.progress = min(1, max(0, p)) }
         }
         @objc private func tick() {
             if let tc = transitionCoordinator {
                 let p = Double(tc.percentComplete)
-                owner.progress = p
+                setProgress(p)
                 if p >= 1 {
                     link?.invalidate(); link = nil
-                    withAnimation(.easeOut(duration: 0.12)) { owner.progress = 1 }
+                    setProgress(1)
                 }
+            } else {
+                link?.invalidate(); link = nil
+                setProgress(1)
             }
         }
     }
