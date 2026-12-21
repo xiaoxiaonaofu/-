@@ -40,10 +40,7 @@ final class BatteryMonitor: ObservableObject {
 /// 阅读页四角状态条：书页的页眉页脚，极轻，不吃触摸。
 struct ReaderHUD: View {
     let chapterTitle: String
-    let chapterNumber: Int
-    let chapterTotal: Int
-    let pageText: String
-    let bookPercent: String
+    let bookPageText: String   // v2.8 左下：全书总页/当前页（估算）
     let foreground: Color
     let isDark: Bool
     var visible: Bool = true
@@ -73,25 +70,18 @@ struct ReaderHUD: View {
         .system(size: 10, weight: .regular, design: .rounded)
     }
 
+    /// 第019章→第19章，去前导零
+    private var cleanTitle: String {
+        chapterTitle.replacingOccurrences(
+            of: "第0+(\\d+)章", with: "第$1章", options: .regularExpression)
+    }
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(chapterTitle).font(mainFont).lineLimit(1)
-                        .foregroundStyle(foreground.opacity(mainOpacity))
-                    Text("第 \(chapterNumber) / \(chapterTotal) 章")
-                        .font(subFont)
-                        .foregroundStyle(foreground.opacity(subOpacity))
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                Spacer().frame(width: 150)
-                VStack(alignment: .trailing, spacing: 2) {
-                    Text(pageText).font(mainFont).lineLimit(1)
-                        .foregroundStyle(foreground.opacity(mainOpacity))
-                    Text(bookPercent).font(subFont)
-                        .foregroundStyle(foreground.opacity(subOpacity))
-                }
-                .frame(maxWidth: .infinity, alignment: .trailing)
+                Text(cleanTitle).font(mainFont).lineLimit(1)
+                    .foregroundStyle(foreground.opacity(mainOpacity))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Spacer()
             }
             .padding(.horizontal, 20)
             .frame(height: max(topBand, 44), alignment: .center)
@@ -99,11 +89,13 @@ struct ReaderHUD: View {
             .ignoresSafeArea(edges: .top)
             Spacer()
             HStack(alignment: .bottom) {
+                Text(bookPageText).font(mainFont)
+                    .foregroundStyle(foreground.opacity(mainOpacity))
+                Spacer(minLength: 12)
                 TimelineView(.periodic(from: .now, by: 20)) { ctx in
                     Text(Self.clock.string(from: ctx.date)).font(mainFont)
                         .foregroundStyle(foreground.opacity(mainOpacity))
                 }
-                Spacer(minLength: 12)
                 BatteryBadge(level: battery.level,
                              charging: battery.charging,
                              tint: foreground.opacity(mainOpacity))

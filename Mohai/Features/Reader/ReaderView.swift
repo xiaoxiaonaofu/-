@@ -237,10 +237,16 @@ struct ReaderView: View {
         }
         return "\(min(pageIndex + 1, max(pages.count, 1))) / \(max(pages.count, 1))"
     }
-    private var hudBookPercent: String {
-        let total = max(chapters.count, 1)
-        let raw = (Double(chapterIndex) + progress) / Double(total)
-        return "\(Int((min(max(raw, 0), 1) * 100).rounded()))%"
+    /// 全书页数估算：本章页数×总章数，当前页按章序折算
+    private var hudBookPageText: String {
+        let perChapter = max(pages.count, 1)
+        let totalChapters = max(chapters.count, 1)
+        let total = perChapter * totalChapters
+        let inChapter = pageMode == "scroll"
+            ? Int((progress * Double(perChapter)).rounded())
+            : min(pageIndex + 1, perChapter)
+        let current = min(total, chapterIndex * perChapter + max(inChapter, 1))
+        return "\(current) / \(total) 页"
     }
 
     private static func currentWindowInsets() -> EdgeInsets {
@@ -280,10 +286,7 @@ struct ReaderView: View {
                 }
                 if showReaderHUD, entryReady {
                     ReaderHUD(chapterTitle: chapterTitle,
-                              chapterNumber: chapterIndex + 1,
-                              chapterTotal: max(chapters.count, 1),
-                              pageText: hudPageText,
-                              bookPercent: hudBookPercent,
+                              bookPageText: hudBookPageText,
                               foreground: theme.foreground,
                               isDark: theme.isDark,
                               visible: !showMenu)
