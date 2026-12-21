@@ -58,6 +58,7 @@ final class Book {
     var totalChapters: Int
     /// 封面主色（十六进制），强调色跟随书封。
     var accentHex: UInt32
+    var inShelf: Bool = true   // v2.8 搜索直达阅读的临时书为 false，HUD 加入书架后 true
 
     init(id: String, title: String, author: String, coverURL: String = "",
          intro: String = "", sourceId: String, bookURL: String = "",

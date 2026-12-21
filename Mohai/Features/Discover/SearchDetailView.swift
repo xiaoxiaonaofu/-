@@ -16,6 +16,7 @@ struct SearchDetailView: View {
     @State private var selectedRef: SourceRef?
     @State private var addingToShelf = false
     @State private var showReader = false
+    @State private var readerBook: Book?
     @Namespace private var zoomNamespace
     @State private var toast: String?
     @State private var showDiagnosis = false
@@ -45,7 +46,7 @@ struct SearchDetailView: View {
     /// 已在书架的同书（任一来源的 id 命中）。
     private var shelfBook: Book? {
         // book.id 是纯主键（换源后不变），业务唯一性看 sourceId+bookURL
-        shelfBooks.first { book in
+        shelfBooks.first { book in book.inShelf &&
             result.sources.contains {
                 $0.sourceId == book.sourceId && $0.bookURL == book.bookURL
             }
@@ -64,36 +65,21 @@ struct SearchDetailView: View {
                     }
                     Text("\(result.sources.count) 个来源")
                         .font(.caption).foregroundStyle(.secondary)
-                    if let shelfBook {
-                        Button {
-                            showReader = true
-                        } label: {
-                            Label("已加入，去阅读", systemImage: "book.pages")
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 10)
+                    Button {
+                        if shelfBook != nil { showReader = true }
+                        else { Task { await addToShelf() } }
+                    } label: {
+                        if addingToShelf {
+                            ProgressView().frame(maxWidth: .infinity).padding(.vertical, 10)
+                        } else {
+                            Label(shelfBook != nil ? "继续阅读" : "开始阅读", systemImage: "book.pages")
+                                .frame(maxWidth: .infinity).padding(.vertical, 10)
                         }
-                        .buttonStyle(.borderedProminent)
-                        .matchedTransitionSource(id: "reader",
-                                                 in: zoomNamespace)
-                        .padding(.top, 6)
-                    } else {
-                        Button {
-                            Task { await addToShelf() }
-                        } label: {
-                            if addingToShelf {
-                                ProgressView()
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 10)
-                            } else {
-                                Label("加入书架", systemImage: "plus.circle")
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 10)
-                            }
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(addingToShelf)
-                        .padding(.top, 6)
                     }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(addingToShelf)
+                    .matchedTransitionSource(id: "reader", in: zoomNamespace)
+                    .padding(.top, 6)
                 }
                 .padding(.vertical, 4)
             }
@@ -150,8 +136,8 @@ struct SearchDetailView: View {
         .navigationTitle("书籍详情")
         .navigationBarTitleDisplayMode(.inline)
         .navigationDestination(isPresented: $showReader) {
-            if let shelfBook {
-                ReaderView(book: shelfBook)
+            if let target = readerBook ?? shelfBook {
+                ReaderView(book: target)
                     .navigationTransition(.zoom(sourceID: "reader",
                                                 in: zoomNamespace))
             }
@@ -261,7 +247,7 @@ struct SearchDetailView: View {
         defer { addingToShelf = false }
         let fetched = await fetchTOC(ref)
         guard !fetched.chapters.isEmpty else {
-            errorMessage = (fetched.error ?? "没解析出目录") + "，加入书架失败，换一个来源试试"
+            errorMessage = (fetched.error ?? "没解析出目录") + "，打开阅读失败，换一个来源试试"
             return
         }
         let toc = fetched.chapters
@@ -289,6 +275,7 @@ struct SearchDetailView: View {
                         chapterIndex: 0)
             context.insert(book)
         }
+        // v2.8 详情只阅读不加书架：临时书 inShelf 保持原值（新书 false），HUD 可加
         book.totalChapters = toc.count
         book.lastReadAt = .now
         // 旧目录清掉，按新目录顺序重插（bookId 用书的主键）
@@ -306,12 +293,13 @@ struct SearchDetailView: View {
         do {
             try context.save()
         } catch {
-            errorMessage = "加入书架失败：\(error.localizedDescription)"
+            errorMessage = "打开阅读失败：\(error.localizedDescription)"
             return
         }
         chapters = toc
         activeSource = fetched.source
-        showToast("已加入书架")
+        readerBook = book
+        showReader = true
     }
 
     private func showToast(_ message: String) {

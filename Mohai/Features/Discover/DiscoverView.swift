@@ -20,6 +20,10 @@ struct DiscoverView: View {
     @State private var filteredCount = 0
     @State private var suspicious: [(name: String, count: Int, raw: String)] = []
     @State private var diagnosisSource: BookSource?
+    @Environment(\.modelContext) private var context
+    @State private var directBook: Book?
+    @State private var showDirectReader = false
+    @State private var openingResultId: String?
     private var displayedResults: [SearchResult] { sortedResults }
     private func refreshSorted() {
         let kw = keyword
@@ -101,23 +105,29 @@ struct DiscoverView: View {
                         if !results.isEmpty {
                             Text("搜索结果").font(.headline)
                             ForEach(displayedResults) { result in
-                                NavigationLink {
-                                    SearchDetailView(result: result,
-                                                     rawSources: rawSourceMap)
-                                } label: {
+                                Button { Task { await openDirect(result) } } label: {
                                     resultRow(result)
+                                        .overlay(alignment: .trailing) {
+                                            if openingResultId == result.id { ProgressView().padding(.trailing, 16) }
+                                        }
                                 }
                                 .buttonStyle(.plain)
+                                .contextMenu {
+                                    NavigationLink("书籍详情") {
+                                        SearchDetailView(result: result, rawSources: rawSourceMap)
+                                    }
+                                }
                             }
                             if !weakResults.isEmpty {
                                 DisclosureGroup("更多可能相关的结果（\(weakResults.count)）") {
                                     ForEach(weakResults) { result in
-                                        NavigationLink {
-                                            SearchDetailView(
-                                                result: result,
-                                                rawSources: rawSourceMap)
-                                        } label: { resultRow(result) }
+                                        Button { Task { await openDirect(result) } } label: { resultRow(result) }
                                         .buttonStyle(.plain)
+                                        .contextMenu {
+                                            NavigationLink("书籍详情") {
+                                                SearchDetailView(result: result, rawSources: rawSourceMap)
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -177,6 +187,9 @@ struct DiscoverView: View {
             }
             .background(NavigationPopFix())
             .navigationTitle("发现")
+            .navigationDestination(isPresented: $showDirectReader) {
+                if let directBook { ReaderView(book: directBook) }
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     NavigationLink {
@@ -229,6 +242,65 @@ struct DiscoverView: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
         .glassSurface(cornerRadius: 24, interactive: true)
+    }
+
+    /// v2.8 搜索直达阅读：逐源试目录，建临时书（inShelf=false）直接进阅读页，
+    /// 不经详情、不自动加书架；已在书架的书直接打开。长按可进详情。
+    private func openDirect(_ result: SearchResult) async {
+        guard openingResultId == nil else { return }
+        openingResultId = result.id
+        defer { openingResultId = nil }
+        let refs = result.sources.isEmpty
+            ? [SourceRef(sourceId: result.sourceId, sourceName: result.sourceName, bookURL: result.bookURL)]
+            : result.sources
+        // 已有书（书架或临时）直接读
+        for ref in refs {
+            let sid = ref.sourceId, url = ref.bookURL
+            let d = FetchDescriptor<Book>(predicate: #Predicate { $0.sourceId == sid && $0.bookURL == url })
+            if let existing = try? context.fetch(d).first {
+                directBook = existing; showDirectReader = true; return
+            }
+        }
+        for ref in refs {
+            guard let raw = rawSourceMap[ref.sourceId],
+                  let source = try? JSONDecoder().decode(LegadoSource.self, from: Data(raw.utf8))
+            else { continue }
+            let engine = LegadoEngine()
+            var candidates: [String] = []
+            var detailRaw: String?
+            if let fetched = try? await engine.fetch(template: ref.bookURL, source: source) {
+                detailRaw = fetched.raw
+                let info = engine.parseBookInfo(raw: fetched.raw, source: source,
+                                                fallback: result, collector: IssueCollector())
+                if !info.tocURL.isEmpty { candidates.append(info.tocURL) }
+            }
+            if !candidates.contains(ref.bookURL) { candidates.append(ref.bookURL) }
+            var toc: [ChapterInfo] = []
+            for url in candidates {
+                if let fetched = try? await engine.fetch(template: url, source: source) {
+                    toc = engine.parseTOC(raw: fetched.raw, source: source, collector: IssueCollector())
+                    if !toc.isEmpty { break }
+                }
+            }
+            if toc.isEmpty, let detailRaw {
+                toc = engine.parseTOC(raw: detailRaw, source: source, collector: IssueCollector())
+            }
+            guard !toc.isEmpty else { continue }
+            let book = Book(id: ref.sourceId + "|" + ref.bookURL,
+                            title: result.title, author: result.author,
+                            coverURL: result.coverURL, intro: result.intro,
+                            sourceId: ref.sourceId, bookURL: ref.bookURL, chapterIndex: 0)
+            book.inShelf = false
+            book.totalChapters = toc.count
+            context.insert(book)
+            for (i, info) in toc.enumerated() {
+                context.insert(Chapter(bookId: book.id, index: i, title: info.title,
+                                       url: info.url, volumeTitle: info.volumeTitle))
+            }
+            try? context.save()
+            directBook = book; showDirectReader = true; return
+        }
+        errorMessage = "所有来源都没解析出目录，长按进详情换源试试"
     }
 
     private func resultRow(_ result: SearchResult) -> some View {

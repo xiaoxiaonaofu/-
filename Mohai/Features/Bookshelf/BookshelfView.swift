@@ -8,7 +8,7 @@ struct BookshelfView: View {
     private var queriedBooks: [Book]
     /// 置顶优先，其次最近阅读。
     private var books: [Book] {
-        queriedBooks.sorted {
+        queriedBooks.filter(\.inShelf).sorted {
             if $0.pinned != $1.pinned { return $0.pinned }
             switch sortMode {
             case "title": return $0.title < $1.title

@@ -282,6 +282,25 @@ struct ReaderView: View {
                               visible: !showMenu)
                     .allowsHitTesting(false)
                 }
+                // v2.8 HUD 加入书架：搜索直达的临时书顶部显示，点后进书架
+                if !book.inShelf, entryReady, !showMenu {
+                    VStack {
+                        Button {
+                            book.inShelf = true
+                            try? context.save()
+                            showToast("已加入书架")
+                        } label: {
+                            Label("加入书架", systemImage: "plus.circle.fill")
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 12).padding(.vertical, 7)
+                                .background(.ultraThinMaterial, in: Capsule())
+                                .foregroundStyle(theme.foreground)
+                        }
+                        .buttonStyle(.plain)
+                        Spacer()
+                    }
+                    .padding(.top, 54)
+                }
                 if showMenu {
                     // v2.6 scrim：菜单开时全屏遮罩吸收点按/滑动，
                     // 只关菜单不翻页；正文层已 allowsHitTesting(false)
