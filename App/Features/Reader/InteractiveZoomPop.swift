@@ -110,7 +110,7 @@ final class ZoomPopCoordinator: NSObject, UIGestureRecognizerDelegate {
     private func beginTransition() {
         guard let nav, nav.viewControllers.count > 1,
               let top = nav.topViewController?.view else { return }
-        let below = nav.viewControllers[nav.viewControllers.count - 2].view
+        guard let below = nav.viewControllers[nav.viewControllers.count - 2].view else { return }
         outgoing = top
         destination = below
         if below.superview !== nav.view {
