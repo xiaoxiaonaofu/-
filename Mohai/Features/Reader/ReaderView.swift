@@ -896,6 +896,9 @@ struct ReaderView: View {
         guard size.width > 60, size.height > 60 else { return }
         let diff = max(abs(size.width - measuredTextSize.width),
                        abs(size.height - measuredTextSize.height))
+        // v2.6 尺寸缓存：每页 hosting onAppear 都报同一尺寸，
+        // 相同尺寸直接返回，不写 @State/不打日志，免连点时反复重算 body。
+        guard diff > 0.5 else { return }
         measuredTextSize = size          // 转场期间也记录，只跳过重排
         readerLog("measure(\(Int(size.width)),\(Int(size.height)))")
         guard !isTransitioning else { return }

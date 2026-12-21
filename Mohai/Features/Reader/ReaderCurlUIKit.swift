@@ -86,6 +86,13 @@ struct CurlPageView: UIViewControllerRepresentable {
         private var currentIndex: Int = 0
         private var signature: String = ""
         private var animating = false
+        /// v2.6 连点合并：动画中单击只累积净 delta，不逐次改 pageIndex
+        /// （逐次改会连环触发 SwiftUI 更新/存进度/统计，快速连点卡顿主因）；
+        /// 落页后净 delta 一次应用、单次卷角直达目标页。
+        private var burstNetDelta = 0
+        /// 动画代次：setViewControllers completion 与 didFinish 双路都会到，
+        /// 只有当前代次的第一路能收尾+drain，迟到的一路不得误解锁新动画。
+        private var animationGeneration = 0
         private var pendingTarget: Int?
         private var pendingReset = false
         private var watchdog: Task<Void, Never>?
@@ -170,6 +177,8 @@ struct CurlPageView: UIViewControllerRepresentable {
             currentIndex = index
             signature = makeSignature()
             animating = false
+            burstNetDelta = 0
+            animationGeneration += 1
             pendingTarget = nil
             pendingReset = false
             h.view.frame = pvc.view.bounds
@@ -193,11 +202,14 @@ struct CurlPageView: UIViewControllerRepresentable {
             guard let h = host(target) else { return false }
             signature = makeSignature()
             animating = true
+            animationGeneration += 1
+            let generation = animationGeneration
             armWatchdog()
             h.view.frame = pvc.view.bounds
             pvc.setViewControllers([h], direction: direction, animated: true) { [weak self] finished in
                 Task { @MainActor in
-                    guard let self else { return }
+                    guard let self, generation == self.animationGeneration else { return }
+                    self.animationGeneration += 1
                     self.animating = false
                     self.watchdog?.cancel()
                     if finished {
@@ -266,13 +278,16 @@ struct CurlPageView: UIViewControllerRepresentable {
             }
             guard let h = host(target) else { return }
             animating = true
+            animationGeneration += 1
+            let generation = animationGeneration
             armWatchdog()
             h.view.frame = pvc.view.bounds
             let direction: UIPageViewController.NavigationDirection =
                 target > currentIndex ? .forward : .reverse
             pvc.setViewControllers([h], direction: direction, animated: true) { [weak self] finished in
                 Task { @MainActor in
-                    guard let self else { return }
+                    guard let self, generation == self.animationGeneration else { return }
+                    self.animationGeneration += 1
                     self.animating = false
                     self.watchdog?.cancel()
                     if finished {
@@ -291,8 +306,32 @@ struct CurlPageView: UIViewControllerRepresentable {
         }
 
         private func drainPending() {
+            // v2.6 连点净 delta 一次应用：单次卷角直达，越界只跨一章。
+            if burstNetDelta != 0, !pendingReset {
+                let net = burstNetDelta
+                burstNetDelta = 0
+                let base = pendingTarget ?? currentIndex
+                pendingTarget = nil
+                let target = base + net
+                if owner.pages.indices.contains(target) {
+                    if target != currentIndex {
+                        owner.pageIndex = target
+                        sync()
+                    }
+                } else if base == (net > 0 ? owner.pages.count - 1 : 0) {
+                    owner.onEdgeTap?(net > 0 ? 1 : -1)
+                } else {
+                    // 先单次卷到边界页，落页后再跨章，不丢连点方向
+                    burstNetDelta = net > 0 ? 1 : -1
+                    let boundary = net > 0 ? owner.pages.count - 1 : 0
+                    owner.pageIndex = boundary
+                    sync()
+                }
+                return
+            }
             if pendingReset {
                 pendingReset = false
+                burstNetDelta = 0
                 let target = min(max(0, owner.pageIndex),
                                  max(0, owner.pages.count - 1))
                 if animateCrossChapter(to: target) { return }
@@ -308,13 +347,14 @@ struct CurlPageView: UIViewControllerRepresentable {
         }
 
         /// 锁必须带超时：动画 completion 丢失时强制解锁，不卡死。
-        /// v2.3 手拖转场：手指还在拖（pan began/changed）时只续期不解锁，
-        /// 旧版 1.2s 中途解锁会在 PVC 卷角中 setViewControllers，
-        /// 造成划不动/阴影残留整页灰字。
+        /// v2.6 程序卷角约 0.45s，watchdog 缩到 0.65s：旧版 1.2s 让
+        /// 连点卡住时要等一秒多才恢复。手拖转场手指还在拖
+        /// （pan began/changed）时只续期不解锁，防卷角中途
+        /// setViewControllers 造成划不动/阴影残留。
         private func armWatchdog() {
             watchdog?.cancel()
             watchdog = Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .seconds(1.2))
+                try? await Task.sleep(for: .seconds(0.65))
                 guard let self, !Task.isCancelled, self.animating else { return }
                 if self.gestureTransition,
                    let pvc = self.pvc,
@@ -325,7 +365,9 @@ struct CurlPageView: UIViewControllerRepresentable {
                     self.armWatchdog()
                     return
                 }
+                self.animationGeneration += 1
                 self.animating = false
+                self.gestureTransition = false
                 if let actual = self.pvc?.viewControllers?.first as? PageHost {
                     self.currentIndex = actual.index
                 }
@@ -355,8 +397,12 @@ struct CurlPageView: UIViewControllerRepresentable {
             let delta = location.x < third ? -1
                 : (location.x > third * 2 ? 1 : 0)
             guard delta != 0 else { owner.onEdgeTap?(0); return }
-            // v2.4 单击回退 PVC 原生 pageCurl 卷角（sync animated 通道）；
-            // 快照九宫格近似真机无效果已删除/延期，不再拦截单击。
+            // v2.6 动画中连点合并净 delta，落页单次卷角直达；
+            // 首点立即走 PVC 原生 pageCurl，保证响应不延迟。
+            if animating {
+                burstNetDelta = min(12, max(-12, burstNetDelta + delta))
+                return
+            }
             owner.onEdgeTap?(delta)
         }
 
@@ -394,6 +440,10 @@ struct CurlPageView: UIViewControllerRepresentable {
         func pageViewController(
             _ pvc: UIPageViewController, didFinishAnimating finished: Bool,
             previousViewControllers: [UIViewController], transitionCompleted completed: Bool) {
+            // v2.6 双路收尾：didFinish 与 setViewControllers completion
+            // 谁先到谁 drain，代次+1 使迟到一路直接 no-op，
+            // 不再误解锁已启动的下一次卷角（连点卡住主因之一）。
+            animationGeneration += 1
             animating = false
             gestureTransition = false
             watchdog?.cancel()
@@ -406,7 +456,7 @@ struct CurlPageView: UIViewControllerRepresentable {
                 h.view.alpha = 1
                 h.view.tintAdjustmentMode = .normal
                 currentIndex = h.index
-                if owner.pageIndex != h.index, pendingTarget == nil, !pendingReset {
+                if owner.pageIndex != h.index, pendingTarget == nil, !pendingReset, burstNetDelta == 0 {
                     owner.pageIndex = h.index
                 }
             }
