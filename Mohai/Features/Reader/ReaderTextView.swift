@@ -155,7 +155,7 @@ struct ReaderTextView: UIViewRepresentable {
         view.showsVerticalScrollIndicator = false
         view.showsHorizontalScrollIndicator = false  // v2.4 底部多余横条=横向滚动指示器
         view.delegate = context.coordinator
-        view.attributedText = attributedText
+        view.attributedText = Self.opaqueText(attributedText)
         if isPrimary { TTSHighlight.textView = view }
         context.coordinator.onSelection = onSelection
         context.coordinator.onScrollProgress = onScrollProgress
@@ -206,10 +206,51 @@ struct ReaderTextView: UIViewRepresentable {
         return view
     }
 
+    /// v3.1 灰白字根治：前景色 alpha<1 一律拉满不透明（保留色相），
+    /// 缺前景色的段补系统 label 色。旧版只查首字是否缺色，
+    /// 半透明灰字漏网。
+    static func opaqueText(_ text: NSAttributedString) -> NSAttributedString {
+        guard text.length > 0 else { return text }
+        var needsFix = false
+        text.enumerateAttribute(.foregroundColor,
+                                in: NSRange(location: 0, length: text.length)) { v, _, stop in
+            if let c = v as? UIColor {
+                var a: CGFloat = 1
+                c.getRed(nil, green: nil, blue: nil, alpha: &a)
+                if a < 0.999 { needsFix = true; stop.pointee = true }
+            } else { needsFix = true; stop.pointee = true }
+        }
+        guard needsFix else { return text }
+        let m = NSMutableAttributedString(attributedString: text)
+        m.enumerateAttribute(.foregroundColor,
+                             in: NSRange(location: 0, length: m.length)) { v, r, _ in
+            if let c = v as? UIColor {
+                m.addAttribute(.foregroundColor,
+                               value: c.withAlphaComponent(1), range: r)
+            } else {
+                m.addAttribute(.foregroundColor,
+                               value: UIColor.label, range: r)
+            }
+        }
+        return m
+    }
+
     func updateUIView(_ view: UITextView, context: Context) {
         // v2.3 整页灰字防线：alpha/tint 任何残留都强制恢复
         if view.alpha != 1 { view.alpha = 1 }
         if view.tintAdjustmentMode != .normal { view.tintAdjustmentMode = .normal }
+        // v3.1 祖先层 alpha 残留（卷页/转场中断留半透明）同样拉满；
+        // 正在动画的层不动，不打断翻页效果。
+        var ancestor = view.superview
+        while let a = ancestor {
+            if a.alpha < 1, a.layer.animationKeys()?.isEmpty ?? true {
+                a.alpha = 1
+            }
+            if a.layer.opacity < 1, a.layer.animationKeys()?.isEmpty ?? true {
+                a.layer.opacity = 1
+            }
+            ancestor = a.superview
+        }
         view.showsHorizontalScrollIndicator = false
         view.showsVerticalScrollIndicator = false
         view.isScrollEnabled = scrollable && gesturesEnabled
@@ -240,10 +281,12 @@ struct ReaderTextView: UIViewRepresentable {
             let probe: String = "gray-probe rev=\(revision) oldRev=\(oldRev) gateSkipped=\(skipped) textColor=\(colorDesc) attrLen=\(attrLen) expectLen=\(expectLen) isPrimary=\(isPrimary)"
             readerLog(probe)
         }
-        if context.coordinator.lastRevision != revision {
+        // v3.1 revision 闸门漏更新也是灰字来源：长度对不上强制刷新
+        if context.coordinator.lastRevision != revision
+            || (view.attributedText?.length ?? -1) != attributedText.length {
             context.coordinator.lastRevision = revision
             let offset = view.contentOffset
-            view.attributedText = attributedText
+            view.attributedText = Self.opaqueText(attributedText)
             if scrollable { view.contentOffset = offset }
         }
         context.coordinator.onSelection = onSelection
