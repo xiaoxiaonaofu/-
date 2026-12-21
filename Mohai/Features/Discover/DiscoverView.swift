@@ -56,10 +56,12 @@ struct DiscoverView: View {
 
     private var theme: ReadingTheme { ReadingTheme.resolved(themeId, dark: colorScheme == .dark) }
     private var enabledSources: [BookSource] {
+        // v2.4 书源已导入但发现页为空：未测速(untested/空/旧数据未知 grade)
+        // 必须默认可用，只排除已测出的 slow/dead（开关可包含）。
         sources.filter { source in
             guard source.enabled else { return false }
             if includeSlowUntested { return true }
-            return ["swift", "good", "fair"].contains(source.grade)
+            return !["slow", "dead"].contains(source.grade)
         }
     }
 
@@ -150,7 +152,9 @@ struct DiscoverView: View {
                             }
                             if enabledSources.isEmpty {
                                 GlassEmptyState(icon: "safari", title: "还没有可用书源",
-                                                message: "去「我的 → 书源管理」导入一个书源，\n这里就能搜书了。")
+                                                message: sources.isEmpty
+                                                    ? "去「我的 → 书源管理」导入一个书源，\n这里就能搜书了。"
+                                                    : "已导入 \(sources.count) 个书源，但都被禁用或测速为慢/失效。\n去书源管理启用，或打开右上角「包含慢速/未测书源」。")
                                     .frame(maxWidth: .infinity)
                             }
                         }
@@ -286,11 +290,14 @@ struct DiscoverView: View {
             // 书源 JSON 解码放后台，2000 个源不卡主线程
             let includeLow = includeLowCompatibility
             let legadoSources: [LegadoSource] = await Task.detached(priority: .userInitiated) {
-                rawSources.compactMap {
+                let decoded = rawSources.compactMap {
                     try? JSONDecoder().decode(LegadoSource.self, from: Data($0.utf8))
-                }.filter {
+                }
+                let standard = decoded.filter {
                     includeLow || $0.compatibilityLevel == .standard
                 }
+                // 兼容过滤把可用源全滤掉时回退全部已解码源，不报无书源
+                return standard.isEmpty ? decoded : standard
             }.value
             let engine = LegadoEngine()
             // O(1) 合并索引 + 150ms 节流刷新，2000 源不全量重排
