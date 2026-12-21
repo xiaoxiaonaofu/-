@@ -1712,6 +1712,8 @@ struct ReaderView: View {
         Button {
             guard let target else { return }
             chapterIndex = target
+            // v3.1 关目录直达阅读，不回菜单页
+            showMenu = false; menuTab = nil
             showTOC = false
         } label: {
             Text(label)
@@ -1740,6 +1742,7 @@ struct ReaderView: View {
                             ForEach(group.chapters) { chapter in
                                 Button {
                                     chapterIndex = chapter.index
+                                    showMenu = false; menuTab = nil
                                     showTOC = false
                                 } label: {
                                     HStack {

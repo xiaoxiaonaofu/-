@@ -34,6 +34,7 @@ struct BookshelfView: View {
     @Namespace private var coverNamespace   // G1 网格↔列表飞渡
     @State private var gridAppeared = false
     @State private var popProgress: Double = 1  // v1.0-6 侧滑返回模糊预览进度
+    @State private var popBlur = PopBlurController()  // v3.1 毛玻璃直驱，不走 SwiftUI state
     static var localBookTypes: [UTType] {
         var types: [UTType] = [.plainText, .text, .pdf, .rtf, .html]
         for ext in ["epub", "md", "markdown", "docx", "fb2", "mobi",
@@ -119,13 +120,13 @@ struct BookshelfView: View {
                     list
                 }
             }
-            .blur(radius: popProgress >= 0.85 ? 0 : max(0, 18 * (1 - popProgress)))  // v2.7 半径18：28每帧糊整网格掉帧致残留感
-            .animation(nil, value: popProgress)  // v2.6 模糊直跟手指不走隐式动画
-            .overlay(Color.black.opacity(0.15 * (1 - popProgress)).ignoresSafeArea()
-                        .allowsHitTesting(false))
-            .allowsHitTesting(popProgress >= 1)
+            // v3.1 根治模糊延迟：旧版每帧 SwiftUI .blur 重糊整网格 +
+            // popProgress @State 每帧重绘整页 body，必然掉帧残留。
+            // 改 UIVisualEffectView + animator scrub 由探针直驱（GPU），
+            // SwiftUI state 只在 0/1 终态写一次。overlay 可见时自挡触摸。
+            .overlay(PopBlurOverlay(controller: popBlur).ignoresSafeArea())
             .background(NavigationPopFix())
-            .background(PopProgressProbe(progress: $popProgress))
+            .background(PopProgressProbe(progress: $popProgress, blur: popBlur))
             .onAppear { SpotlightIndexer.index(books) }
             .navigationTitle("书架")
             .searchable(text: $searchText, prompt: "搜书名、作者或已缓存正文")
@@ -397,6 +398,7 @@ struct BookDetailView: View {
     @State private var exportError: String?
     // v1.1 读书页→详情 侧滑返回门控：转场中详情整体模糊+不可点，返回钮禁用。
     @State private var popProgress: Double = 1
+    @State private var popBlur = PopBlurController()
     @Environment(\.dismiss) private var dismiss
     private var theme: ReadingTheme { ReadingTheme.resolved(themeId, dark: colorScheme == .dark) }
 
@@ -528,10 +530,8 @@ struct BookDetailView: View {
             .frame(maxWidth: .infinity)
         }
         .background(theme.background)
-        .blur(radius: popProgress >= 0.85 ? 0 : max(0, 18 * (1 - popProgress)))
-        .animation(nil, value: popProgress)
-        .allowsHitTesting(popProgress >= 1)
-        .background(PopProgressProbe(progress: $popProgress))
+        .overlay(PopBlurOverlay(controller: popBlur).ignoresSafeArea())
+        .background(PopProgressProbe(progress: $popProgress, blur: popBlur))
         .navigationBarBackButtonHidden(true)
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
@@ -631,8 +631,57 @@ struct BookDetailView: View {
 
 /// v1.0-6 侧滑/zoom 返回时轮询 transitionCoordinator.percentComplete，
 /// 驱动下层书架渐进模糊预览；落定 progress=1 恢复交互。无返回钮。
+/// v3.1 毛玻璃控制器：探针逐帧直写 animator.fractionComplete，
+/// 不经 SwiftUI @State，避免整页 body 每帧重绘（模糊延迟根源）。
+final class PopBlurController {
+    weak var effectView: UIVisualEffectView?
+    private var animator: UIViewPropertyAnimator?
+    func attach(_ view: UIVisualEffectView) {
+        effectView = view
+        view.isHidden = true
+        view.effect = nil
+    }
+    func set(_ progress: Double) {
+        guard let view = effectView else { return }
+        let p = min(1, max(0, progress))
+        if p >= 0.999 {
+            animator?.stopAnimation(true); animator = nil
+            view.effect = nil; view.isHidden = true
+            return
+        }
+        view.isHidden = false
+        if animator == nil {
+            view.effect = nil
+            let a = UIViewPropertyAnimator(duration: 1, curve: .linear) { [weak view] in
+                view?.effect = UIBlurEffect(style: .systemMaterial)
+            }
+            a.pausesOnCompletion = true
+            animator = a
+        }
+        animator?.fractionComplete = CGFloat(1 - p)
+    }
+    func detach() {
+        animator?.stopAnimation(true); animator = nil
+        effectView = nil
+    }
+}
+
+struct PopBlurOverlay: UIViewRepresentable {
+    let controller: PopBlurController
+    func makeUIView(context: Context) -> UIVisualEffectView {
+        let v = UIVisualEffectView(effect: nil)
+        controller.attach(v)
+        return v
+    }
+    func updateUIView(_ uiView: UIVisualEffectView, context: Context) {
+        if controller.effectView !== uiView { controller.attach(uiView) }
+    }
+    static func dismantleUIView(_ uiView: UIVisualEffectView, coordinator: ()) {}
+}
+
 struct PopProgressProbe: UIViewControllerRepresentable {
     @Binding var progress: Double
+    let blur: PopBlurController
     func makeUIViewController(context: Context) -> UIViewController { Probe(owner: self) }
     func updateUIViewController(_ vc: UIViewController, context: Context) {
         (vc as? Probe)?.owner = self
@@ -641,6 +690,7 @@ struct PopProgressProbe: UIViewControllerRepresentable {
         var owner: PopProgressProbe
         private var link: CADisplayLink?
         private var lastP: Double = 1
+        private var gestureActive = false  // v3.1 手指位移为真源
         init(owner: PopProgressProbe) { self.owner = owner; super.init(nibName: nil, bundle: nil) }
         required init?(coder: NSCoder) { fatalError() }
         /// v2.7 探针 VC 挂在 SwiftUI background 里，自身 transitionCoordinator
@@ -652,6 +702,7 @@ struct PopProgressProbe: UIViewControllerRepresentable {
         }
         override func viewWillAppear(_ animated: Bool) {
             super.viewWillAppear(animated)
+            attachPopGesture()
             guard let tc = coordinator else { setProgress(1); return }
             setProgress(geometryProgress(tc))
             link?.invalidate()
@@ -675,7 +726,31 @@ struct PopProgressProbe: UIViewControllerRepresentable {
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
             link?.invalidate(); link = nil
+            gestureActive = false
             setProgress(1)
+        }
+        /// v3.1 直接听 interactivePop 手指位移：percentComplete 在 zoom
+        /// 转场里可能迟滞/跳变，translation 与手指同帧、双向。
+        private func attachPopGesture() {
+            guard let g = navigationController?.interactivePopGestureRecognizer
+            else { return }
+            g.removeTarget(self, action: #selector(popGesture(_:)))
+            g.addTarget(self, action: #selector(popGesture(_:)))
+        }
+        @objc private func popGesture(_ g: UIPanGestureRecognizer) {
+            guard let nav = navigationController,
+                  nav.viewControllers.count > 1 else { return }
+            switch g.state {
+            case .began, .changed:
+                guard coordinator != nil else { return }
+                gestureActive = true
+                let w = nav.view.bounds.width
+                guard w > 0 else { return }
+                setProgress(Double(g.translation(in: nav.view).x / w))
+            case .ended, .cancelled, .failed:
+                gestureActive = false  // 松手后 displayLink/coordinator 收尾
+            default: break
+            }
         }
         override func viewWillDisappear(_ animated: Bool) {
             super.viewWillDisappear(animated)
@@ -700,13 +775,19 @@ struct PopProgressProbe: UIViewControllerRepresentable {
         }
         /// 直写禁用动画事务（transaction nil 效果），不取 max 不单调。
         private func setProgress(_ p: Double) {
+            let p = min(1, max(0, p))
             if abs(p - lastP) < 0.001, p != 0, p != 1 { return }
             lastP = p
-            var tx = Transaction()
-            tx.disablesAnimations = true
-            withTransaction(tx) { owner.progress = p }
+            owner.blur.set(p)  // 逐帧只直驱毛玻璃
+            // SwiftUI state 只写终态，避免整页每帧重绘
+            if p == 0 || p == 1 {
+                var tx = Transaction()
+                tx.disablesAnimations = true
+                withTransaction(tx) { owner.progress = p }
+            }
         }
         @objc private func tick() {
+            if gestureActive { return }  // 手指位移驱动中，不抢
             if let tc = coordinator {
                 let p = geometryProgress(tc)
                 setProgress(p)
