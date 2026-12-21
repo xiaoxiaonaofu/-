@@ -1678,13 +1678,7 @@ struct ReaderView: View {
         VStack(spacing: 12) {
             switch tab {
             case "brightness":
-                HStack(spacing: 12) {
-                    Image(systemName: "sun.min")
-                    Slider(value: brightnessBinding, in: 0.05...1)
-                    Image(systemName: "sun.max.fill")
-                }
-            case "font":
-                // v2.9 亮度行放字号上方，护眼夹在亮度行右侧（无跟随系统行）
+                // v2.9 护眼夹在菜单原亮度行右侧（无跟随系统行）
                 HStack(spacing: 12) {
                     Image(systemName: "sun.min")
                     Slider(value: brightnessBinding, in: 0.05...1)
@@ -1701,6 +1695,7 @@ struct ReaderView: View {
                     }
                     .buttonStyle(PressableButtonStyle())
                 }
+            case "font":
                 // v2.9 字号 A-/A+ 按钮（替换拖动滑杆）
                 HStack(spacing: 12) {
                     Text("字号").font(.caption)
@@ -1957,9 +1952,6 @@ struct ReaderView: View {
                                 }
                             }
                             .padding(.vertical, 4)
-                        }
-                        Section("亮度") {
-                            Slider(value: brightnessBinding, in: 0.05...1)
                         }
                     case "翻页":
                         Section("阅读方式") {
