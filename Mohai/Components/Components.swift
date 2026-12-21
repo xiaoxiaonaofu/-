@@ -203,7 +203,6 @@ struct PressableButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .jellyPress(configuration.isPressed)
-            .opacity(configuration.isPressed ? 0.85 : 1)
             .sensoryFeedback(.impact(weight: .light),
                              trigger: configuration.isPressed)
     }

@@ -19,6 +19,8 @@ struct MigrationView: View {
     @State private var historyBounce = false
     @State private var historyBusy = false
     @State private var historyLoaded = false
+    @State private var showHistory = false
+    @State private var saveBounce = false
     @State private var restoreTarget: WebDAVFile?
     // v2.9 自签证书信任确认 + 确认后重试原操作
     @State private var trustPrompt: TrustPrompt?
@@ -62,22 +64,36 @@ struct MigrationView: View {
                 TextField("账号", text: $webdav.username)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                SecureField("密码", text: $webdavPassword)
+                TextField("密码", text: Binding(
+                    get: { String(repeating: "•", count: webdavPassword.count) },
+                    set: { new in
+                        // v3.3 自定义星号框：截图也显示•，不明文
+                        if new.count < webdavPassword.count {
+                            webdavPassword = String(webdavPassword.prefix(new.count))
+                        } else if new.count > webdavPassword.count {
+                            let added = new.suffix(new.count - webdavPassword.count)
+                                .filter { $0 != "•" }
+                            webdavPassword += added
+                        }
+                    }))
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
                 Toggle("每天自动备份", isOn: $webdav.autoDaily)
-                Button("保存配置") {
+                Button {
                     webdav.save()
                     webdav.password = webdavPassword
                     message = "WebDAV 配置已保存（密码存钥匙串）"
+                } label: {
+                    Text("保存配置").font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .contentShape(Capsule())
+                        .glassSurface(cornerRadius: 22)
                 }
+                .buttonStyle(PressableButtonStyle())
+                .listRowSeparator(.hidden)
                 // v3.1 液态玻璃果冻按钮：按下弹一下，再转圈备份
                 Button {
-                    withAnimation(.spring(response: 0.32, dampingFraction: 0.38)) {
-                        backupBounce = true
-                    }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                        backupBounce = false
-                        Task { await backupToWebDAV() }
-                    }
+Task { await backupToWebDAV() }
                 } label: {
                     HStack(spacing: 8) {
                         Text(busy ? "备份中…" : "立即备份到 WebDAV")
@@ -86,22 +102,14 @@ struct MigrationView: View {
                     }
                     .frame(maxWidth: .infinity, minHeight: 44)
                     .contentShape(Capsule())
-                    .glassSurface(cornerRadius: 22, interactive: true)
-                    .scaleEffect(x: backupBounce ? 0.93 : 1,
-                                 y: backupBounce ? 0.86 : 1)
-                    .animation(.spring(response: 0.32, dampingFraction: 0.38),
-                               value: backupBounce)
+                    .glassSurface(cornerRadius: 22)
                 }
                 .buttonStyle(PressableButtonStyle())
                 .disabled(busy || webdav.address.isEmpty)
+                .listRowSeparator(.hidden)
                 Button {
-                    withAnimation(.spring(response: 0.32, dampingFraction: 0.38)) {
-                        historyBounce = true
-                    }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                        historyBounce = false
-                        Task { await loadBackups() }
-                    }
+showHistory = true
+                    Task { await loadBackups() }
                 } label: {
                     HStack(spacing: 8) {
                         Text(historyBusy ? "加载中…" : "查看历史版本")
@@ -110,14 +118,11 @@ struct MigrationView: View {
                     }
                     .frame(maxWidth: .infinity, minHeight: 44)
                     .contentShape(Capsule())
-                    .glassSurface(cornerRadius: 22, interactive: true)
-                    .scaleEffect(x: historyBounce ? 0.93 : 1,
-                                 y: historyBounce ? 0.86 : 1)
-                    .animation(.spring(response: 0.32, dampingFraction: 0.38),
-                               value: historyBounce)
+                    .glassSurface(cornerRadius: 22)
                 }
                 .buttonStyle(PressableButtonStyle())
                 .disabled(historyBusy || webdav.address.isEmpty)
+                .listRowSeparator(.hidden)
                 if historyLoaded && backups.isEmpty {
                     Text("还没有备份记录").font(.caption).foregroundStyle(.secondary)
                 }
@@ -139,29 +144,6 @@ struct MigrationView: View {
                 if let last = WebDAVClient(config: webdav).lastBackupAt {
                     Text("上次备份：\(last.formatted(date: .abbreviated, time: .shortened))")
                         .font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            if !backups.isEmpty {
-                Section("历史版本（新到旧）") {
-                    ForEach(backups) { file in
-                        Button {
-                            restoreTarget = file
-                        } label: {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(file.name).foregroundStyle(.primary)
-                                    Text(file.modified?.formatted(
-                                        date: .abbreviated, time: .shortened) ?? "")
-                                        .font(.caption).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                Text(ByteCountFormatter.string(
-                                    fromByteCount: Int64(file.size),
-                                    countStyle: .file))
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                    }
                 }
             }
         }
@@ -203,6 +185,35 @@ struct MigrationView: View {
             if let report {
                 Text("书源 \(report.sourcesImported) 个，书籍 \(report.booksImported) 本，章节 \(report.chaptersImported)，阅读记录 \(report.recordsImported)，替换规则 \(report.rulesImported)，跳过 \(report.skipped) 项。")
             }
+        }
+        .sheet(isPresented: $showHistory) {
+            VStack(spacing: 14) {
+                Text("历史版本").font(.headline)
+                if historyBusy { ProgressView("加载中…") }
+                else if backups.isEmpty { Text("还没有备份记录").foregroundStyle(.secondary) }
+                else {
+                    List(backups) { file in
+                        Button { showHistory = false; restoreTarget = file } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(file.modified?.formatted(date: .abbreviated, time: .shortened) ?? file.name)
+                                    Text(file.name).font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Text(ByteCountFormatter.string(fromByteCount: Int64(file.size), countStyle: .file))
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .listStyle(.plain)
+                }
+                Button("关闭") { showHistory = false }
+                    .buttonStyle(PressableButtonStyle())
+            }
+            .padding(20)
+            .presentationDetents([.medium, .large])
+            .presentationBackground(.ultraThinMaterial)
+            .presentationCornerRadius(28)
         }
         .sheet(item: $trustPrompt) { prompt in
             VStack(spacing: 16) {

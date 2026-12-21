@@ -606,25 +606,23 @@ struct BookDetailView: View {
     }
 }
 
-/// v1.0-6 侧滑/zoom 返回时轮询 transitionCoordinator.percentComplete，
-/// 驱动下层书架渐进模糊预览；落定 progress=1 恢复交互。无返回钮。
-/// v3.1 毛玻璃控制器：探针逐帧直写 animator.fractionComplete，
-/// 不经 SwiftUI @State，避免整页 body 每帧重绘（模糊延迟根源）。
+/// v3.3 模糊重做：单真源 transitionCoordinator.percentComplete，
+/// displayLink逐帧直驱UIVisualEffectView animator scrub。
+/// 旧版animator没start就pause，fractionComplete不渲染=延迟残留；
+/// 现startAnimation后pause再scrub。终态completion清零。
 final class PopBlurController {
     weak var effectView: UIVisualEffectView?
     private var animator: UIViewPropertyAnimator?
     func attach(_ view: UIVisualEffectView) {
-        effectView = view
-        view.isHidden = true
-        view.effect = nil
+        effectView = view; view.isHidden = true; view.effect = nil
+        view.isUserInteractionEnabled = false
     }
     func set(_ progress: Double) {
         guard let view = effectView else { return }
         let p = min(1, max(0, progress))
         if p >= 0.999 {
             animator?.stopAnimation(true); animator = nil
-            view.effect = nil; view.isHidden = true
-            return
+            view.effect = nil; view.isHidden = true; return
         }
         view.isHidden = false
         if animator == nil {
@@ -633,30 +631,23 @@ final class PopBlurController {
                 view?.effect = UIBlurEffect(style: .systemMaterial)
             }
             a.pausesOnCompletion = true
+            a.startAnimation()
             a.pauseAnimation()
             animator = a
         }
         animator?.fractionComplete = CGFloat(1 - p)
     }
-    func detach() {
-        animator?.stopAnimation(true); animator = nil
-        effectView = nil
-    }
 }
-
 struct PopBlurOverlay: UIViewRepresentable {
     let controller: PopBlurController
     func makeUIView(context: Context) -> UIVisualEffectView {
         let v = UIVisualEffectView(effect: nil)
-        controller.attach(v)
-        return v
+        controller.attach(v); return v
     }
     func updateUIView(_ uiView: UIVisualEffectView, context: Context) {
         if controller.effectView !== uiView { controller.attach(uiView) }
     }
-    static func dismantleUIView(_ uiView: UIVisualEffectView, coordinator: ()) {}
 }
-
 struct PopProgressProbe: UIViewControllerRepresentable {
     @Binding var progress: Double
     let blur: PopBlurController
@@ -668,107 +659,46 @@ struct PopProgressProbe: UIViewControllerRepresentable {
         var owner: PopProgressProbe
         private var link: CADisplayLink?
         private var lastP: Double = 1
-        private var gestureActive = false  // v3.1 手指位移为真源
         init(owner: PopProgressProbe) { self.owner = owner; super.init(nibName: nil, bundle: nil) }
         required init?(coder: NSCoder) { fatalError() }
-        /// v2.7 探针 VC 挂在 SwiftUI background 里，自身 transitionCoordinator
-        /// 可能为 nil（zoom 转场挂在 nav 上），旧版因此拿不到 percentComplete：
-        /// 双向跟手失效、清模糊等 viewDidAppear 迟到残留 1-2s。
-        /// 改从 navigationController 取 coordinator，双路兜底。
         private var coordinator: UIViewControllerTransitionCoordinator? {
             transitionCoordinator ?? navigationController?.transitionCoordinator
         }
         override func viewWillAppear(_ animated: Bool) {
             super.viewWillAppear(animated)
-            attachPopGesture()
             guard let tc = coordinator else { setProgress(1); return }
-            setProgress(geometryProgress(tc))
+            setProgress(Double(tc.percentComplete))
             link?.invalidate()
             let l = CADisplayLink(target: self, selector: #selector(tick))
             l.preferredFramesPerSecond = 120
             l.add(to: .main, forMode: .common); link = l
-            // 权威终态：coordinator completion（完成/取消都回调）
             tc.animate(alongsideTransition: nil) { [weak self] ctx in
                 self?.link?.invalidate(); self?.link = nil
-                // 完成→清晰(1)；取消→回糊(0)被阅读页盖住，下次侧滑从糊起
                 self?.setProgress(ctx.isCancelled ? 0 : 1)
-            }
-            // v2.9 兜底无条件清零：转场已结束(coordinator nil)却还糊着
-            // 就是残留，旧版 lastP>0.5 门槛让低进度永远不清（长时模糊）。
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
-                guard let self, self.coordinator == nil else { return }
-                self.link?.invalidate(); self.link = nil
-                self.setProgress(1)
             }
         }
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
-            link?.invalidate(); link = nil
-            gestureActive = false
-            setProgress(1)
-        }
-        /// v3.1 直接听 interactivePop 手指位移：percentComplete 在 zoom
-        /// 转场里可能迟滞/跳变，translation 与手指同帧、双向。
-        private func attachPopGesture() {
-            guard let g = navigationController?.interactivePopGestureRecognizer
-            else { return }
-            g.removeTarget(self, action: #selector(popGesture(_:)))
-            g.addTarget(self, action: #selector(popGesture(_:)))
-        }
-        @objc private func popGesture(_ g: UIPanGestureRecognizer) {
-            guard let nav = navigationController,
-                  nav.viewControllers.count > 1 else { return }
-            switch g.state {
-            case .began, .changed:
-                gestureActive = false  // v3.2 进度由 displayLink 读 percentComplete
-            case .ended, .cancelled, .failed:
-                gestureActive = false  // 松手后 displayLink/coordinator 收尾
-            default: break
-            }
+            link?.invalidate(); link = nil; setProgress(1)
         }
         override func viewWillDisappear(_ animated: Bool) {
             super.viewWillDisappear(animated)
-            // 被 push 盖住时预置糊态，侧滑预览从糊渐清
             if coordinator != nil { setProgress(0) }
         }
-        /// v2.9 进度 = max(percentComplete, presentation frame.minX/屏宽)。
-        /// v2.8 只用 model frame.minX：zoom 转场退出页是缩放不是平移，
-        /// minX 几乎不动→进度卡低位、无渐变清晰；且 model frame 在
-        /// completion 期已是终值会跳变。presentation frame 是屏幕上
-        /// 真实位置，与手指同帧；percentComplete 兜底 zoom 情形。
-        /// 两者都随手指双向变化，不取历史 max，往回拖模糊加深。
-        private func geometryProgress(_ tc: UIViewControllerTransitionCoordinator) -> Double {
-            // v3.2 zoom 是缩放不是平移，frame.minX/屏宽远小于手指进度
-            // =模糊延迟。percentComplete 是系统 scrub 值，与 zoom 同帧双向。
-            return min(1, max(0, Double(tc.percentComplete)))
-        }
-        /// 直写禁用动画事务（transaction nil 效果），不取 max 不单调。
         private func setProgress(_ p: Double) {
             let p = min(1, max(0, p))
             if abs(p - lastP) < 0.001, p != 0, p != 1 { return }
-            lastP = p
-            owner.blur.set(p)  // 逐帧只直驱毛玻璃
-            // SwiftUI state 只写终态，避免整页每帧重绘
+            lastP = p; owner.blur.set(p)
             if p == 0 || p == 1 {
-                var tx = Transaction()
-                tx.disablesAnimations = true
+                var tx = Transaction(); tx.disablesAnimations = true
                 withTransaction(tx) { owner.progress = p }
             }
         }
         @objc private func tick() {
-            if gestureActive { return }  // 手指位移驱动中，不抢
-            if let tc = coordinator {
-                let p = geometryProgress(tc)
-                setProgress(p)
-                if p >= 1 {
-                    link?.invalidate(); link = nil
-                    setProgress(1)
-                }
-            } else {
-                // 转场结束无条件清晰，绝不留残留模糊
-                link?.invalidate(); link = nil
-                setProgress(1)
+            guard let tc = coordinator else {
+                link?.invalidate(); link = nil; setProgress(1); return
             }
+            setProgress(Double(tc.percentComplete))
         }
     }
 }

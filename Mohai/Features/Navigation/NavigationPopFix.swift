@@ -87,90 +87,44 @@ struct ZoomEdgeOnlyLimiter: UIViewControllerRepresentable {
     func updateUIViewController(_ vc: UIViewController, context: Context) {
         (vc as? Probe)?.applyLimit()
     }
-
+    /// v3.3 重做：单驱动。旧版 interactivePop + zoom pan 双手势
+    /// 同时启用抢手势=时好时坏，0.3s定时器反复改delegate、
+    /// viewWillDisappear清delegate更乱。现：只留zoom pan一个
+    /// 驱动（跟手缩放），pop禁用；找不到zoom pan才启用pop兜底。
+    /// delegate常驻不清除、不定时。
     final class Probe: UIViewController, UIGestureRecognizerDelegate {
-        private var disabledGestures: [UIGestureRecognizer] = []
         private var touchStartX: CGFloat = .greatestFiniteMagnitude
-        private var timer: Timer?
-        private var logFrames = 0
-
         override func viewDidAppear(_ animated: Bool) {
-            super.viewDidAppear(animated)
-            applyLimit(logFrame: true)
-            timer?.invalidate()
-            timer = Timer.scheduledTimer(withTimeInterval: 0.3, repeats: true) { [weak self] _ in
-                self?.applyLimit()
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-                self?.applyLimit(logFrame: true)
-            }
-            NotificationCenter.default.addObserver(
-                self, selector: #selector(chapterChanged),
-                name: .mohaiChapterChanged, object: nil)
-            NotificationCenter.default.addObserver(
-                self, selector: #selector(pageChanged),
-                name: .mohaiPageChanged, object: nil)
+            super.viewDidAppear(animated); applyLimit()
         }
-
         override func viewDidLayoutSubviews() {
-            super.viewDidLayoutSubviews()
-            applyLimit()
+            super.viewDidLayoutSubviews(); applyLimit()
         }
-
-        override func viewWillDisappear(_ animated: Bool) {
-            super.viewWillDisappear(animated)
-            timer?.invalidate(); timer = nil
-            NotificationCenter.default.removeObserver(self)
-            restoreGestures()
-        }
-
-        @objc private func chapterChanged() { applyLimit(logFrame: true) }
-        @objc private func pageChanged() { /* v2.7 翻页不跑手势树检查，降单击/手拖延迟；定时器兜底 */ }
-
-        func applyLimit(logFrame: Bool = false) {
-            guard let nav = navigationController, isViewLoaded, view.window != nil else { return }
-            if logFrame { logGestureTree(nav: nav) }
-            // v3.1 阅读页偶发下滑退出：zoom pan 不只挂 nav.view，
-            // 还可能挂转场容器/顶层 VC view 本身。扫 nav.view +
-            // 全部直接子视图自身的手势（不深入子孙，PVC/滚动 pan 不受影响），
-            // 非 interactivePop 的 pan 一律禁用+delegate 限左边缘。
+        func applyLimit() {
+            guard let nav = navigationController, isViewLoaded,
+                  view.window != nil,
+                  nav.topViewController === parent ?? self
+                      || nav.viewControllers.count > 1 else { return }
             var hosts: [UIView] = [nav.view]
             hosts.append(contentsOf: nav.view.subviews)
-            if let top = nav.topViewController?.view,
-               !hosts.contains(where: { $0 === top }) { hosts.append(top) }
-            for gesture in hosts.flatMap({ $0.gestureRecognizers ?? [] })
-            where gesture is UIPanGestureRecognizer
-                && gesture !== nav.interactivePopGestureRecognizer {
-                // v2.3 竞态双保险：除禁用外再挂 delegate 限 x<24，
-                // 系统在两次定时检查间重新启用 zoom pan 时，
-                // 非边缘右滑仍被 shouldReceive 挡下，不误退出。
-                // v3.2 zoom 跟手靠它自己的 pan scrub 转场，禁用它只剩
-                // interactivePop 触发整段动画=一滑直接退不跟手。
-                // 保留启用，delegate 限左边缘24pt横向右滑（下滑/全屏挡）。
-                if gesture.delegate !== self { gesture.delegate = self }
-                if !gesture.isEnabled { gesture.isEnabled = true }
+            let pans = hosts.flatMap { $0.gestureRecognizers ?? [] }
+                .filter { $0 is UIPanGestureRecognizer
+                    && !($0 is UIScreenEdgePanGestureRecognizer)
+                    && $0 !== nav.interactivePopGestureRecognizer }
+            for g in pans {
+                if g.delegate !== self { g.delegate = self }
+                if !g.isEnabled { g.isEnabled = true }
             }
             if let pop = nav.interactivePopGestureRecognizer {
-                pop.isEnabled = true
-                let delegate = PopDelegate.forNav(nav)
-                if pop.delegate !== delegate { pop.delegate = delegate }
-            }
-        }
-
-        private func logGestureTree(nav: UINavigationController) {
-            logFrames += 1
-            var entries: [String] = []
-            func collect(_ v: UIView, depth: Int) {
-                for g in v.gestureRecognizers ?? [] {
-                    entries.append("\(String(describing: type(of: g)))@\(String(describing: type(of: v))):\(g.isEnabled)")
+                if pans.isEmpty {
+                    pop.isEnabled = true
+                    let d = PopDelegate.forNav(nav)
+                    if pop.delegate !== d { pop.delegate = d }
+                } else {
+                    pop.isEnabled = false  // 单驱动，防抢手势
                 }
-                guard depth < 2 else { return }
-                for sub in v.subviews { collect(sub, depth: depth + 1) }
             }
-            collect(nav.view, depth: 0)
-            readerLog("navGestureTree[\(logFrames)]=" + entries.joined(separator: ","))
         }
-
         func gestureRecognizer(_ g: UIGestureRecognizer,
                                shouldReceive touch: UITouch) -> Bool {
             guard let view = g.view else { return false }
@@ -178,21 +132,14 @@ struct ZoomEdgeOnlyLimiter: UIViewControllerRepresentable {
             return touchStartX < 24
         }
         func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
-            guard let view = g.view else { return false }
-            // v3.1 下滑绝不退出：只许左边缘横向右滑
+            guard let view = g.view, touchStartX < 24 else { return false }
             if let pan = g as? UIPanGestureRecognizer {
                 let t = pan.translation(in: view)
                 if abs(t.y) > abs(t.x) || t.x <= 0 { return false }
             }
-            return touchStartX < 24
+            return true
         }
-
-        private func restoreGestures() {
-            for gesture in disabledGestures {
-                gesture.isEnabled = true
-                if gesture.delegate === self { gesture.delegate = nil }
-            }
-            disabledGestures.removeAll()
-        }
+        func gestureRecognizer(_ g: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { false }
     }
 }
