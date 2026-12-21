@@ -339,10 +339,7 @@ struct DiscoverView: View {
                         .font(.caption2)
                         .padding(.horizontal, 7).padding(.vertical, 2)
                         .background(.secondary.opacity(0.12), in: Capsule())
-                    if result.otherSourceCount > 0 {
-                        Text("\(result.otherSourceCount + 1) 个来源")
-                            .font(.caption2).foregroundStyle(.secondary)
-                    }
+
                 }
             }
             Spacer()
@@ -417,17 +414,16 @@ struct DiscoverView: View {
                     guard Date().timeIntervalSince(lastFlush) >= 0.15
                     else { return }
                     lastFlush = Date()
-                    for item in pending {
-                        LegadoEngine.merged(into: &results,
-                                            index: &mergeIndex, adding: item)
+                    // v2.8 不合并同书多源：每个来源单独一条（仅同源同址去重）
+                    for item in pending where !results.contains(where: { $0.id == item.id }) {
+                        results.append(item)
                     }
                     pending = []
                     refreshSorted()
                 }
             }
-            for item in pending {
-                LegadoEngine.merged(into: &results,
-                                    index: &mergeIndex, adding: item)
+            for item in pending where !results.contains(where: { $0.id == item.id }) {
+                results.append(item)
             }
             isSearching = false
             if results.isEmpty && !Task.isCancelled {
