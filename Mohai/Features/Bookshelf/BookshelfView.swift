@@ -459,7 +459,10 @@ struct BookDetailView: View {
 
                 // B34：重新加载目录（目录为空/源站更新时不用删书重加）
                 Button {
-                    Task { await reloadTOC() }
+                    // v3.1 果冻弹一下再转圈
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                        Task { await reloadTOC() }
+                    }
                 } label: {
                     if reloadingTOC {
                         HStack(spacing: 8) {

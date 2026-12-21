@@ -1060,16 +1060,18 @@ struct ReaderView: View {
     /// 换算滚动进度；滚动→仿真以滚动进度换算字符落到含锚点的整页。
     /// 半行处理：滚动初始偏移在 ReaderTextView 里向下对齐整行行首。
     private func inheritPositionOnModeSwitch(from old: String, to new: String) {
-        guard old != new, !pages.isEmpty else { return }
+        guard old != new else { return }  // v3.1 pages 空也继承，不跳章首
         let fullLen = max(fullAttributed.length, scrollAttributed.length)
         guard fullLen > 0 else { return }
         if new == "scroll" {
             let anchor: Int
             if pageSlices.indices.contains(pageIndex) {
                 anchor = pageSlices[pageIndex].charRange.location
-            } else {
+            } else if !pages.isEmpty {
                 anchor = pages[..<min(pageIndex, pages.count)]
                     .reduce(0) { $0 + $1.length }
+            } else {
+                anchor = Int(progress * Double(fullLen))
             }
             let fraction = min(1, max(0, Double(anchor) / Double(fullLen)))
             scrollInitial = fraction

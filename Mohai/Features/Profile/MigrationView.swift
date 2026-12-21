@@ -92,7 +92,13 @@ struct MigrationView: View {
                 .buttonStyle(PressableButtonStyle())
                 .disabled(busy || webdav.address.isEmpty)
                 Button {
-                    Task { await loadBackups() }
+                    withAnimation(.spring(response: 0.32, dampingFraction: 0.38)) {
+                        backupBounce = true
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                        backupBounce = false
+                        Task { await loadBackups() }
+                    }
                 } label: {
                     HStack(spacing: 8) {
                         Text(busy ? "加载中…" : "查看历史版本")

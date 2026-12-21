@@ -47,6 +47,37 @@ enum TTSHighlight {
 
 /// B3 去双击选词：双击 tap 不开始，长按选中菜单保留。
 final class ReaderUITextView: UITextView {
+    // v3.1 切滚动继承位置：初始偏移等真正布局后（bounds/contentSize
+    // 就绪）再落位。旧版 makeUIView 里 async 设偏移时 bounds 可能为 0，
+    // maxOffset=0 把 y 钳回 0 → 跳章首/第一章开头。
+    var pendingCharOffset: Int?
+    var pendingProgress: Double = 0
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard pendingCharOffset != nil || pendingProgress > 0,
+              bounds.height > 0, bounds.width > 0,
+              attributedText.length > 0 else { return }
+        layoutManager.ensureLayout(for: textContainer)
+        let maxOffset = max(0, contentSize.height - bounds.height)
+        guard maxOffset > 0 else { return }
+        var y = maxOffset * pendingProgress
+        if let charOffset = pendingCharOffset, charOffset > 0,
+           charOffset < attributedText.length {
+            let glyph = layoutManager.glyphIndexForCharacter(at: charOffset)
+            y = layoutManager.lineFragmentRect(
+                forGlyphAt: glyph, effectiveRange: nil).minY
+        }
+        // 半行微调整行：落到所在行行首
+        let glyphs = NSRange(location: 0, length: layoutManager.numberOfGlyphs)
+        layoutManager.enumerateLineFragments(
+            forGlyphRange: glyphs) { rect, _, _, _, stop in
+            if rect.minY <= y, y < rect.maxY {
+                y = rect.minY; stop.pointee = true
+            } else if rect.minY > y { stop.pointee = true }
+        }
+        pendingCharOffset = nil; pendingProgress = 0
+        contentOffset.y = min(maxOffset, max(0, y))
+    }
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         if let tap = gestureRecognizer as? UITapGestureRecognizer,
            tap.numberOfTapsRequired == 2 { return false }
@@ -172,36 +203,8 @@ struct ReaderTextView: UIViewRepresentable {
         view.addGestureRecognizer(tap)
         }
         if scrollable, initialScrollProgress > 0 || (initialCharOffset ?? 0) > 0 {
-            let charOffset = initialCharOffset
-            DispatchQueue.main.async {
-                let maxOffset = max(0, view.contentSize.height - view.bounds.height)
-                var y = maxOffset * initialScrollProgress
-                // v2.6 字符偏移定位：锚点字所在行行首即顶部（整行）
-                if let charOffset, charOffset > 0,
-                   charOffset < view.attributedText.length {
-                    view.layoutManager.ensureLayout(for: view.textContainer)
-                    let glyph = view.layoutManager.glyphIndexForCharacter(
-                        at: charOffset)
-                    let rect = view.layoutManager.lineFragmentRect(
-                        forGlyphAt: glyph, effectiveRange: nil)
-                    y = rect.minY
-                }
-                // v2.6 半行对齐整行：初始偏移落到行中间时向下对齐
-                // 该行行首，顶部不露半行字。
-                view.layoutManager.ensureLayout(for: view.textContainer)
-                let glyphs = NSRange(location: 0,
-                                     length: view.layoutManager.numberOfGlyphs)
-                view.layoutManager.enumerateLineFragments(
-                    forGlyphRange: glyphs) { rect, _, _, _, stop in
-                    if rect.minY <= y, y < rect.maxY {
-                        y = rect.minY
-                        stop.pointee = true
-                    } else if rect.minY > y {
-                        stop.pointee = true
-                    }
-                }
-                view.contentOffset.y = min(maxOffset, max(0, y))
-            }
+            (view as? ReaderUITextView)?.pendingCharOffset = initialCharOffset
+            (view as? ReaderUITextView)?.pendingProgress = initialScrollProgress
         }
         return view
     }
