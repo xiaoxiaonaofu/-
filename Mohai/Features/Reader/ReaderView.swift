@@ -1815,6 +1815,12 @@ struct ReaderView: View {
                     Image(systemName: "sun.max.fill")
                 }
             case "font":
+                // v2.9 亮度行放字号上方
+                HStack(spacing: 12) {
+                    Image(systemName: "sun.min")
+                    Slider(value: brightnessBinding, in: 0.05...1)
+                    Image(systemName: "sun.max.fill")
+                }
                 HStack(spacing: 12) {
                     Text("A").font(.caption)
                     Slider(value: $fontSize, in: 14...30, step: 0.5, onEditingChanged: sliderEditingChanged)
