@@ -1383,7 +1383,7 @@ struct ReaderView: View {
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6)
                             .frame(maxWidth: menuTab == nil ? 340 : .infinity)
-                            .glassEffect(.regular.interactive(),
+                            .glassEffect(.clear.interactive(),
                                          in: Capsule(style: .continuous))
                             .glassEffectID("reader-menu", in: glassNamespace)
                             .glassEffectTransition(.matchedGeometry)
@@ -2089,6 +2089,11 @@ struct PageModeSegmented: View {
                 Capsule(style: .continuous)
                     .fill(Color.black.opacity(isDark ? 0.22 : 0.055))
                     .frame(width: trackW, height: 36)
+                // v2.6 胶囊在文字下层：清玻璃通透，文字压在上面清晰可见
+                pill(width: segW)
+                    .scaleEffect(x: isDragging ? 1.12 : 1,
+                                 y: isDragging ? 1.45 : 1, anchor: .center)
+                    .offset(x: centerX - segW / 2, y: 3)
                 HStack(spacing: 0) {
                     ForEach(items, id: \.1) { item in
                         Text(item.0)
@@ -2100,10 +2105,7 @@ struct PageModeSegmented: View {
                     }
                 }
                 .padding(.horizontal, 3)
-                pill(width: segW)
-                    .scaleEffect(x: isDragging ? 1.12 : 1,
-                                 y: isDragging ? 1.45 : 1, anchor: .center)
-                    .offset(x: centerX - segW / 2, y: 3)
+                .allowsHitTesting(false)
             }
             .contentShape(Capsule(style: .continuous))
             .gesture(DragGesture(minimumDistance: 0)
@@ -2142,7 +2144,7 @@ struct PageModeSegmented: View {
             GlassEffectContainer(spacing: 0) {
                 Color.clear
                     .frame(width: width, height: 30)
-                    .glassEffect(.regular.interactive(),
+                    .glassEffect(.clear.interactive(),
                                  in: Capsule(style: .continuous))
                     .overlay(Capsule(style: .continuous)
                         .strokeBorder(Color.white.opacity(isDark ? 0.35 : 0.8),
@@ -2150,7 +2152,7 @@ struct PageModeSegmented: View {
             }
         } else {
             Capsule(style: .continuous)
-                .fill(Color.white.opacity(isDark ? 0.20 : 0.55))
+                .fill(Color.white.opacity(isDark ? 0.14 : 0.38))
                 .overlay(Capsule(style: .continuous)
                     .strokeBorder(Color.white.opacity(isDark ? 0.28 : 0.65),
                                   lineWidth: 0.5))
