@@ -17,8 +17,8 @@ final class ZoomPopCoordinator: NSObject, UIGestureRecognizerDelegate {
     static let scrimMaxAlpha: CGFloat = 0.15
 
     private enum Keys {
-        static var eligible: UInt8 = 0
-        static var coordinator: UInt8 = 0
+        nonisolated(unsafe) static var eligible: UInt8 = 0
+        nonisolated(unsafe) static var coordinator: UInt8 = 0
     }
 
     private enum Phase { case idle, interactive, settling }
@@ -32,7 +32,7 @@ final class ZoomPopCoordinator: NSObject, UIGestureRecognizerDelegate {
     private var blurOverlay: UIVisualEffectView?
     private var scrim: UIView?
     private var installed = false
-    private static var readerPans: [WeakPan] = []
+    nonisolated(unsafe) private static var readerPans: [WeakPan] = []
 
     private struct WeakPan { weak var value: UIPanGestureRecognizer? }
 
@@ -110,7 +110,7 @@ final class ZoomPopCoordinator: NSObject, UIGestureRecognizerDelegate {
     private func beginTransition() {
         guard let nav, nav.viewControllers.count > 1,
               let top = nav.topViewController?.view else { return }
-        let below = nav.viewControllers[nav.viewControllers.count - 2].view
+        guard let below = nav.viewControllers[nav.viewControllers.count - 2].view else { return }
         outgoing = top
         destination = below
         if below.superview !== nav.view {
