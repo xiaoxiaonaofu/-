@@ -119,7 +119,7 @@ struct BookshelfView: View {
                     list
                 }
             }
-            .blur(radius: popProgress >= 0.999 ? 0 : max(0, 18 * (1 - popProgress)))  // v2.7 半径18：28每帧糊整网格掉帧致残留感
+            .blur(radius: popProgress >= 0.85 ? 0 : max(0, 18 * (1 - popProgress)))  // v2.7 半径18：28每帧糊整网格掉帧致残留感
             .animation(nil, value: popProgress)  // v2.6 模糊直跟手指不走隐式动画
             .overlay(Color.black.opacity(0.15 * (1 - popProgress)).ignoresSafeArea()
                         .allowsHitTesting(false))
@@ -528,7 +528,7 @@ struct BookDetailView: View {
             .frame(maxWidth: .infinity)
         }
         .background(theme.background)
-        .blur(radius: popProgress >= 0.999 ? 0 : max(0, 18 * (1 - popProgress)))
+        .blur(radius: popProgress >= 0.85 ? 0 : max(0, 18 * (1 - popProgress)))
         .animation(nil, value: popProgress)
         .allowsHitTesting(popProgress >= 1)
         .background(PopProgressProbe(progress: $popProgress))
