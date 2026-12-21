@@ -16,6 +16,9 @@ struct MigrationView: View {
     @State private var backups: [WebDAVFile] = []
     @State private var busy = false
     @State private var backupBounce = false
+    @State private var historyBounce = false
+    @State private var historyBusy = false
+    @State private var historyLoaded = false
     @State private var restoreTarget: WebDAVFile?
     // v2.9 自签证书信任确认 + 确认后重试原操作
     @State private var trustPrompt: TrustPrompt?
@@ -93,19 +96,31 @@ struct MigrationView: View {
                 .disabled(busy || webdav.address.isEmpty)
                 Button {
                     withAnimation(.spring(response: 0.32, dampingFraction: 0.38)) {
-                        backupBounce = true
+                        historyBounce = true
                     }
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                        backupBounce = false
+                        historyBounce = false
                         Task { await loadBackups() }
                     }
                 } label: {
                     HStack(spacing: 8) {
-                        Text(busy ? "加载中…" : "查看历史版本")
-                        if busy { ProgressView() }
+                        Text(historyBusy ? "加载中…" : "查看历史版本")
+                            .font(.subheadline.weight(.semibold))
+                        if historyBusy { ProgressView() }
                     }
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .contentShape(Capsule())
+                    .glassSurface(cornerRadius: 22, interactive: true)
+                    .scaleEffect(x: historyBounce ? 0.93 : 1,
+                                 y: historyBounce ? 0.86 : 1)
+                    .animation(.spring(response: 0.32, dampingFraction: 0.38),
+                               value: historyBounce)
                 }
-                .disabled(busy || webdav.address.isEmpty)
+                .buttonStyle(PressableButtonStyle())
+                .disabled(historyBusy || webdav.address.isEmpty)
+                if historyLoaded && backups.isEmpty {
+                    Text("还没有备份记录").font(.caption).foregroundStyle(.secondary)
+                }
                 if let host = URL(string: webdav.address)?.host,
                    let pinned = WebDAVTrust.fingerprint(for: host) {
                     HStack {
@@ -334,8 +349,8 @@ struct MigrationView: View {
     }
 
     private func loadBackups() async {
-        busy = true
-        defer { busy = false }
+        historyBusy = true
+        defer { historyBusy = false; historyLoaded = true }
         webdav.save()
         webdav.password = webdavPassword
         do {

@@ -136,6 +136,13 @@ private final class WebDAVSessionDelegate: NSObject,
         let host = space.host.lowercased()
         if let pinned = WebDAVTrust.fingerprint(for: host) {
             if pinned == fingerprint {
+                // v3.2 指纹已对上仍 TLS 失败：自签叶子作锚点+基本X509策略
+                // （绕主机名不匹配），仅指纹一致时走，不全局关校验。
+                SecTrustSetAnchorCertificates(trust, [leaf] as CFArray)
+                SecTrustSetAnchorCertificatesOnly(trust, false)
+                SecTrustSetPolicies(trust, SecPolicyCreateBasicX509())
+                var err: CFError?
+                _ = SecTrustEvaluateWithError(trust, &err)
                 completionHandler(.useCredential,
                                   URLCredential(trust: trust))
             } else {
