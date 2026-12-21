@@ -6,7 +6,7 @@ enum MohaiSchema {
         BookSource.self, Book.self, Chapter.self, Bookmark.self,
         Note.self, ReplaceRule.self, ReadingSession.self, ReadingStat.self,
     ]
-    static let schema = Schema(models)
+    nonisolated(unsafe) static let schema = Schema(models)
 }
 
 /// 启动日志：Documents/launch.log，每次启动覆盖写。
