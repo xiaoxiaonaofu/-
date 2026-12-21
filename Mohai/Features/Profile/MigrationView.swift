@@ -189,30 +189,30 @@ struct MigrationView: View {
                 Text("书源 \(report.sourcesImported) 个，书籍 \(report.booksImported) 本，章节 \(report.chaptersImported)，阅读记录 \(report.recordsImported)，替换规则 \(report.rulesImported)，跳过 \(report.skipped) 项。")
             }
         }
-        .alert("信任这个服务器证书？",
-               isPresented: Binding(
-                   get: { trustPrompt != nil },
-                   set: { if !$0 { trustPrompt = nil } })) {
-            Button("信任并重试") {
-                if let prompt = trustPrompt {
-                    WebDAVTrust.trust(host: prompt.host,
-                                      fingerprint: prompt.fingerprint)
-                    trustRevision += 1
-                }
-                trustPrompt = nil
-                retryPending()
-            }
-            Button("取消", role: .cancel) {
-                trustPrompt = nil; pendingAction = nil
-            }
-        } message: {
-            if let prompt = trustPrompt {
+        .sheet(item: $trustPrompt) { prompt in
+            VStack(spacing: 16) {
+                Image(systemName: "lock.shield").font(.largeTitle)
+                Text("信任这个服务器证书？").font(.headline)
                 Text((prompt.changed
                       ? "\(prompt.host) 的证书和上次信任的不一样，可能是服务器换了证书，也可能有人冒充。"
                       : "\(prompt.host) 用的是自签/无效证书，系统无法验证。如果这是你自己的 NAS，可以信任它。")
                      + "\n证书指纹：\(WebDAVTrust.short(prompt.fingerprint))"
                      + "\n信任后只认这张证书，证书被换会再次提醒。")
+                    .multilineTextAlignment(.center)
+                Button("信任并重试") {
+                    WebDAVTrust.trust(host: prompt.host,
+                                      fingerprint: prompt.fingerprint)
+                    trustRevision += 1
+                    trustPrompt = nil
+                    retryPending()
+                }
+                .buttonStyle(.borderedProminent)
+                Button("取消", role: .cancel) {
+                    trustPrompt = nil; pendingAction = nil
+                }
             }
+            .padding(24)
+            .presentationDetents([.medium])
         }
     }
 

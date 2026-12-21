@@ -124,8 +124,8 @@ private final class WebDAVSessionDelegate: NSObject,
         guard space.authenticationMethod
                 == NSURLAuthenticationMethodServerTrust,
               let trust = space.serverTrust,
-              let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate],
-              let leaf = chain.first else {
+              SecTrustGetCertificateCount(trust) > 0,
+              let leaf = SecTrustCopyCertificateAtIndex(trust, 0) else {
             completionHandler(.performDefaultHandling, nil); return
         }
         let der = SecCertificateCopyData(leaf) as Data
