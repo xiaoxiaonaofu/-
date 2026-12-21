@@ -392,10 +392,7 @@ struct BookDetailView: View {
     @State private var showReader = false
     @State private var reloadingTOC = false
     @State private var tocMessage: String?
-    @State private var showCoverSearch = false
     @State private var introExpanded = false
-    @State private var exportURL: URL?
-    @State private var exportError: String?
     // v1.1 读书页→详情 侧滑返回门控：转场中详情整体模糊+不可点，返回钮禁用。
     @State private var popProgress: Double = 1
     @State private var popBlur = PopBlurController()
@@ -464,38 +461,6 @@ struct BookDetailView: View {
                 .tint(Color(hex: book.accentHex))
                 .padding(.horizontal, 20)
 
-                Button {
-                    showCoverSearch = true
-                } label: {
-                    Label("换封面（聚合搜图）", systemImage: "photo.on.rectangle.angled")
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 6)
-                }
-                .buttonStyle(PressableBorderedButtonStyle())
-                .padding(.horizontal, 20)
-
-                if let exportURL {
-                    ShareLink(item: exportURL) {
-                        Label("分享导出的 TXT", systemImage: "square.and.arrow.up")
-                            .frame(maxWidth: .infinity).padding(.vertical, 6)
-                    }
-                    .buttonStyle(PressableBorderedButtonStyle())
-                    .padding(.horizontal, 20)
-                } else {
-                    Button {
-                        do { exportURL = try LocalBook.exportTXT(book: book, context: context) }
-                        catch { exportError = error.localizedDescription }
-                    } label: {
-                        Label("导出 TXT（已缓存正文）", systemImage: "doc.text")
-                            .frame(maxWidth: .infinity).padding(.vertical, 6)
-                    }
-                    .buttonStyle(PressableBorderedButtonStyle())
-                    .padding(.horizontal, 20)
-                }
-                if let exportError {
-                    Text(exportError).font(.caption).foregroundStyle(.secondary)
-                }
-
                 // B34：重新加载目录（目录为空/源站更新时不用删书重加）
                 Button {
                     Task { await reloadTOC() }
@@ -543,7 +508,6 @@ struct BookDetailView: View {
             }
         }
         .navigationBarTitleDisplayMode(.inline)
-        .sheet(isPresented: $showCoverSearch) { CoverSearchView(book: book) }
         .navigationDestination(isPresented: $showReader) {
             // A-1 恢复 zoom：全屏 pan 由 ZoomEdgeOnlyLimiter 禁用，
             // 只认左边缘 24pt interactivePop，zoom 跟手缩回封面。

@@ -217,7 +217,7 @@ struct PressableProminentButtonStyle: ButtonStyle {
             .foregroundStyle(.white)
             .background(Color(hex: 0x2E5C6B).opacity(
                 configuration.isPressed ? 0.55 : 1),
-                        in: RoundedRectangle(cornerRadius: 10))
+                        in: Capsule())  // v3.1 恢复圆润胶囊
             .jellyPress(configuration.isPressed)
             .sensoryFeedback(.impact(weight: .light),
                              trigger: configuration.isPressed)
@@ -231,7 +231,7 @@ struct PressableBorderedButtonStyle: ButtonStyle {
             .padding(.horizontal, 14).padding(.vertical, 7)
             .background(Color(hex: 0x2E5C6B).opacity(
                 configuration.isPressed ? 0.35 : 0.15),
-                        in: RoundedRectangle(cornerRadius: 10))
+                        in: Capsule())  // v3.1 恢复圆润胶囊
             .jellyPress(configuration.isPressed)
             .sensoryFeedback(.impact(weight: .light),
                              trigger: configuration.isPressed)

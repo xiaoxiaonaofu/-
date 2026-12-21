@@ -9,6 +9,8 @@ struct CacheManagerView: View {
     @State private var confirmAll = false
     @State private var confirmCover = false
     @State private var refreshTick = 0
+    @State private var exportURL: URL?
+    @State private var exportError: String?
 
     private var cached: [Chapter] { chapters.filter { !$0.content.isEmpty } }
     private var totalBytes: Int {
@@ -63,6 +65,11 @@ struct CacheManagerView: View {
                                     .foregroundStyle(.secondary)
                             }
                             Spacer()
+                            // v3.1 导出已缓存正文移到缓存管理（详情页已删）
+                            Button("导出 TXT") {
+                                do { exportURL = try LocalBook.exportTXT(book: book, context: context) }
+                                catch { exportError = error.localizedDescription }
+                            }
                             Button("清理", role: .destructive) {
                                 confirmBook = book
                             }
@@ -74,6 +81,16 @@ struct CacheManagerView: View {
                         }
                     }
                 }
+            }
+            if let exportURL {
+                Section {
+                    ShareLink(item: exportURL) {
+                        Label("分享导出的 TXT", systemImage: "square.and.arrow.up")
+                    }
+                }
+            }
+            if let exportError {
+                Section { Text(exportError).font(.caption).foregroundStyle(.secondary) }
             }
             Section {
                 Button("清理全部正文缓存", role: .destructive) {

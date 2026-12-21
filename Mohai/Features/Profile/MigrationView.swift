@@ -15,6 +15,7 @@ struct MigrationView: View {
     @State private var webdavPassword = WebDAVConfig.load().password
     @State private var backups: [WebDAVFile] = []
     @State private var busy = false
+    @State private var backupBounce = false
     @State private var restoreTarget: WebDAVFile?
     // v2.9 自签证书信任确认 + 确认后重试原操作
     @State private var trustPrompt: TrustPrompt?
@@ -65,14 +66,30 @@ struct MigrationView: View {
                     webdav.password = webdavPassword
                     message = "WebDAV 配置已保存（密码存钥匙串）"
                 }
+                // v3.1 液态玻璃果冻按钮：按下弹一下，再转圈备份
                 Button {
-                    Task { await backupToWebDAV() }
+                    withAnimation(.spring(response: 0.32, dampingFraction: 0.38)) {
+                        backupBounce = true
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                        backupBounce = false
+                        Task { await backupToWebDAV() }
+                    }
                 } label: {
                     HStack(spacing: 8) {
                         Text(busy ? "备份中…" : "立即备份到 WebDAV")
+                            .font(.subheadline.weight(.semibold))
                         if busy { ProgressView() }
                     }
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .contentShape(Capsule())
+                    .glassSurface(cornerRadius: 22, interactive: true)
+                    .scaleEffect(x: backupBounce ? 0.93 : 1,
+                                 y: backupBounce ? 0.86 : 1)
+                    .animation(.spring(response: 0.32, dampingFraction: 0.38),
+                               value: backupBounce)
                 }
+                .buttonStyle(PressableButtonStyle())
                 .disabled(busy || webdav.address.isEmpty)
                 Button {
                     Task { await loadBackups() }
