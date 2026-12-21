@@ -340,7 +340,7 @@ struct ReaderView: View {
                             .onEnded { _ in closeMenu() })
                     glassMenu
                         .background(AmbientGlow(hex: book.accentHex)
-                            .blur(radius: 40).opacity(0.5))  // G3 菜单环境光
+                            .blur(radius: 18).opacity(0.35))  // v3.3 菜单环境光降负满帧
                         .animation(.spring(response: 0.38,
                                            dampingFraction: 0.82),
                                    value: showMenu)

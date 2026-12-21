@@ -674,7 +674,7 @@ struct PopProgressProbe: UIViewControllerRepresentable {
             setProgress(Double(tc.percentComplete))
             link?.invalidate()
             let l = CADisplayLink(target: self, selector: #selector(tick))
-            l.preferredFramesPerSecond = 120
+            l.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
             l.add(to: .main, forMode: .common); link = l
             tc.animate(alongsideTransition: nil) { [weak self] ctx in
                 self?.link?.invalidate(); self?.link = nil
