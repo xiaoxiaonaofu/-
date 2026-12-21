@@ -142,7 +142,7 @@ struct AboutView: View {
                     .font(.body)
                     .foregroundStyle(.secondary)
                 Text("版本 \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0") · 构建 \(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1")")
-                Text("v2.4 更新：单击翻页恢复仿真卷角效果（九宫格快照近似已移除）；去掉阅读页底部多余横条。")
+                Text("v2.4 更新：单击六位置网格卷页（左上/左中/左下、右上/右中/右下从对应角起卷）；去掉阅读页底部多余横条。")
                     .font(.caption).foregroundStyle(.secondary)
                     .font(.caption)
                     .foregroundStyle(.tertiary)
