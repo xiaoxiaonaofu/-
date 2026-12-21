@@ -207,8 +207,8 @@ struct BookshelfView: View {
                       spacing: 24) {
                 ForEach(Array(filtered.enumerated()), id: \.element.id) { index, book in
                     NavigationLink {
+                        // v3.1 详情全屏 push：zoom 转场像半屏卡片且下滑可推出，删
                         BookDetailView(book: book)
-                            .navigationTransition(.zoom(sourceID: book.id, in: zoomNamespace))
                     } label: {
                         VStack(alignment: .leading, spacing: 8) {
                             BookCover(book: book, width: 104)
@@ -246,8 +246,7 @@ struct BookshelfView: View {
         List {
             ForEach(filtered) { book in
                 NavigationLink {
-                    BookDetailView(book: book)
-                        .navigationTransition(.zoom(sourceID: book.id, in: zoomNamespace))
+                    BookDetailView(book: book)  // v3.1 全屏，只许左边缘侧滑退出
                 } label: {
                     HStack(spacing: 14) {
                         BookCover(book: book, width: 48)
@@ -498,7 +497,7 @@ struct BookDetailView: View {
             .frame(maxWidth: 720)  // I8 iPad/横屏限宽居中
             .frame(maxWidth: .infinity)
         }
-        .background(theme.background)
+        .background(theme.background.ignoresSafeArea())  // v3.1 全屏铺满
         .overlay(PopBlurOverlay(controller: popBlur).ignoresSafeArea())
         .background(PopProgressProbe(progress: $popProgress, blur: popBlur))
         .navigationBarBackButtonHidden(true)
