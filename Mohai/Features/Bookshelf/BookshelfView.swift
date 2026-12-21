@@ -739,14 +739,12 @@ struct PopProgressProbe: UIViewControllerRepresentable {
         /// 真实位置，与手指同帧；percentComplete 兜底 zoom 情形。
         /// 两者都随手指双向变化，不取历史 max，往回拖模糊加深。
         private func geometryProgress(_ tc: UIViewControllerTransitionCoordinator) -> Double {
-            guard let from = tc.view(forKey: .from) else {
-                return min(1, max(0, Double(tc.percentComplete)))
-            }
+            guard let from = tc.view(forKey: .from) else { return lastP }
             let w = navigationController?.view.bounds.width ?? from.bounds.width
             guard w > 0 else { return lastP }
             let presented = from.layer.presentation()?.frame ?? from.frame
-            let geo = Double(presented.minX / w)
-            return min(1, max(0, max(geo, Double(tc.percentComplete))))
+            // v3.1 几何真源 only，不读 percentComplete
+            return min(1, max(0, Double(presented.minX / w)))
         }
         /// 直写禁用动画事务（transaction nil 效果），不取 max 不单调。
         private func setProgress(_ p: Double) {

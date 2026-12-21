@@ -192,9 +192,9 @@ struct SkeletonShimmer: View {
 /// 过冲，一按就知道点到了。只动 transform，不改 layout。
 extension View {
     func jellyPress(_ pressed: Bool) -> some View {
-        scaleEffect(x: pressed && !Motion.reduceMotion ? 0.93 : 1,
-                    y: pressed && !Motion.reduceMotion ? 0.86 : 1)
-            .animation(.spring(response: 0.32, dampingFraction: 0.38),
+        scaleEffect(x: pressed && !Motion.reduceMotion ? 1.05 : 1,
+                    y: pressed && !Motion.reduceMotion ? 0.92 : 1)
+            .animation(.spring(response: 0.28, dampingFraction: 0.62),
                        value: pressed)
     }
 }

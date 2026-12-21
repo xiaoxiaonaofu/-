@@ -373,7 +373,7 @@ struct ReaderView: View {
         .statusBarHidden(statusBarHiddenState)
         .persistentSystemOverlays(.hidden)  // v2.4 阅读页隐藏底部系统横条
         .preferredColorScheme(themeId == ReadingTheme.autoId ? nil : (theme.isDark ? .dark : .light))
-        .sheet(isPresented: $showTOC) { tocSheet }
+        .sheet(isPresented: $showTOC, onDismiss: { tocJumpLock = false }) { tocSheet }
         .sheet(isPresented: $showSettings) { settingsSheet }
         .alert("写批注", isPresented: Binding(
             get: { annotateText != nil },
@@ -1561,7 +1561,7 @@ struct ReaderView: View {
 
     private var menuBarContent: some View {
         HStack(spacing: 2) {
-            menuButton("list.bullet", label: "目录", tab: nil) { showTOC = true }
+            menuButton("list.bullet", label: "目录", tab: nil) { showMenu = false; menuTab = nil; showTOC = true }  // v3.1 开目录即关菜单，底下无菜单不闪
             menuButton("sun.max", label: "亮度", tab: "brightness") {
                 menuTab = menuTab == "brightness" ? nil : "brightness"
             }
@@ -1708,11 +1708,13 @@ struct ReaderView: View {
     // MARK: 目录（卷分组 / 搜索 / 上下章）
 
     @State private var tocSearch = ""
+    @State private var tocJumpLock = false  // v3.1 连点只跳±1
 
     /// v3.0 目录页文字液态玻璃上一章/下一章（替换原跳转进度条）。
     private func tocChapterButton(_ label: String, target: Int?) -> some View {
         Button {
-            guard let target else { return }
+            guard let target, !tocJumpLock else { return }
+            tocJumpLock = true
             chapterIndex = target
             // v3.1 关目录直达阅读，不回菜单页
             showMenu = false; menuTab = nil
