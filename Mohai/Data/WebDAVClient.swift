@@ -129,7 +129,9 @@ private final class WebDAVSessionDelegate: NSObject,
             completionHandler(.performDefaultHandling, nil); return
         }
         let der = SecCertificateCopyData(leaf) as Data
-        let fingerprint = SHA256.hash(data: der)
+        var hasher = SHA256()
+        hasher.update(data: der)
+        let fingerprint = hasher.finalize()
             .map { String(format: "%02x", $0) }.joined()
         let host = space.host.lowercased()
         if let pinned = WebDAVTrust.fingerprint(for: host) {
