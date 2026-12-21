@@ -154,10 +154,12 @@ private final class WebDAVSessionDelegate: NSObject,
         guard space.authenticationMethod
                 == NSURLAuthenticationMethodServerTrust,
               let trust = space.serverTrust,
-              SecTrustGetCertificateCount(trust) > 0,
-              let leaf = SecTrustCopyCertificateAtIndex(trust, 0) else {
+              let chain = SecTrustCopyCertificateChain(trust),
+              CFArrayGetCount(chain) > 0 else {
             completionHandler(.performDefaultHandling, nil); return
         }
+        let leaf = unsafeBitCast(CFArrayGetValueAtIndex(chain, 0),
+                                 to: SecCertificate.self)
         let der = SecCertificateCopyData(leaf) as Data
         var hasher = CryptoKit.SHA256()
         hasher.update(data: der)
