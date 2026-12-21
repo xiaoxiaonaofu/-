@@ -100,6 +100,8 @@ struct ReaderView: View {
     @State private var annotationDraft = ""
     @State private var toast: String?
     @State private var originalBrightness: CGFloat = UIScreen.main.brightness
+    @State private var brightnessCaptured = false  // v2.8 原亮度只在首次进入捕获，sheet 返回不重捕
+    @State private var systemBrightness: Double = Double(UIScreen.main.brightness)  // v2.8 跟随系统同步
     @State private var loadingChapterIndex: Int?     // 防重复加载
     @State private var loadError: String?
     @State private var restoredProgress = false      // 首次进入恢复进度只做一次
@@ -355,6 +357,18 @@ struct ReaderView: View {
             if phase == .inactive || phase == .background {
                 saveProgress()
                 flushStats()
+                // v2.8 切后台恢复系统原亮度，回前台再应用阅读亮度
+                if brightnessCaptured { UIScreen.main.brightness = originalBrightness }
+            } else if phase == .active, brightness >= 0 {
+                UIScreen.main.brightness = brightness
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(
+            for: UIScreen.brightnessDidChangeNotification)) { _ in
+            // v2.8 系统亮度变化（控制中心/自动亮度）同步滑杆；跟随模式不覆盖
+            systemBrightness = Double(UIScreen.main.brightness)
+            if brightness < 0, brightnessCaptured {
+                originalBrightness = UIScreen.main.brightness
             }
         }
         .onReceive(Timer.publish(every: 1, on: .main, in: .common)
@@ -413,13 +427,19 @@ struct ReaderView: View {
             }
             // 字体注册/归一化延后到首屏后，不占入场主线程
             normalizeCustomFontName()
-            originalBrightness = UIScreen.main.brightness
+            if !brightnessCaptured {
+                originalBrightness = UIScreen.main.brightness
+                brightnessCaptured = true
+            }
+            systemBrightness = Double(UIScreen.main.brightness)
             if brightness >= 0 { UIScreen.main.brightness = brightness }
             lastChapterChange = .now
             startReaderWatchdog()
         }
         .onDisappear {
-            UIScreen.main.brightness = originalBrightness
+            // v2.8 退出阅读恢复进入前的系统亮度
+            if brightnessCaptured { UIScreen.main.brightness = originalBrightness }
+            brightnessCaptured = false
             saveProgress()
             flushStats()
             if showTTSBar { tts.stop() }
@@ -1419,7 +1439,7 @@ struct ReaderView: View {
             HStack(spacing: 10) {
                 Text("亮度").font(.subheadline).frame(width: 36, alignment: .leading)
                 Slider(value: Binding(
-                    get: { brightness < 0 ? Double(UIScreen.main.brightness) : brightness },
+                    get: { brightness < 0 ? systemBrightness : brightness },
                     set: { brightness = $0; UIScreen.main.brightness = $0 }),
                     in: 0.05...1)
                 Button {
@@ -1433,6 +1453,21 @@ struct ReaderView: View {
                     .foregroundStyle(warmLight ? Color.accentColor : theme.foreground)
                 }
                 .buttonStyle(.plain)
+            }
+            HStack(spacing: 10) {
+                Text("").frame(width: 36)
+                Button {
+                    brightness = -1
+                    UIScreen.main.brightness = originalBrightness
+                    systemBrightness = Double(originalBrightness)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: brightness < 0 ? "checkmark.circle.fill" : "circle")
+                        Text("跟随系统亮度").font(.subheadline)
+                    }
+                    .foregroundStyle(brightness < 0 ? Color.accentColor : theme.foreground)
+                }.buttonStyle(.plain)
+                Spacer(minLength: 0)
             }
             // 字号 A- 数值 A+ 字体
             HStack(spacing: 10) {
@@ -1732,7 +1767,7 @@ struct ReaderView: View {
                 HStack(spacing: 12) {
                     Image(systemName: "sun.min")
                     Slider(value: Binding(
-                        get: { brightness < 0 ? Double(UIScreen.main.brightness) : brightness },
+                        get: { brightness < 0 ? systemBrightness : brightness },
                         set: {
                             brightness = $0
                             UIScreen.main.brightness = $0
@@ -1975,7 +2010,7 @@ struct ReaderView: View {
                         }
                         Section("亮度") {
                             Slider(value: Binding(
-                                get: { brightness < 0 ? Double(UIScreen.main.brightness) : brightness },
+                                get: { brightness < 0 ? systemBrightness : brightness },
                                 set: {
                                     brightness = $0
                                     UIScreen.main.brightness = $0
