@@ -173,7 +173,22 @@ struct ReaderTextView: UIViewRepresentable {
         if scrollable, initialScrollProgress > 0 {
             DispatchQueue.main.async {
                 let maxOffset = max(0, view.contentSize.height - view.bounds.height)
-                view.contentOffset.y = maxOffset * initialScrollProgress
+                var y = maxOffset * initialScrollProgress
+                // v2.6 半行对齐整行：初始偏移落到行中间时向下对齐
+                // 该行行首，顶部不露半行字。
+                view.layoutManager.ensureLayout(for: view.textContainer)
+                let glyphs = NSRange(location: 0,
+                                     length: view.layoutManager.numberOfGlyphs)
+                view.layoutManager.enumerateLineFragments(
+                    forGlyphRange: glyphs) { rect, _, _, _, stop in
+                    if rect.minY <= y, y < rect.maxY {
+                        y = rect.minY
+                        stop.pointee = true
+                    } else if rect.minY > y {
+                        stop.pointee = true
+                    }
+                }
+                view.contentOffset.y = min(maxOffset, max(0, y))
             }
         }
         return view

@@ -371,6 +371,9 @@ struct ReaderView: View {
             guard !typographySliderEditing else { return }
             commitTypographyRepaginate()
         }
+        .onChange(of: pageMode) { old, new in
+            inheritPositionOnModeSwitch(from: old, to: new)
+        }
         .onChange(of: colorScheme) { _, _ in
             repaginate(size: lastSize, keepProgress: true)
         }
@@ -1003,6 +1006,42 @@ struct ReaderView: View {
             }
         } else {
             commitTypographyRepaginate()
+        }
+    }
+
+    /// v2.6 模式切换继承位置（字符锚点）：仿真→滚动以当前页首字
+    /// 换算滚动进度；滚动→仿真以滚动进度换算字符落到含锚点的整页。
+    /// 半行处理：滚动初始偏移在 ReaderTextView 里向下对齐整行行首。
+    private func inheritPositionOnModeSwitch(from old: String, to new: String) {
+        guard old != new, !pages.isEmpty else { return }
+        let fullLen = max(fullAttributed.length, scrollAttributed.length)
+        guard fullLen > 0 else { return }
+        if new == "scroll" {
+            let anchor: Int
+            if pageSlices.indices.contains(pageIndex) {
+                anchor = pageSlices[pageIndex].charRange.location
+            } else {
+                anchor = pages[..<min(pageIndex, pages.count)]
+                    .reduce(0) { $0 + $1.length }
+            }
+            let fraction = min(1, max(0, Double(anchor) / Double(fullLen)))
+            scrollInitial = fraction
+            scrollProgress = fraction
+        } else if new == "curl" {
+            let anchor = Int(scrollProgress * Double(fullLen))
+            if !pageSlices.isEmpty {
+                pageIndex = pageSlices.lastIndex {
+                    $0.charRange.location <= anchor
+                } ?? 0
+            } else {
+                var acc = 0
+                for (i, pg) in pages.enumerated() {
+                    pageIndex = i
+                    if acc + pg.length > anchor { break }
+                    acc += pg.length
+                }
+            }
+            pageIndex = min(max(0, pageIndex), max(0, pages.count - 1))
         }
     }
 
