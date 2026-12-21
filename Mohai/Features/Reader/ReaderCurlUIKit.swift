@@ -216,10 +216,6 @@ struct CurlPageView: UIViewControllerRepresentable {
         /// v2.3 灰字修复-on-sync：alpha/opacity 残留、游离快照层、
         /// rasterize 残留每次 sync 清理（不动 PVC 内部卷角层）。
         private func repairAppearance() {
-            if !animating, let overlay = meshOverlay {
-                overlay.removeFromSuperview()
-                meshOverlay = nil
-            }
             guard let pvc else { return }
             pvc.view.alpha = 1
             pvc.view.layer.opacity = 1
@@ -330,12 +326,6 @@ struct CurlPageView: UIViewControllerRepresentable {
                     return
                 }
                 self.animating = false
-                self.meshOverlay?.removeFromSuperview()
-                self.meshOverlay = nil
-                if let pvc = self.pvc {
-                    for g in pvc.gestureRecognizers
-                    where g is UIPanGestureRecognizer { g.isEnabled = true }
-                }
                 if let actual = self.pvc?.viewControllers?.first as? PageHost {
                     self.currentIndex = actual.index
                 }
@@ -365,172 +355,11 @@ struct CurlPageView: UIViewControllerRepresentable {
             let delta = location.x < third ? -1
                 : (location.x > third * 2 ? 1 : 0)
             guard delta != 0 else { owner.onEdgeTap?(0); return }
-            // 六位置：左上/左中/左下上一页，右上/右中/右下下一页，
-            // 上/下行从对应角起卷、中行平翻（网格卷页，单击专用）。
-            let rowThird = view.bounds.height / 3
-            let row = location.y < rowThird ? -1
-                : (location.y > rowThird * 2 ? 1 : 0)
-            let target = currentIndex + delta
-            if !animating, owner.pages.indices.contains(target),
-               meshFlip(delta: delta, row: row, target: target) {
-                return
-            }
+            // v2.4 单击回退 PVC 原生 pageCurl 卷角（sync animated 通道）；
+            // 快照九宫格近似真机无效果已删除/延期，不再拦截单击。
             owner.onEdgeTap?(delta)
         }
 
-
-        // MARK: 六位置网格卷页（单击专用；手拖仍 PVC 原生）
-        /// 条带网格：整页快照切 40 条竖片，每片按圆柱弯折积分定位+
-        /// rotateY，拼成真卷曲面。row=-1/0/1（上/中/下）决定起卷角：
-        /// 上行顶角领先（片层上倾）、中行平翻、下行底角领先。
-        /// 隔离：overlay 挂 window（不挂 PVC.view，setViewControllers
-        /// 不会清掉它——v2.3 无效果根因）；动画期禁 PVC pan，落页恢复；
-        /// 边界跨章/动画中连点仍走 PVC 通道排队。
-        private var meshOverlay: UIView?
-        private func pageSnapshot(_ host: PageHost) -> UIImage? {
-            guard let pvc, let window = pvc.view.window else { return nil }
-            let frame = pvc.view.convert(pvc.view.bounds, to: window)
-            let wasIn = host.view.superview != nil
-            if !wasIn {
-                host.view.frame = frame
-                window.addSubview(host.view)
-            }
-            host.view.alpha = 1
-            host.view.layoutIfNeeded()
-            defer { if !wasIn { host.view.removeFromSuperview() } }
-            let renderer = UIGraphicsImageRenderer(bounds: pvc.view.bounds)
-            return renderer.image { _ in
-                host.view.drawHierarchy(in: pvc.view.bounds,
-                                        afterScreenUpdates: true)
-            }
-        }
-        private func meshFlip(delta: Int, row: Int, target: Int) -> Bool {
-            guard let pvc, let window = pvc.view.window,
-                  let targetHost = host(target) else { return false }
-            let snapHost = delta > 0
-                ? (pvc.viewControllers?.first as? PageHost) : targetHost
-            guard let snapHost, let image = pageSnapshot(snapHost),
-                  let cg = image.cgImage else { return false }
-            let bounds = pvc.view.bounds
-            let W = bounds.width, H = bounds.height
-            let container = UIView(frame: pvc.view.convert(bounds, to: window))
-            container.isUserInteractionEnabled = false
-            container.backgroundColor = .clear
-            var persp = CATransform3DIdentity
-            persp.m34 = -1.0 / 1100.0
-            container.layer.sublayerTransform = persp
-            window.addSubview(container)
-            meshOverlay = container
-            // 仲裁隔离：动画期 PVC pan 禁用，tap 连点走 pendingTarget
-            for g in pvc.gestureRecognizers where g is UIPanGestureRecognizer {
-                g.isEnabled = false
-            }
-            animating = true
-            armWatchdog()
-            currentIndex = target
-            owner.pageIndex = target
-            if delta > 0 {
-                targetHost.view.frame = bounds
-                pvc.setViewControllers([targetHost], direction: .forward,
-                                       animated: false)
-            }
-            let slices = 40
-            let sw = W / CGFloat(slices)
-            let scale = image.scale
-            // 进度采样：next 0→1，prev 1→0
-            let steps = 16
-            let progresses: [CGFloat] = (0...steps).map {
-                let t = CGFloat($0) / CGFloat(steps)
-                let eased = 1 - pow(1 - t, 2.2)
-                return delta > 0 ? eased : 1 - eased
-            }
-            // 弯折模型：phi(u)=p*pi*u^0.72，位置沿弧长积分
-            func sliceTransform(_ i: Int, _ p: CGFloat) -> (CATransform3D, CGFloat) {
-                let u0 = CGFloat(i) / CGFloat(slices)
-                var x: CGFloat = 0, z: CGFloat = 0
-                let seg = 24
-                for k in 0..<seg {
-                    let u = u0 * CGFloat(k) / CGFloat(seg)
-                    let phi = p * .pi * pow(u, 0.72)
-                    let ds = (u0 * W) / CGFloat(seg)
-                    x += cos(phi) * ds
-                    z += sin(phi) * ds
-                }
-                let uMid = (CGFloat(i) + 0.5) / CGFloat(slices)
-                let phiMid = p * .pi * pow(uMid, 0.72)
-                let lead = sin(min(1, p) * .pi)  // 中途最明显，落页归零
-                let yOff = CGFloat(row) * lead * uMid * H * 0.10
-                let tilt = CGFloat(row) * lead * uMid * 0.16
-                var t = CATransform3DIdentity
-                t = CATransform3DTranslate(t, x, yOff, z)
-                t = CATransform3DRotate(t, -phiMid, 0, 1, 0)
-                t = CATransform3DRotate(t, tilt, 0, 0, 1)
-                return (t, sin(phiMid) * 0.30)
-            }
-            CATransaction.begin()
-            CATransaction.setCompletionBlock { [weak self] in
-                Task { @MainActor in
-                    guard let self else { return }
-                    if delta < 0 {
-                        targetHost.view.frame = bounds
-                        self.pvc?.setViewControllers(
-                            [targetHost], direction: .reverse, animated: false)
-                    }
-                    container.removeFromSuperview()
-                    if self.meshOverlay === container { self.meshOverlay = nil }
-                    if let pvc = self.pvc {
-                        for g in pvc.gestureRecognizers
-                        where g is UIPanGestureRecognizer { g.isEnabled = true }
-                    }
-                    self.animating = false
-                    self.watchdog?.cancel()
-                    self.drainPending()
-                }
-            }
-            for i in 0..<slices {
-                let crop = CGRect(x: CGFloat(i) * sw * scale, y: 0,
-                                  width: (sw + 1) * scale,
-                                  height: H * scale)
-                guard let part = cg.cropping(to: crop) else { continue }
-                let layer = CALayer()
-                layer.contents = part
-                layer.contentsScale = scale
-                layer.isDoubleSided = true
-                layer.anchorPoint = CGPoint(x: 0, y: 0.5)
-                layer.bounds = CGRect(x: 0, y: 0, width: sw + 1, height: H)
-                layer.position = CGPoint(x: 0, y: H / 2)
-                let shade = CALayer()
-                shade.frame = layer.bounds
-                shade.backgroundColor = UIColor.black.cgColor
-                shade.opacity = 0
-                layer.addSublayer(shade)
-                container.layer.addSublayer(layer)
-                var transforms: [CATransform3D] = []
-                var shades: [Float] = []
-                for p in progresses {
-                    let (t, s) = sliceTransform(i, p)
-                    transforms.append(t)
-                    shades.append(Float(s))
-                }
-                layer.transform = transforms.last ?? CATransform3DIdentity
-                let anim = CAKeyframeAnimation(keyPath: "transform")
-                anim.values = transforms.map { NSValue(caTransform3D: $0) }
-                anim.duration = 0.55
-                anim.fillMode = .forwards
-                anim.isRemovedOnCompletion = false
-                layer.add(anim, forKey: "meshFlip")
-                shade.opacity = shades.last ?? 0
-                let sAnim = CAKeyframeAnimation(keyPath: "opacity")
-                sAnim.values = shades
-                sAnim.duration = 0.55
-                sAnim.fillMode = .forwards
-                sAnim.isRemovedOnCompletion = false
-                shade.add(sAnim, forKey: "meshShade")
-            }
-            CATransaction.commit()
-            readerLog("meshFlip delta=\(delta) row=\(row) target=\(target)")
-            return true
-        }
 
         func gestureRecognizer(
             _ g: UIGestureRecognizer,
