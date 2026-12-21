@@ -2116,6 +2116,8 @@ struct ReaderView: View {
             }
             .navigationTitle("阅读设置")
             .navigationBarTitleDisplayMode(.inline)
+            // v2.9 日夜切换立即生效：sheet 跟随主题色深，不用退出重进
+            .preferredColorScheme(theme.isDark ? .dark : .light)
             .fileImporter(isPresented: $showFontImporter,
                           allowedContentTypes: [.font]) { result in
                 if case .success(let url) = result { importFont(url) }
