@@ -77,6 +77,11 @@ struct CurlPageView: UIViewControllerRepresentable {
         /// 页 hosting 缓存：PVC dataSource 会反复索要邻页，
         /// 每次新建 hosting+UITextView 是跟手失败/卡顿来源之一。
         private var hostCache: [Int: PageHost] = [:]
+        /// v2.1 进阅读防误翻：PVC 刚挂载时，点「继续阅读」的那次触摸抬起
+        /// 可能落到三区 tap 上；且进度恢复可能在挂载后才改 pageIndex。
+        /// 挂载后 0.9s 内忽略 tap、pageIndex 变化只无动画定位，不卷页。
+        private let mountedAt = Date.now
+        private var gestureTransition = false
 
         init(owner: CurlPageView) { self.owner = owner }
 
@@ -150,15 +155,21 @@ struct CurlPageView: UIViewControllerRepresentable {
             guard let pvc, !owner.pages.isEmpty else { return }
             let target = min(max(0, owner.pageIndex), owner.pages.count - 1)
             if makeSignature() != signature {
-                hostCache.removeAll()
                 if animating {
+                    // 转场中清缓存会抽走 PVC 正在用的 hosting，手动翻页失效；
+                    // 只记 pendingReset，落页后 drainPending 再清。
                     pendingReset = true
                 } else {
+                    hostCache.removeAll()
                     reset(to: target)
                 }
                 return
             }
             guard target != currentIndex else { return }
+            if Date.now.timeIntervalSince(mountedAt) < 0.9 {
+                reset(to: target)   // 进阅读进度恢复：无动画定位，禁止自动卷一页
+                return
+            }
             if animating {
                 pendingTarget = target
                 return
@@ -169,12 +180,21 @@ struct CurlPageView: UIViewControllerRepresentable {
             h.view.frame = pvc.view.bounds
             let direction: UIPageViewController.NavigationDirection =
                 target > currentIndex ? .forward : .reverse
-            pvc.setViewControllers([h], direction: direction, animated: true) { [weak self] _ in
+            pvc.setViewControllers([h], direction: direction, animated: true) { [weak self] finished in
                 Task { @MainActor in
                     guard let self else { return }
                     self.animating = false
                     self.watchdog?.cancel()
-                    self.currentIndex = target
+                    if finished {
+                        self.currentIndex = target
+                    } else if let actual = self.pvc?.viewControllers?.first as? PageHost {
+                        // 动画被打断：以 PVC 实际页为准对齐，防两边脱节后翻不动。
+                        self.currentIndex = actual.index
+                        if self.owner.pageIndex != actual.index,
+                           self.pendingTarget == nil {
+                            self.owner.pageIndex = actual.index
+                        }
+                    }
                     self.drainPending()
                 }
             }
@@ -201,14 +221,23 @@ struct CurlPageView: UIViewControllerRepresentable {
                 try? await Task.sleep(for: .seconds(1.2))
                 guard let self, !Task.isCancelled, self.animating else { return }
                 self.animating = false
-                self.currentIndex = self.owner.pageIndex
+                if let actual = self.pvc?.viewControllers?.first as? PageHost {
+                    self.currentIndex = actual.index
+                }
                 self.drainPending()
             }
         }
 
         // MARK: 三区 tap（不抢 pan）
         @objc func handleTap(_ gesture: UITapGestureRecognizer) {
-            guard let view = gesture.view, !animating else { return }
+            guard let view = gesture.view else { return }
+            // 进阅读 0.9s 内忽略 tap：防「继续阅读」触摸抬起穿透自动翻页。
+            guard Date.now.timeIntervalSince(mountedAt) >= 0.9 else { return }
+            // 动画中左右 tap 不丢弃：照常回调，sync 会排进 pendingTarget 落页后补翻；
+            // 中间呼菜单在动画中忽略，防菜单与卷页叠加。
+            let loc0 = gesture.location(in: view)
+            if animating, loc0.x >= view.bounds.width / 3,
+               loc0.x <= view.bounds.width * 2 / 3 { return }
             let location = gesture.location(in: view)
             if location.x < 24 { return }   // 左边缘留给系统返回
             let third = view.bounds.width / 3
@@ -249,11 +278,13 @@ struct CurlPageView: UIViewControllerRepresentable {
             _ pvc: UIPageViewController, didFinishAnimating finished: Bool,
             previousViewControllers: [UIViewController], transitionCompleted completed: Bool) {
             animating = false
+            gestureTransition = false
             watchdog?.cancel()
-            if completed,
-               let h = pvc.viewControllers?.first as? PageHost {
+            // 无论完成还是取消，都以 PVC 实际显示页对齐两边，
+            // 防取消后 currentIndex/pageIndex 与实际页脱节、之后翻不动。
+            if let h = pvc.viewControllers?.first as? PageHost {
                 currentIndex = h.index
-                if owner.pageIndex != h.index {
+                if owner.pageIndex != h.index, pendingTarget == nil, !pendingReset {
                     owner.pageIndex = h.index
                 }
             }
