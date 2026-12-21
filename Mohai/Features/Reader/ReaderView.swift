@@ -355,6 +355,15 @@ struct ReaderView: View {
                                 .combined(with: .opacity)
                                 .combined(with: .offset(y: 16))))
                 }
+                if overlay == .toc {
+                    // v3.3 目录改overlay不用sheet：sheet dismiss点穿
+                    // 是跳章回菜单根源。overlay同事务移除，菜单帧0。
+                    tocSheet
+                        .background(.ultraThinMaterial)
+                        .ignoresSafeArea()
+                        .transition(.move(edge: .bottom))
+                        .zIndex(10)
+                }
                 if let toast {
                     GlassToast(message: toast)
                         .padding(.bottom, 96)
@@ -391,7 +400,7 @@ struct ReaderView: View {
         .statusBarHidden(statusBarHiddenState)
         .persistentSystemOverlays(.hidden)  // v2.4 阅读页隐藏底部系统横条
         .preferredColorScheme(themeId == ReadingTheme.autoId ? nil : (theme.isDark ? .dark : .light))
-        .sheet(isPresented: Binding(get: { overlay == .toc }, set: { if !$0, overlay == .toc { overlay = .idle } }), onDismiss: { tocJumpLock = false }) { tocSheet }
+
         .sheet(isPresented: Binding(get: { overlay == .settings }, set: { if !$0, overlay == .settings { overlay = .idle } })) { settingsSheet }
         .alert("写批注", isPresented: Binding(
             get: { annotateText != nil },
@@ -408,13 +417,17 @@ struct ReaderView: View {
         }
         .onReceive(Timer.publish(every: 1, on: .main, in: .common)
             .autoconnect()) { _ in handleSecondTick() }
-        .onChange(of: pageIndex) { _, new in
+        .onChange(of: pageIndex) { old, new in
             NotificationCenter.default.post(name: .mohaiPageChanged, object: nil)
             scheduleSaveProgress()
-            lastPageTurnAt = .now
-            if pages.indices.contains(new) {
-                statChars += pages[new].length
+            // v3.3 统计以实际阅读为准：只计顺序翻过且停留>=1.5s的页，
+            // 跳章/跳页落点、快速连翻掠过的页不计入字数。
+            if abs(new - old) == 1,
+               Date.now.timeIntervalSince(lastPageTurnAt) >= 1.5,
+               pages.indices.contains(old) {
+                statChars += pages[old].length
             }
+            lastPageTurnAt = .now
         }
         .onChange(of: typography) { _, _ in
             // v2.6 滑杆拖动中不逐帧重排（卡顿+页码乱跳），松手才重排
@@ -1735,7 +1748,7 @@ struct ReaderView: View {
             guard let target, !tocJumpLock else { return }
             tocJumpLock = true
             suppressMenuUntil = Date().addingTimeInterval(0.8)
-            transitionOverlay(.idle); menuTab = nil
+            transitionOverlay(.idle); menuTab = nil; tocJumpLock = false
             chapterIndex = target
         } label: {
             Text(label)
@@ -1764,7 +1777,7 @@ struct ReaderView: View {
                             ForEach(group.chapters) { chapter in
                                 Button {
                                     suppressMenuUntil = Date().addingTimeInterval(0.8)
-                                    transitionOverlay(.idle); menuTab = nil
+                                    transitionOverlay(.idle); menuTab = nil; tocJumpLock = false
                                     chapterIndex = chapter.index
                                 } label: {
                                     HStack {
@@ -1798,8 +1811,10 @@ struct ReaderView: View {
             }
             .navigationTitle("目录")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .topBarTrailing) {
+                Button("关闭") { transitionOverlay(.idle) }
+            } }
         }
-        .presentationDetents([.medium, .large])
     }
 
     private var volumeGroups: [(volume: String, chapters: [Chapter])] {
