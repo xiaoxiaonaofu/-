@@ -320,18 +320,33 @@ struct DiscoverView: View {
 
     private func resultRow(_ result: SearchResult) -> some View {
         HStack(alignment: .top, spacing: 14) {
-            RoundedRectangle(cornerRadius: 8)
-                .fill(LinearGradient(colors: [Color(hex: 0x2E5C6B), Color(hex: 0x2E5C6B).opacity(0.6)],
-                                     startPoint: .topLeading, endPoint: .bottomTrailing))
-                .frame(width: 52, height: 73)
-                .overlay {
-                    Text(String(result.title.prefix(2)))
-                        .font(.system(size: 15, weight: .semibold, design: .serif))
-                        .foregroundStyle(.white)
+            Group {
+                if let url = URL(string: result.coverURL), !result.coverURL.isEmpty {
+                    AsyncImage(url: url) { image in
+                        image.resizable().scaledToFill()
+                    } placeholder: {
+                        RoundedRectangle(cornerRadius: 8).fill(Color(hex: 0x2E5C6B).opacity(0.6))
+                    }
+                } else {
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(LinearGradient(colors: [Color(hex: 0x2E5C6B), Color(hex: 0x2E5C6B).opacity(0.6)],
+                                             startPoint: .topLeading, endPoint: .bottomTrailing))
+                        .overlay {
+                            Text(String(result.title.prefix(2)))
+                                .font(.system(size: 15, weight: .semibold, design: .serif))
+                                .foregroundStyle(.white)
+                        }
                 }
+            }
+            .frame(width: 52, height: 73)
+            .clipShape(RoundedRectangle(cornerRadius: 8))
             VStack(alignment: .leading, spacing: 4) {
                 Text(result.title).font(.body.weight(.medium))
                 Text(result.author).font(.caption).foregroundStyle(.secondary)
+                if !result.lastChapter.isEmpty {
+                    Text("最新：\(result.lastChapter)").font(.caption)
+                        .foregroundStyle(.secondary).lineLimit(1)
+                }
                 Text(result.intro).font(.caption)
                     .foregroundStyle(.secondary).lineLimit(2)
                 HStack(spacing: 6) {

@@ -315,6 +315,8 @@ struct LegadoEngine: SourceEngineProtocol {
                 intro: engine.firstString(rule: rules["intro"],
                                           field: "ruleSearch.intro", in: item) ?? "",
                 bookURL: bookURL,
+                lastChapter: engine.firstString(rule: rules["lastChapterTitle"],
+                                                field: "ruleSearch.lastChapterTitle", in: item) ?? "",
                 sources: [SourceRef(sourceId: source.bookSourceUrl,
                                     sourceName: source.bookSourceName,
                                     bookURL: bookURL)]

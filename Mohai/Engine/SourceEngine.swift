@@ -50,6 +50,7 @@ struct SearchResult: Identifiable, Sendable, Hashable {
     let coverURL: String
     let intro: String
     let bookURL: String
+    var lastChapter: String = ""
     /// 同书多源合并后的全部来源（含自己）。
     var sources: [SourceRef] = []
     /// 其余来源数（不含自己）。
