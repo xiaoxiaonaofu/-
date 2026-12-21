@@ -142,7 +142,7 @@ struct AboutView: View {
                     .font(.body)
                     .foregroundStyle(.secondary)
                 Text("版本 \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0") · 构建 \(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1")")
-                Text("v2.6 更新：快速连点合并翻页不卡住；保留系统仿真卷页、底部横条去除与发现页未测书源可用。")
+                Text("v2.7 更新：手拖跨章、侧滑模糊双向跟手、翻页延迟优化；菜单番茄式布局保留液态玻璃；新增覆盖/平移/淡入翻页。")
                     .font(.caption).foregroundStyle(.secondary)
                     .font(.caption)
                     .foregroundStyle(.tertiary)

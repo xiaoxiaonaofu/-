@@ -97,7 +97,7 @@ struct ZoomEdgeOnlyLimiter: UIViewControllerRepresentable {
             super.viewDidAppear(animated)
             applyLimit(logFrame: true)
             timer?.invalidate()
-            timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+            timer = Timer.scheduledTimer(withTimeInterval: 0.3, repeats: true) { [weak self] _ in
                 self?.applyLimit()
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
@@ -124,7 +124,7 @@ struct ZoomEdgeOnlyLimiter: UIViewControllerRepresentable {
         }
 
         @objc private func chapterChanged() { applyLimit(logFrame: true) }
-        @objc private func pageChanged() { applyLimit() }
+        @objc private func pageChanged() { /* v2.7 翻页不跑手势树检查，降单击/手拖延迟；定时器兜底 */ }
 
         func applyLimit(logFrame: Bool = false) {
             guard let nav = navigationController, isViewLoaded, view.window != nil else { return }

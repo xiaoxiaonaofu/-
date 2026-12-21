@@ -119,7 +119,7 @@ struct BookshelfView: View {
                     list
                 }
             }
-            .blur(radius: max(0, 28 * (1 - popProgress)))  // v2.6 全程线性无上限平台
+            .blur(radius: popProgress >= 0.999 ? 0 : max(0, 18 * (1 - popProgress)))  // v2.7 半径18：28每帧糊整网格掉帧致残留感
             .animation(nil, value: popProgress)  // v2.6 模糊直跟手指不走隐式动画
             .overlay(Color.black.opacity(0.15 * (1 - popProgress)).ignoresSafeArea()
                         .allowsHitTesting(false))
@@ -528,7 +528,7 @@ struct BookDetailView: View {
             .frame(maxWidth: .infinity)
         }
         .background(theme.background)
-        .blur(radius: max(0, 26 * (1 - popProgress)))
+        .blur(radius: popProgress >= 0.999 ? 0 : max(0, 18 * (1 - popProgress)))
         .animation(nil, value: popProgress)
         .allowsHitTesting(popProgress >= 1)
         .background(PopProgressProbe(progress: $popProgress))
@@ -640,45 +640,62 @@ struct PopProgressProbe: UIViewControllerRepresentable {
     final class Probe: UIViewController {
         var owner: PopProgressProbe
         private var link: CADisplayLink?
+        private var lastP: Double = 1
         init(owner: PopProgressProbe) { self.owner = owner; super.init(nibName: nil, bundle: nil) }
         required init?(coder: NSCoder) { fatalError() }
+        /// v2.7 探针 VC 挂在 SwiftUI background 里，自身 transitionCoordinator
+        /// 可能为 nil（zoom 转场挂在 nav 上），旧版因此拿不到 percentComplete：
+        /// 双向跟手失效、清模糊等 viewDidAppear 迟到残留 1-2s。
+        /// 改从 navigationController 取 coordinator，双路兜底。
+        private var coordinator: UIViewControllerTransitionCoordinator? {
+            transitionCoordinator ?? navigationController?.transitionCoordinator
+        }
         override func viewWillAppear(_ animated: Bool) {
             super.viewWillAppear(animated)
-            guard let tc = transitionCoordinator, tc.isInteractive else {
-                setProgress(1); return
-            }
+            guard let tc = coordinator else { setProgress(1); return }
             setProgress(Double(tc.percentComplete))
             link?.invalidate()
             let l = CADisplayLink(target: self, selector: #selector(tick))
+            l.preferredFramesPerSecond = 120
             l.add(to: .main, forMode: .common); link = l
+            // 权威终态：coordinator completion（完成/取消都回调）
             tc.animate(alongsideTransition: nil) { [weak self] ctx in
                 self?.link?.invalidate(); self?.link = nil
-                // v2.6 落定/取消立即清模糊（不走动画）：快速侧滑后
-                // 模糊残留 1-2s 正是动画/回调延迟叠加。
-                self?.setProgress(1)
+                // 完成→清晰(1)；取消→回糊(0)被阅读页盖住，下次侧滑从糊起
+                self?.setProgress(ctx.isCancelled ? 0 : 1)
             }
-            // v2.6 兜底：转场回调丢失时 0.4s 强制清模糊
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
-                guard let self, self.transitionCoordinator == nil else { return }
+            tc.notifyWhenInteractionChanges { [weak self] ctx in
+                guard !ctx.isCancelled else { return }
+                // 松手决定完成：转场动画期间 displayLink 继续跟到 1
+                _ = self
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
+                guard let self, self.coordinator == nil else { return }
                 self.link?.invalidate(); self.link = nil
-                self.setProgress(1)
+                if self.lastP > 0.5 { self.setProgress(1) }
             }
         }
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
-            // v2.6 兜底：转场真正结束立即清模糊，不依赖 coordinator 回调。
             link?.invalidate(); link = nil
             setProgress(1)
         }
-        /// v2.6 双向跟手：percentComplete 逐帧直写（禁用动画事务），
-        /// 手指往回拖模糊同步加深、往前拖同步变清，无滞后残留。
+        override func viewWillDisappear(_ animated: Bool) {
+            super.viewWillDisappear(animated)
+            // 被 push 盖住时预置糊态，侧滑预览从糊渐清
+            if coordinator != nil { setProgress(0) }
+        }
+        /// 双向跟手：percentComplete 逐帧直写不钳制不取 max，
+        /// 往回拖模糊同步加深、往前拖同步变清。
         private func setProgress(_ p: Double) {
+            if abs(p - lastP) < 0.001, p != 0, p != 1 { return }
+            lastP = p
             var tx = Transaction()
             tx.disablesAnimations = true
-            withTransaction(tx) { owner.progress = p }  // 不钳制，过冲也双向跟手
+            withTransaction(tx) { owner.progress = p }
         }
         @objc private func tick() {
-            if let tc = transitionCoordinator {
+            if let tc = coordinator {
                 let p = Double(tc.percentComplete)
                 setProgress(p)
                 if p >= 1 {
@@ -687,7 +704,7 @@ struct PopProgressProbe: UIViewControllerRepresentable {
                 }
             } else {
                 link?.invalidate(); link = nil
-                setProgress(1)
+                if lastP > 0.5 { setProgress(1) }
             }
         }
     }

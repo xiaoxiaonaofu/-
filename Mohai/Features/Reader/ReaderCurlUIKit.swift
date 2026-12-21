@@ -52,6 +52,18 @@ struct CurlPageView: UIViewControllerRepresentable {
         tap.isEnabled = gesturesEnabled
         context.coordinator.tapRecognizer = tap
         pvc.view.addGestureRecognizer(tap)
+        // v2.7 边界手拖跨章观察者：PVC dataSource 边界返回 nil，
+        // 手拖到章首/章末原本拖不动；观察 pan 位移，边界拖过阈值
+        // 触发 onEdgeTap 跨章（新章以 pageCurl 卷入）。不取消触摸、
+        // 与 PVC pan 同时识别，不抢跟手。
+        let boundaryPan = UIPanGestureRecognizer(
+            target: context.coordinator,
+            action: #selector(Coordinator.handleBoundaryPan(_:)))
+        boundaryPan.cancelsTouchesInView = false
+        boundaryPan.delegate = context.coordinator
+        boundaryPan.isEnabled = gesturesEnabled
+        context.coordinator.boundaryPan = boundaryPan
+        pvc.view.addGestureRecognizer(boundaryPan)
         context.coordinator.pvc = pvc
         context.coordinator.reset(to: pageIndex)
         // 新挂载无旧页可卷（进阅读/失败重试），残留跨章方向直接清掉防串扰
@@ -76,6 +88,7 @@ struct CurlPageView: UIViewControllerRepresentable {
             g.isEnabled = gesturesEnabled
         }
         c.tapRecognizer?.isEnabled = gesturesEnabled
+        c.boundaryPan?.isEnabled = gesturesEnabled
         pvc.view.alpha = 1
         pvc.view.tintAdjustmentMode = .normal
         c.sync()
@@ -108,10 +121,12 @@ struct CurlPageView: UIViewControllerRepresentable {
         private var hostCache: [Int: PageHost] = [:]
         /// v2.1 进阅读防误翻：PVC 刚挂载时，点「继续阅读」的那次触摸抬起
         /// 可能落到三区 tap 上；且进度恢复可能在挂载后才改 pageIndex。
-        /// 挂载后 0.9s 内忽略 tap、pageIndex 变化只无动画定位，不卷页。
+        /// 挂载后 0.45s 内忽略 tap、pageIndex 变化只无动画定位，不卷页。
         private let mountedAt = Date.now
         private var gestureTransition = false
         var tapRecognizer: UITapGestureRecognizer?
+        var boundaryPan: UIPanGestureRecognizer?
+        private var boundaryCrossTriggered = false
 
         init(owner: CurlPageView) { self.owner = owner }
 
@@ -202,7 +217,7 @@ struct CurlPageView: UIViewControllerRepresentable {
             guard let pvc, owner.crossDirection != 0,
                   owner.pagesChapterIndex == owner.chapterIndex,
                   pvc.viewControllers?.first != nil,
-                  Date.now.timeIntervalSince(mountedAt) >= 0.9
+                  Date.now.timeIntervalSince(mountedAt) >= 0.45
             else { return false }
             let direction: UIPageViewController.NavigationDirection =
                 owner.crossDirection > 0 ? .forward : .reverse
@@ -236,19 +251,15 @@ struct CurlPageView: UIViewControllerRepresentable {
         /// v2.3 灰字修复-on-sync：alpha/opacity 残留、游离快照层、
         /// rasterize 残留每次 sync 清理（不动 PVC 内部卷角层）。
         private func repairAppearance() {
+            // v2.7 延迟优化：旧版每次 sync 递归遍历整棵视图树清 alpha，
+            // 单击/手拖每帧都付这个成本；只清 PVC 与当前页两层，
+            // 深层修复在 didFinish 落页时做一次。
             guard let pvc else { return }
-            pvc.view.alpha = 1
-            pvc.view.layer.opacity = 1
-            pvc.view.layer.shouldRasterize = false
-            if let h = pvc.viewControllers?.first as? PageHost {
-                func fix(_ v: UIView) {
-                    if v.alpha != 1 { v.alpha = 1 }
-                    if v.layer.opacity != 1 { v.layer.opacity = 1 }
-                    v.layer.shouldRasterize = false
-                    v.tintAdjustmentMode = .normal
-                    for sub in v.subviews { fix(sub) }
-                }
-                fix(h.view)
+            if pvc.view.alpha != 1 { pvc.view.alpha = 1 }
+            if let h = pvc.viewControllers?.first as? PageHost,
+               h.view.alpha != 1 {
+                h.view.alpha = 1
+                h.view.tintAdjustmentMode = .normal
             }
         }
 
@@ -284,7 +295,7 @@ struct CurlPageView: UIViewControllerRepresentable {
                 reset(to: target)
                 return
             }
-            if Date.now.timeIntervalSince(mountedAt) < 0.9 {
+            if Date.now.timeIntervalSince(mountedAt) < 0.45 {
                 reset(to: target)   // 进阅读进度恢复：无动画定位，禁止自动卷一页
                 return
             }
@@ -397,8 +408,8 @@ struct CurlPageView: UIViewControllerRepresentable {
         // MARK: 三区 tap（不抢 pan）
         @objc func handleTap(_ gesture: UITapGestureRecognizer) {
             guard let view = gesture.view else { return }
-            // 进阅读 0.9s 内忽略 tap：防「继续阅读」触摸抬起穿透自动翻页。
-            guard Date.now.timeIntervalSince(mountedAt) >= 0.9 else { return }
+            // 进阅读 0.45s 内忽略 tap：防「继续阅读」触摸抬起穿透自动翻页。
+            guard Date.now.timeIntervalSince(mountedAt) >= 0.45 else { return }
             // 跨章等待期忽略 tap，防旧章页码被改后与落页目标打架
             if owner.crossDirection != 0,
                owner.pagesChapterIndex != owner.chapterIndex { return }
@@ -476,7 +487,42 @@ struct CurlPageView: UIViewControllerRepresentable {
                     owner.pageIndex = h.index
                 }
             }
+            // 落页后预热邻页 hosting，下一次单击/手拖零创建延迟
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !self.animating else { return }
+                _ = self.host(self.currentIndex + 1)
+                _ = self.host(self.currentIndex - 1)
+            }
             drainPending()
+        }
+
+        /// v2.7 边界手拖跨章：章末左拖 / 章首右拖（起点 x>=24，
+        /// 左边缘留系统返回）位移过 56pt 触发一次跨章；非边界不动作，
+        /// PVC 原生跟手卷角不受影响。
+        @objc func handleBoundaryPan(_ g: UIPanGestureRecognizer) {
+            guard let view = g.view, owner.gesturesEnabled else { return }
+            switch g.state {
+            case .began:
+                boundaryCrossTriggered = false
+            case .changed:
+                guard !boundaryCrossTriggered, !animating,
+                      owner.crossDirection == 0,
+                      owner.pagesChapterIndex == owner.chapterIndex,
+                      Date.now.timeIntervalSince(mountedAt) >= 0.45
+                else { return }
+                let t = g.translation(in: view)
+                guard abs(t.x) > 56, abs(t.x) > abs(t.y) else { return }
+                if t.x < 0, currentIndex >= owner.pages.count - 1 {
+                    boundaryCrossTriggered = true
+                    owner.onEdgeTap?(1)
+                } else if t.x > 0, currentIndex <= 0,
+                          g.location(in: view).x - t.x >= 24 {
+                    boundaryCrossTriggered = true
+                    owner.onEdgeTap?(-1)
+                }
+            default:
+                break
+            }
         }
     }
 }

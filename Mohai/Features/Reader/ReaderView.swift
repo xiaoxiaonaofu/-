@@ -58,7 +58,7 @@ struct ReaderView: View {
     @AppStorage("readerIndentChars") private var indentChars = 2.0
     @AppStorage("textAlignment") private var textAlignment = "justify"
     @AppStorage("fontWeight") private var fontWeight = 0.3
-    @AppStorage("pageMode") private var pageMode = "curl"   // curl / scroll
+    @AppStorage("pageMode") private var pageMode = "curl"   // curl/cover/slide/fade/scroll
     @AppStorage("customFontName") private var customFontName = ""
     @AppStorage("showReaderHUD") private var showReaderHUD = true
     @AppStorage("hudTopOffset") private var hudTopOffset = 6.0
@@ -592,7 +592,7 @@ struct ReaderView: View {
     }
 
     private func readerDidAppear() {
-        if pageMode != "curl", pageMode != "scroll" { pageMode = "curl" }
+        if !["curl","cover","slide","fade","scroll"].contains(pageMode) { pageMode = "curl" }
         if !didStartReaderLog {
             didStartReaderLog = true
             readerLog("appear chapter=\(chapterIndex) mode=\(pageMode)")
@@ -780,6 +780,22 @@ struct ReaderView: View {
                 .padding(.top, rawInsets.top + 20)
                 .padding(.bottom, rawInsets.bottom + 16)
                 .ignoresSafeArea(edges: .top)
+        } else if pageMode != "curl" {
+            PagedPageView(pages: pages, pageIndex: $pageIndex,
+                         chapterIndex: chapterIndex,
+                         pagesChapterIndex: pagesChapterIndex ?? chapterIndex,
+                         crossDirection: $crossTurnDirection,
+                         contentRevision: contentRevision,
+                         mode: pageMode,
+                         background: theme.background, foreground: theme.foreground,
+                         insets: rawInsets,
+                         onEdgeTap: handleEdgeTap,
+                         onSelection: handleSelection,
+                         onMeasure: handleMeasure,
+                         gesturesEnabled: !showMenu && !showSettings
+                             && !showTOC && !showSwitchSource)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .ignoresSafeArea()
         } else {
             CurlPageView(pages: pages, pageIndex: $pageIndex,
                          chapterIndex: chapterIndex,
@@ -1030,7 +1046,7 @@ struct ReaderView: View {
             scrollInitial = fraction
             scrollProgress = fraction
             scrollInitialCharOffset = anchor   // 精确字符偏移优先于比例
-        } else if new == "curl" {
+        } else if old == "scroll" {
             scrollInitialCharOffset = nil
             let anchor = Int(scrollProgress * Double(fullLen))
             if !pageSlices.isEmpty {
@@ -1362,48 +1378,188 @@ struct ReaderView: View {
 
     // MARK: 玻璃菜单（胶囊 ⇄ 横条形变）
 
+    /// v2.7 菜单改番茄式布局（亮度/字号/颜色/背景/翻页/其他/自动阅读/
+    /// 底栏），液态玻璃容器保留不变，只换内容排布。
     private var glassMenu: some View {
         Group {
             if #available(iOS 26.0, *) {
                 GlassEffectContainer(spacing: 8) {
-                    VStack(spacing: 8) {
-                        if let menuTab {
-                            expandedPanel(menuTab)
-                                .glassEffect(
-                                    .regular,
-                                    in: RoundedRectangle(cornerRadius: 32,
-                                                         style: .continuous))
-                                .glassEffectID("reader-panel",
-                                               in: glassNamespace)
-                                .glassEffectTransition(.matchedGeometry)
-                                .transition(.opacity.combined(
-                                    with: .scale(scale: 0.96, anchor: .bottom)))
-                        }
-                        menuBarContent
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .frame(maxWidth: menuTab == nil ? 340 : .infinity)
-                            .glassEffect(.clear.interactive(),
-                                         in: Capsule(style: .continuous))
-                            .glassEffectID("reader-menu", in: glassNamespace)
-                            .glassEffectTransition(.matchedGeometry)
-                    }
+                    tomatoPanel
+                        .glassEffect(.regular,
+                                     in: RoundedRectangle(cornerRadius: 32,
+                                                          style: .continuous))
+                        .glassEffectID("reader-panel", in: glassNamespace)
+                        .glassEffectTransition(.matchedGeometry)
                 }
             } else {
-                VStack(spacing: 8) {
-                    if let menuTab {
-                        expandedPanel(menuTab)
-                            .glassSurface(cornerRadius: 32)
+                tomatoPanel.glassSurface(cornerRadius: 32)
+            }
+        }
+    }
+
+    private var tomatoPanel: some View {
+        VStack(spacing: 14) {
+            // 亮度 + 护眼
+            HStack(spacing: 10) {
+                Text("亮度").font(.subheadline).frame(width: 36, alignment: .leading)
+                Slider(value: Binding(
+                    get: { brightness < 0 ? Double(UIScreen.main.brightness) : brightness },
+                    set: { brightness = $0; UIScreen.main.brightness = $0 }),
+                    in: 0.05...1)
+                Button {
+                    warmLight.toggle()
+                } label: {
+                    HStack(spacing: 2) {
+                        Text("护眼").font(.subheadline)
+                        Image(systemName: warmLight ? "eye.fill" : "eye.slash")
+                            .font(.caption)
                     }
-                    menuBarContent
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .frame(maxWidth: menuTab == nil ? 340 : .infinity)
-                        .glassSurface(cornerRadius: 28)
+                    .foregroundStyle(warmLight ? Color.accentColor : theme.foreground)
+                }
+                .buttonStyle(.plain)
+            }
+            // 字号 A- 数值 A+ 字体
+            HStack(spacing: 10) {
+                Text("字号").font(.subheadline).frame(width: 36, alignment: .leading)
+                Button {
+                    fontSize = max(14, fontSize - 0.5)
+                    commitTypographyRepaginate()
+                } label: {
+                    Text("A-").font(.body)
+                        .frame(maxWidth: .infinity, minHeight: 38)
+                        .background(Capsule().fill(Color.primary.opacity(0.07)))
+                }.buttonStyle(.plain)
+                Text("\(Int(fontSize))").monospacedDigit().frame(width: 26)
+                Button {
+                    fontSize = min(30, fontSize + 0.5)
+                    commitTypographyRepaginate()
+                } label: {
+                    Text("A+").font(.body)
+                        .frame(maxWidth: .infinity, minHeight: 38)
+                        .background(Capsule().fill(Color.primary.opacity(0.07)))
+                }.buttonStyle(.plain)
+                Button { showSettings = true } label: {
+                    HStack(spacing: 2) {
+                        Text(customFontName.isEmpty ? "系统字体" : "字体")
+                            .font(.subheadline).lineLimit(1)
+                        Image(systemName: "chevron.right").font(.caption2)
+                    }
+                    .padding(.horizontal, 10).frame(minHeight: 38)
+                    .background(Capsule().fill(Color.primary.opacity(0.07)))
+                }.buttonStyle(.plain)
+            }
+            // 颜色（主题圆点）
+            HStack(spacing: 10) {
+                Text("颜色").font(.subheadline).frame(width: 36, alignment: .leading)
+                ForEach(ReadingTheme.all) { item in
+                    Button {
+                        withAnimation(Motion.standard) { themeId = item.id }
+                    } label: {
+                        Circle().fill(item.background)
+                            .frame(width: 34, height: 34)
+                            .overlay(Circle().strokeBorder(
+                                themeId == item.id ? Color.accentColor
+                                    : Color.primary.opacity(0.25),
+                                lineWidth: themeId == item.id ? 2 : 1))
+                    }.buttonStyle(.plain)
+                }
+                Spacer(minLength: 0)
+            }
+            // 背景（主题色块）
+            HStack(spacing: 10) {
+                Text("背景").font(.subheadline).frame(width: 36, alignment: .leading)
+                ForEach(ReadingTheme.all) { item in
+                    Button {
+                        withAnimation(Motion.standard) { themeId = item.id }
+                    } label: {
+                        RoundedRectangle(cornerRadius: 8)
+                            .fill(item.background)
+                            .frame(width: 44, height: 30)
+                            .overlay {
+                                Text(item.name).font(.caption2)
+                                    .foregroundStyle(item.foreground)
+                            }
+                            .overlay(RoundedRectangle(cornerRadius: 8)
+                                .strokeBorder(
+                                    themeId == item.id ? Color.accentColor
+                                        : Color.primary.opacity(0.2),
+                                    lineWidth: themeId == item.id ? 2 : 1))
+                    }.buttonStyle(.plain)
+                }
+                Spacer(minLength: 0)
+            }
+            // 翻页方式胶囊（仿真/覆盖/平移/淡入/上下）
+            HStack(spacing: 10) {
+                Text("翻页").font(.subheadline).frame(width: 36, alignment: .leading)
+                PageModeSegmented(pageMode: $pageMode, isDark: isDark)
+            }
+            // 其他：间距设置 / 更多
+            HStack(spacing: 10) {
+                Text("其他").font(.subheadline).frame(width: 36, alignment: .leading)
+                Button { showSettings = true } label: {
+                    Text("间距设置").font(.subheadline)
+                        .frame(maxWidth: .infinity, minHeight: 38)
+                        .background(Capsule().fill(Color.primary.opacity(0.07)))
+                }.buttonStyle(.plain)
+                Button { showSettings = true } label: {
+                    HStack(spacing: 2) {
+                        Text("更多").font(.subheadline)
+                        Image(systemName: "chevron.right").font(.caption2)
+                    }
+                    .padding(.horizontal, 12).frame(minHeight: 38)
+                    .background(Capsule().fill(Color.primary.opacity(0.07)))
+                }.buttonStyle(.plain)
+            }
+            // 自动阅读
+            Button {
+                autoScroll.toggle()
+                if autoScroll { closeMenu() }
+            } label: {
+                HStack(spacing: 4) {
+                    Text(autoScroll ? "关闭自动阅读" : "开启自动阅读")
+                        .font(.subheadline)
+                    Image(systemName: autoScroll ? "pause.fill" : "play.fill")
+                        .font(.caption)
+                }
+                .foregroundStyle(autoScroll ? Color.accentColor : theme.foreground)
+                .frame(maxWidth: .infinity, minHeight: 36)
+                .contentShape(Rectangle())
+            }.buttonStyle(.plain)
+            Divider().opacity(0.4)
+            // 底栏：目录 / 夜间 / 设置 / 听书
+            HStack(spacing: 2) {
+                menuButton("list.bullet", label: "目录", tab: nil) {
+                    showTOC = true
+                }
+                menuButton(theme.isDark ? "sun.max" : "moon",
+                           label: theme.isDark ? "日间" : "夜间", tab: nil) {
+                    withAnimation(Motion.standard) {
+                        themeId = theme.isDark ? "xuanzhi" : "moye"
+                    }
+                }
+                menuButton("gearshape", label: "设置", tab: nil) {
+                    showSettings = true
+                }
+                menuButton("headphones", label: "听书", tab: nil) {
+                    closeMenu()
+                    showTTSBar = true
+                    tts.onParagraph = { index in followTTSParagraph(index) }
+                    tts.onChapterFinished = {
+                        pendingTTSRestart = true
+                        crossChapter(forward: true)
+                    }
+                    tts.start(text: processedBody, book: book.title,
+                              chapter: chapterTitle)
+                }
+                menuButton("arrow.triangle.2.circlepath", label: "换源",
+                           tab: nil) {
+                    closeMenu()
+                    showSwitchSource = true
                 }
             }
         }
-        .animation(Motion.standard, value: menuTab)
+        .padding(16)
+        .foregroundStyle(theme.foreground)
     }
 
     /// 菜单条纯内容（不含容器），玻璃由 glassMenu 统一提供以便形变融合。
@@ -1841,6 +1997,9 @@ struct ReaderView: View {
                         Section("阅读方式") {
                             Picker("阅读方式", selection: $pageMode) {
                                 Label("仿真翻页", systemImage: "book.pages").tag("curl")
+                                Label("覆盖翻页", systemImage: "rectangle.on.rectangle").tag("cover")
+                                Label("平移翻页", systemImage: "arrow.left.and.right").tag("slide")
+                                Label("淡入翻页", systemImage: "circle.lefthalf.filled").tag("fade")
                                 Label("上下滚动", systemImage: "arrow.up.and.down").tag("scroll")
                             }
                             .pickerStyle(.inline)
@@ -2074,7 +2233,7 @@ struct PageModeSegmented: View {
     @State private var dragCenterX: CGFloat?
     @State private var isDragging = false
 
-    private let items = [("仿真", "curl"), ("滚动", "scroll")]
+    private let items = [("仿真", "curl"), ("覆盖", "cover"), ("平移", "slide"), ("淡入", "fade"), ("上下", "scroll")]
     private var selectedIndex: Int {
         items.firstIndex { $0.1 == pageMode } ?? 0
     }
@@ -2097,7 +2256,7 @@ struct PageModeSegmented: View {
                 HStack(spacing: 0) {
                     ForEach(items, id: \.1) { item in
                         Text(item.0)
-                            .font(.system(size: 13, weight:
+                            .font(.system(size: 12, weight:
                                 pageMode == item.1 ? .semibold : .regular))
                             .foregroundStyle(pageMode == item.1
                                              ? Color.primary : Color.secondary)
