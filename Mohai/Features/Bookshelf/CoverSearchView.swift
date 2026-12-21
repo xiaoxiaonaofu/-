@@ -168,14 +168,14 @@ struct CoverSearchView: View {
                         .textFieldStyle(.roundedBorder)
                         .onSubmit { Task { await search(reset: true) } }
                     Button("搜索") { Task { await search(reset: true) } }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(PressableProminentButtonStyle())
                 }
                 .padding(.horizontal)
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         ForEach(chips, id: \.self) { chip in
                             Button(chip) { withAnimation(Motion.standard) { filter = chip } }
-                                .buttonStyle(.bordered)
+                                .buttonStyle(PressableBorderedButtonStyle())
                                 .tint(filter == chip ? .accentColor : .secondary)
                         }
                     }
@@ -215,9 +215,9 @@ struct CoverSearchView: View {
                 Text("可换个关键词重试，或打开网页版手动取图")
                     .font(.subheadline).foregroundStyle(.secondary)
                 Button("重试") { Task { await search(reset: true) } }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(PressableBorderedButtonStyle())
                 Button("打开网页版搜图") { showWebFallback = true }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(PressableProminentButtonStyle())
             }
             Spacer()
         } else {
@@ -247,7 +247,7 @@ struct CoverSearchView: View {
                             }
                             .clipShape(RoundedRectangle(cornerRadius: 8))
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(PressableButtonStyle())
                     }
                 }
                 .padding(.horizontal)
@@ -255,7 +255,7 @@ struct CoverSearchView: View {
                     Button(loading ? "加载中…" : "加载更多") {
                         Task { await search(reset: false) }
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(PressableBorderedButtonStyle())
                     .disabled(loading)
                     .padding(.vertical, 14)
                 }

@@ -120,7 +120,7 @@ struct RootView: View {
                         .multilineTextAlignment(.center)
                 }
                 Button("用 Face ID 解锁") { unlock() }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(PressableProminentButtonStyle())
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(.ultraThinMaterial)
@@ -132,6 +132,8 @@ struct RootView: View {
                 .overlay(Image(systemName: "faceid").font(.largeTitle))
         }
         }
+        // v2.9 全 App 按钮默认按压反馈（缩放+变淡+震动），含 sheet 继承
+        .buttonStyle(PressableButtonStyle())
         .onChange(of: scenePhase) { _, phase in
             if phase == .background { unlocked = false }
         }

@@ -458,7 +458,7 @@ struct BookDetailView: View {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 8)
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(PressableProminentButtonStyle())
                 .tint(Color(hex: book.accentHex))
                 .padding(.horizontal, 20)
 
@@ -469,7 +469,7 @@ struct BookDetailView: View {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 6)
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(PressableBorderedButtonStyle())
                 .padding(.horizontal, 20)
 
                 if let exportURL {
@@ -477,7 +477,7 @@ struct BookDetailView: View {
                         Label("分享导出的 TXT", systemImage: "square.and.arrow.up")
                             .frame(maxWidth: .infinity).padding(.vertical, 6)
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(PressableBorderedButtonStyle())
                     .padding(.horizontal, 20)
                 } else {
                     Button {
@@ -487,7 +487,7 @@ struct BookDetailView: View {
                         Label("导出 TXT（已缓存正文）", systemImage: "doc.text")
                             .frame(maxWidth: .infinity).padding(.vertical, 6)
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(PressableBorderedButtonStyle())
                     .padding(.horizontal, 20)
                 }
                 if let exportError {
@@ -511,7 +511,7 @@ struct BookDetailView: View {
                             .padding(.vertical, 6)
                     }
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(PressableBorderedButtonStyle())
                 .disabled(reloadingTOC)
                 .padding(.horizontal, 20)
 

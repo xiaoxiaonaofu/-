@@ -88,7 +88,7 @@ struct GlassEmptyState: View {
                 .multilineTextAlignment(.center)
             if let actionTitle, let action {
                 Button(actionTitle, action: action)
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(PressableProminentButtonStyle())
                     .padding(.top, 4)
             }
         }
@@ -184,12 +184,47 @@ struct SkeletonShimmer: View {
     }
 }
 
-/// G10 统一按压：scale 0.96 + 轻触感。
+/// v2.9 全 App 统一按钮反馈：按下缩放 0.96 + 变淡 + 轻触感，
+/// 松手回弹。RootView 全局默认此样式；.plain/.bordered/
+/// .borderedProminent 旧用法全部换成下面三个带反馈的等价样式，
+/// 不再有按下去没反应的按钮。
 struct PressableButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .scaleEffect(configuration.isPressed && !Motion.reduceMotion ? 0.96 : 1)
-            .animation(Motion.standard, value: configuration.isPressed)
+            .opacity(configuration.isPressed ? 0.55 : 1)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+            .sensoryFeedback(.impact(weight: .light),
+                             trigger: configuration.isPressed)
+    }
+}
+
+/// .borderedProminent 等价物：主色底白字 + 按压反馈。
+struct PressableProminentButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .padding(.horizontal, 14).padding(.vertical, 7)
+            .foregroundStyle(.white)
+            .background(Color(hex: 0x2E5C6B).opacity(
+                configuration.isPressed ? 0.55 : 1),
+                        in: RoundedRectangle(cornerRadius: 10))
+            .scaleEffect(configuration.isPressed && !Motion.reduceMotion ? 0.96 : 1)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+            .sensoryFeedback(.impact(weight: .light),
+                             trigger: configuration.isPressed)
+    }
+}
+
+/// .bordered 等价物：主色淡底 + 按压反馈。
+struct PressableBorderedButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .padding(.horizontal, 14).padding(.vertical, 7)
+            .background(Color(hex: 0x2E5C6B).opacity(
+                configuration.isPressed ? 0.35 : 0.15),
+                        in: RoundedRectangle(cornerRadius: 10))
+            .scaleEffect(configuration.isPressed && !Motion.reduceMotion ? 0.96 : 1)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
             .sensoryFeedback(.impact(weight: .light),
                              trigger: configuration.isPressed)
     }

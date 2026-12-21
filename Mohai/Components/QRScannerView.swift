@@ -26,7 +26,7 @@ struct QRImportView: View {
                                 UIApplication.shared.open(url)
                             }
                         }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(PressableProminentButtonStyle())
                     }
                     .padding(32)
                 } else {

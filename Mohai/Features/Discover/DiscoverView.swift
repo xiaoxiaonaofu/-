@@ -120,7 +120,7 @@ struct DiscoverView: View {
                                     .font(.caption).foregroundStyle(.secondary)
                                     .multilineTextAlignment(.leading)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(PressableButtonStyle())
                         }
                         if !results.isEmpty {
                             Picker("结果", selection: $searchTab) {
@@ -139,7 +139,7 @@ struct DiscoverView: View {
                                             if openingResultId == result.id { ProgressView().padding(.trailing, 16) }
                                         }
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(PressableButtonStyle())
                                 .contextMenu {
                                     NavigationLink("书籍详情") {
                                         SearchDetailView(result: result, rawSources: rawSourceMap)

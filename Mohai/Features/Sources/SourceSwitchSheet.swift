@@ -242,7 +242,7 @@ struct SourceSwitchPreview: View {
         .navigationBarTitleDisplayMode(.inline)
         .safeAreaInset(edge: .bottom) {
             Button("换到这个源") { onConfirm() }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(PressableProminentButtonStyle())
                 .disabled(toc.isEmpty)
                 .padding()
         }

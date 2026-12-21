@@ -580,16 +580,6 @@ struct SourceDetailView: View {
     }
 }
 
-/// 导入页按钮按压态：按下缩小+变淡，松手回弹。
-struct ImportPressStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed ? 0.97 : 1)
-            .opacity(configuration.isPressed ? 0.6 : 1)
-            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
-    }
-}
-
 /// 书源导入：JSON 文件 / URL / 剪贴板。四阶段进度（下载→解析→写入→完成），
 /// 可取消，失败分类+重试。解析在后台，写入分批让出主线程。
 struct SourceImportView: View {
@@ -631,14 +621,14 @@ struct SourceImportView: View {
                     } label: {
                         Label("从 JSON 文件导入", systemImage: "doc.badge.plus")
                     }
-                    .buttonStyle(ImportPressStyle())
+                    .buttonStyle(PressableButtonStyle())
                     .disabled(phase.busy)
                     Button {
                         importFromPasteboard()
                     } label: {
                         Label("从剪贴板导入", systemImage: "doc.on.clipboard")
                     }
-                    .buttonStyle(ImportPressStyle())
+                    .buttonStyle(PressableButtonStyle())
                     .disabled(phase.busy)
                 } footer: {
                     Text("支持单个书源对象或书源数组，批量导入会自动分组。墨海不内置、不分发任何书源。")
@@ -651,7 +641,7 @@ struct SourceImportView: View {
                     Button("下载并导入") {
                         startURLImport()
                     }
-                    .buttonStyle(ImportPressStyle())
+                    .buttonStyle(PressableButtonStyle())
                     .disabled(URL(string: urlText) == nil || phase.busy)
                     if cellularWarning {
                         Label("当前是蜂窝网络，大包可能耗流量",
@@ -788,7 +778,7 @@ struct SourceImportView: View {
                             importTask?.cancel()
                             phase = .failed("已取消")
                         }
-                        .buttonStyle(ImportPressStyle())
+                        .buttonStyle(PressableButtonStyle())
                         .frame(width: 56)
                     } else if case .failed = phase, lastURL != nil || lastData != nil {
                         Button("重试") {
@@ -800,7 +790,7 @@ struct SourceImportView: View {
                                 startDataImport(lastData)
                             }
                         }
-                        .buttonStyle(ImportPressStyle())
+                        .buttonStyle(PressableButtonStyle())
                         .frame(width: 56)
                     } else {
                         Color.clear.frame(width: 56, height: 1)

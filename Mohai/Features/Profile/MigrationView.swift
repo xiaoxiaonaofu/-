@@ -16,6 +16,18 @@ struct MigrationView: View {
     @State private var backups: [WebDAVFile] = []
     @State private var busy = false
     @State private var restoreTarget: WebDAVFile?
+    // v2.9 自签证书信任确认 + 确认后重试原操作
+    @State private var trustPrompt: TrustPrompt?
+    @State private var pendingAction: PendingAction?
+    @State private var trustRevision = 0
+    struct TrustPrompt: Identifiable {
+        var id: String { host + fingerprint }
+        var host: String; var fingerprint: String; var changed: Bool
+    }
+    enum PendingAction {
+        case backup, list
+        case restore(WebDAVFile, DataMigration.Strategy)
+    }
 
     var body: some View {
         List {
@@ -53,14 +65,39 @@ struct MigrationView: View {
                     webdav.password = webdavPassword
                     message = "WebDAV 配置已保存（密码存钥匙串）"
                 }
-                Button("立即备份到 WebDAV") {
+                Button {
                     Task { await backupToWebDAV() }
+                } label: {
+                    HStack(spacing: 8) {
+                        Text(busy ? "备份中…" : "立即备份到 WebDAV")
+                        if busy { ProgressView() }
+                    }
                 }
                 .disabled(busy || webdav.address.isEmpty)
-                Button("查看历史版本") {
+                Button {
                     Task { await loadBackups() }
+                } label: {
+                    HStack(spacing: 8) {
+                        Text(busy ? "加载中…" : "查看历史版本")
+                        if busy { ProgressView() }
+                    }
                 }
                 .disabled(busy || webdav.address.isEmpty)
+                if let host = URL(string: webdav.address)?.host,
+                   let pinned = WebDAVTrust.fingerprint(for: host) {
+                    HStack {
+                        Text("已信任证书 \(host)（\(WebDAVTrust.short(pinned))）")
+                            .font(.caption).foregroundStyle(.secondary)
+                        Spacer()
+                        Button("撤销信任", role: .destructive) {
+                            WebDAVTrust.revoke(host: host)
+                            trustRevision += 1
+                            message = "已撤销对 \(host) 证书的信任"
+                        }
+                        .font(.caption)
+                    }
+                    .id(trustRevision)
+                }
                 if let last = WebDAVClient(config: webdav).lastBackupAt {
                     Text("上次备份：\(last.formatted(date: .abbreviated, time: .shortened))")
                         .font(.caption).foregroundStyle(.secondary)
@@ -127,6 +164,56 @@ struct MigrationView: View {
         } message: {
             if let report {
                 Text("书源 \(report.sourcesImported) 个，书籍 \(report.booksImported) 本，章节 \(report.chaptersImported)，阅读记录 \(report.recordsImported)，替换规则 \(report.rulesImported)，跳过 \(report.skipped) 项。")
+            }
+        }
+        .alert("信任这个服务器证书？",
+               isPresented: Binding(
+                   get: { trustPrompt != nil },
+                   set: { if !$0 { trustPrompt = nil } })) {
+            Button("信任并重试") {
+                if let prompt = trustPrompt {
+                    WebDAVTrust.trust(host: prompt.host,
+                                      fingerprint: prompt.fingerprint)
+                    trustRevision += 1
+                }
+                trustPrompt = nil
+                retryPending()
+            }
+            Button("取消", role: .cancel) {
+                trustPrompt = nil; pendingAction = nil
+            }
+        } message: {
+            if let prompt = trustPrompt {
+                Text((prompt.changed
+                      ? "\(prompt.host) 的证书和上次信任的不一样，可能是服务器换了证书，也可能有人冒充。"
+                      : "\(prompt.host) 用的是自签/无效证书，系统无法验证。如果这是你自己的 NAS，可以信任它。")
+                     + "\n证书指纹：\(WebDAVTrust.short(prompt.fingerprint))"
+                     + "\n信任后只认这张证书，证书被换会再次提醒。")
+            }
+        }
+    }
+
+    private func handleTrustError(_ error: Error,
+                                  action: PendingAction) -> Bool {
+        guard case WebDAVError.untrustedCertificate(
+            let host, let fingerprint, let changed) = error else {
+            return false
+        }
+        pendingAction = action
+        trustPrompt = TrustPrompt(host: host, fingerprint: fingerprint,
+                                  changed: changed)
+        return true
+    }
+
+    private func retryPending() {
+        guard let action = pendingAction else { return }
+        pendingAction = nil
+        Task {
+            switch action {
+            case .backup: await backupToWebDAV()
+            case .list: await loadBackups()
+            case .restore(let file, let strategy):
+                await restore(file, strategy: strategy)
             }
         }
     }
@@ -217,7 +304,9 @@ struct MigrationView: View {
                 .uploadBackup(DataMigration.exportBackup(context: context))
             message = "已备份到 WebDAV：\(name)"
         } catch {
-            message = "备份失败：\(error.localizedDescription)"
+            if !handleTrustError(error, action: .backup) {
+                message = "备份失败：\(error.localizedDescription)"
+            }
         }
     }
 
@@ -230,7 +319,9 @@ struct MigrationView: View {
             backups = try await WebDAVClient(config: webdav).listBackups()
             if backups.isEmpty { message = "WebDAV 目录里还没有备份" }
         } catch {
-            message = "列目录失败：\(error.localizedDescription)"
+            if !handleTrustError(error, action: .list) {
+                message = "列目录失败：\(error.localizedDescription)"
+            }
         }
     }
 
@@ -244,7 +335,9 @@ struct MigrationView: View {
             report = await DataMigration.apply(parsed, strategy: strategy,
                                                context: context)
         } catch {
-            message = "恢复失败：\(error.localizedDescription)"
+            if !handleTrustError(error, action: .restore(file, strategy)) {
+                message = "恢复失败：\(error.localizedDescription)"
+            }
         }
     }
 }

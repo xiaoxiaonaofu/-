@@ -306,7 +306,7 @@ struct ReaderView: View {
                                 .background(.ultraThinMaterial, in: Capsule())
                                 .foregroundStyle(theme.foreground)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(PressableButtonStyle())
                         Spacer()
                     }
                     .padding(.top, 54)
@@ -775,7 +775,7 @@ struct ReaderView: View {
                     refreshProcessedBody()
                     repaginate(size: fallbackPageSize())
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(PressableProminentButtonStyle())
                 stateActionButtons
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -848,11 +848,11 @@ struct ReaderView: View {
     private var stateActionButtons: some View {
         HStack(spacing: 12) {
             Button("重试") { loadCurrentChapter(force: true) }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(PressableProminentButtonStyle())
             Button("换源") { showSwitchSource = true }
-                .buttonStyle(.bordered)
+                .buttonStyle(PressableBorderedButtonStyle())
             Button("返回") { dismiss() }
-                .buttonStyle(.bordered)
+                .buttonStyle(PressableBorderedButtonStyle())
         }
     }
 
@@ -870,7 +870,7 @@ struct ReaderView: View {
                         loadCurrentChapter(force: true)
                         repaginate(size: lastSize)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(PressableProminentButtonStyle())
                 }
                 ProgressView()
                 Text("正在加载 第 \(chapterIndex + 1) 章")
@@ -1458,7 +1458,7 @@ struct ReaderView: View {
                     }
                     .foregroundStyle(warmLight ? Color.accentColor : theme.foreground)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PressableButtonStyle())
             }
             HStack(spacing: 10) {
                 Text("").frame(width: 36)
@@ -1470,7 +1470,7 @@ struct ReaderView: View {
                         Text("跟随系统亮度（100%）").font(.subheadline)
                     }
                     .foregroundStyle(brightness >= 0.999 ? Color.accentColor : theme.foreground)
-                }.buttonStyle(.plain)
+                }.buttonStyle(PressableButtonStyle())
                 Spacer(minLength: 0)
             }
             // 字号 A- 数值 A+ 字体
@@ -1483,7 +1483,7 @@ struct ReaderView: View {
                     Text("A-").font(.body)
                         .frame(maxWidth: .infinity, minHeight: 38)
                         .background(Capsule().fill(Color.primary.opacity(0.07)))
-                }.buttonStyle(.plain)
+                }.buttonStyle(PressableButtonStyle())
                 Text("\(Int(fontSize))").monospacedDigit().frame(width: 26)
                 Button {
                     fontSize = min(30, fontSize + 0.5)
@@ -1492,7 +1492,7 @@ struct ReaderView: View {
                     Text("A+").font(.body)
                         .frame(maxWidth: .infinity, minHeight: 38)
                         .background(Capsule().fill(Color.primary.opacity(0.07)))
-                }.buttonStyle(.plain)
+                }.buttonStyle(PressableButtonStyle())
                 Button { settingsTab = "排版" } label: {
                     HStack(spacing: 2) {
                         Text(customFontName.isEmpty ? "系统字体" : "字体")
@@ -1501,7 +1501,7 @@ struct ReaderView: View {
                     }
                     .padding(.horizontal, 10).frame(minHeight: 38)
                     .background(Capsule().fill(Color.primary.opacity(0.07)))
-                }.buttonStyle(.plain)
+                }.buttonStyle(PressableButtonStyle())
             }
             // 颜色（主题圆点）
             HStack(spacing: 10) {
@@ -1516,7 +1516,7 @@ struct ReaderView: View {
                                 themeId == item.id ? Color.accentColor
                                     : Color.primary.opacity(0.25),
                                 lineWidth: themeId == item.id ? 2 : 1))
-                    }.buttonStyle(.plain)
+                    }.buttonStyle(PressableButtonStyle())
                 }
                 Spacer(minLength: 0)
             }
@@ -1539,7 +1539,7 @@ struct ReaderView: View {
                                     themeId == item.id ? Color.accentColor
                                         : Color.primary.opacity(0.2),
                                     lineWidth: themeId == item.id ? 2 : 1))
-                    }.buttonStyle(.plain)
+                    }.buttonStyle(PressableButtonStyle())
                 }
                 Spacer(minLength: 0)
             }
@@ -1555,7 +1555,7 @@ struct ReaderView: View {
                     Text("间距设置").font(.subheadline)
                         .frame(maxWidth: .infinity, minHeight: 38)
                         .background(Capsule().fill(Color.primary.opacity(0.07)))
-                }.buttonStyle(.plain)
+                }.buttonStyle(PressableButtonStyle())
                 Button { settingsTab = "翻页" } label: {
                     HStack(spacing: 2) {
                         Text("更多").font(.subheadline)
@@ -1563,7 +1563,7 @@ struct ReaderView: View {
                     }
                     .padding(.horizontal, 12).frame(minHeight: 38)
                     .background(Capsule().fill(Color.primary.opacity(0.07)))
-                }.buttonStyle(.plain)
+                }.buttonStyle(PressableButtonStyle())
             }
             // 自动阅读
             Button {
@@ -1578,7 +1578,7 @@ struct ReaderView: View {
                 .foregroundStyle(autoScroll ? Color.accentColor : theme.foreground)
                 .frame(maxWidth: .infinity, minHeight: 36)
                 .contentShape(Rectangle())
-            }.buttonStyle(.plain)
+            }.buttonStyle(PressableButtonStyle())
         }
         .padding(16)
         .foregroundStyle(theme.foreground)
@@ -1805,7 +1805,7 @@ struct ReaderView: View {
                                             ? Color.accentColor
                                             : Color.primary.opacity(0.15),
                                             lineWidth: 1))
-                            .buttonStyle(.plain)
+                            .buttonStyle(PressableButtonStyle())
                     }
                 }
             default:
@@ -1982,7 +1982,7 @@ struct ReaderView: View {
                                     }
                                 }
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(PressableButtonStyle())
                             if themeId == ReadingTheme.autoId {
                                 Picker("日间主题", selection: Binding(
                                     get: { ReadingTheme.autoLightId },
@@ -2025,7 +2025,7 @@ struct ReaderView: View {
                                                 .foregroundStyle(.primary)
                                         }
                                     }
-                                    .buttonStyle(.plain)
+                                    .buttonStyle(PressableButtonStyle())
                                 }
                             }
                             .padding(.vertical, 4)
@@ -2123,7 +2123,7 @@ struct ReaderView: View {
                                                         : Color.primary
                                                             .opacity(0.15),
                                                         lineWidth: 1))
-                                        .buttonStyle(.plain)
+                                        .buttonStyle(PressableButtonStyle())
                                 }
                             }
                             Picker("对齐", selection: $textAlignment) {

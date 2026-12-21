@@ -591,7 +591,7 @@ struct SourceBrowserView: View {
                                 .padding(12)
                                 .glassSurface(cornerRadius: 14)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(PressableButtonStyle())
                         }
                     }
                     .padding(.top, 12)

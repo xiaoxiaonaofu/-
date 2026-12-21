@@ -76,7 +76,7 @@ struct SearchDetailView: View {
                                 .frame(maxWidth: .infinity).padding(.vertical, 10)
                         }
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(PressableProminentButtonStyle())
                     .disabled(addingToShelf)
                     .matchedTransitionSource(id: "reader", in: zoomNamespace)
                     .padding(.top, 6)

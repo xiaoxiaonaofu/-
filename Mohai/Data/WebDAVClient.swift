@@ -1,4 +1,6 @@
 import Foundation
+import CryptoKit
+import Security
 
 /// WebDAV 备份：配置、手动/每日自动备份、历史版本列表、合并/覆盖恢复。
 /// 密码存 Keychain，不进 UserDefaults 明文。
@@ -64,6 +66,9 @@ struct WebDAVFile: Identifiable {
 
 enum WebDAVError: Error, LocalizedError {
     case badAddress, insecureAddress, http(Int, String)
+    /// v2.9 自签/无效证书：等用户确认信任该 host 的证书指纹。
+    /// changed=true 表示以前信任过但证书换了（更要警惕）。
+    case untrustedCertificate(host: String, fingerprint: String, changed: Bool)
     var errorDescription: String? {
         switch self {
         case .badAddress: return "WebDAV 地址不对，检查一下"
@@ -71,6 +76,82 @@ enum WebDAVError: Error, LocalizedError {
             return "WebDAV 地址必须用 https，明文 http 会泄露账号密码；"
                 + "只有本机/局域网地址才允许 http（仍有被同网段窃听的风险）"
         case .http(let code, let what): return "WebDAV \(what) 失败：HTTP \(code)"
+        case .untrustedCertificate(let host, _, let changed):
+            return changed
+                ? "\(host) 的证书和上次信任的不一样，已拒绝连接"
+                : "\(host) 的证书无效（自签证书常见），尚未信任"
+        }
+    }
+}
+
+/// v2.9 证书指纹钉扎：用户确认后把该 host 叶子证书 SHA-256 指纹
+/// 存 Keychain；之后只有指纹一致才放行，证书被换立刻拒绝并再问。
+enum WebDAVTrust {
+    static func fingerprint(for host: String) -> String? {
+        Keychain.read(account: "webdav.trust.\(host.lowercased())")
+    }
+    static func trust(host: String, fingerprint: String) {
+        Keychain.write(account: "webdav.trust.\(host.lowercased())",
+                       value: fingerprint)
+    }
+    static func revoke(host: String) {
+        Keychain.write(account: "webdav.trust.\(host.lowercased())", value: "")
+    }
+    /// 显示用短指纹：AB:CD:… 前 8 字节。
+    static func short(_ fingerprint: String) -> String {
+        stride(from: 0, to: min(16, fingerprint.count), by: 2).map {
+            let start = fingerprint.index(fingerprint.startIndex, offsetBy: $0)
+            let end = fingerprint.index(start, offsetBy: 2)
+            return String(fingerprint[start..<end]).uppercased()
+        }.joined(separator: ":") + "…"
+    }
+}
+
+private final class WebDAVSessionDelegate: NSObject,
+    URLSessionDelegate, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _pending: (host: String, fingerprint: String, changed: Bool)?
+    var pending: (host: String, fingerprint: String, changed: Bool)? {
+        lock.lock(); defer { lock.unlock() }; return _pending
+    }
+
+    func urlSession(_ session: URLSession,
+                    didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping (
+                        URLSession.AuthChallengeDisposition,
+                        URLCredential?) -> Void) {
+        let space = challenge.protectionSpace
+        guard space.authenticationMethod
+                == NSURLAuthenticationMethodServerTrust,
+              let trust = space.serverTrust,
+              let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate],
+              let leaf = chain.first else {
+            completionHandler(.performDefaultHandling, nil); return
+        }
+        let der = SecCertificateCopyData(leaf) as Data
+        let fingerprint = SHA256.hash(data: der)
+            .map { String(format: "%02x", $0) }.joined()
+        let host = space.host.lowercased()
+        if let pinned = WebDAVTrust.fingerprint(for: host) {
+            if pinned == fingerprint {
+                completionHandler(.useCredential,
+                                  URLCredential(trust: trust))
+            } else {
+                lock.lock()
+                _pending = (host, fingerprint, true); lock.unlock()
+                completionHandler(.cancelAuthenticationChallenge, nil)
+            }
+            return
+        }
+        // 没钉扎过：系统验证通过就正常走；不通过（自签等）拒绝并上报，
+        // 等用户在界面上确认信任后再重试，绝不静默放行。
+        var error: CFError?
+        if SecTrustEvaluateWithError(trust, &error) {
+            completionHandler(.performDefaultHandling, nil)
+        } else {
+            lock.lock()
+            _pending = (host, fingerprint, false); lock.unlock()
+            completionHandler(.cancelAuthenticationChallenge, nil)
         }
     }
 }
@@ -115,7 +196,22 @@ struct WebDAVClient: Sendable {
     }
 
     private func send(_ request: URLRequest, what: String) async throws -> Data {
-        let (data, response) = try await URLSession.shared.data(for: request)
+        // v2.9 带证书钉扎 delegate 的 session，不再用 shared
+        let delegate = WebDAVSessionDelegate()
+        let session = URLSession(configuration: .ephemeral,
+                                 delegate: delegate, delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        let data: Data, response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch {
+            if let pending = delegate.pending {
+                throw WebDAVError.untrustedCertificate(
+                    host: pending.host, fingerprint: pending.fingerprint,
+                    changed: pending.changed)
+            }
+            throw error
+        }
         let code = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(code) || code == 207 else {
             throw WebDAVError.http(code, what)
