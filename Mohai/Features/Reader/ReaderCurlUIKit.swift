@@ -13,6 +13,8 @@ struct CurlPageView: UIViewControllerRepresentable {
     let pages: [NSAttributedString]
     @Binding var pageIndex: Int
     let chapterIndex: Int
+    let pagesChapterIndex: Int
+    @Binding var crossDirection: Int
     let contentRevision: Int
     let background: Color
     let insets: EdgeInsets
@@ -46,6 +48,11 @@ struct CurlPageView: UIViewControllerRepresentable {
         pvc.view.addGestureRecognizer(tap)
         context.coordinator.pvc = pvc
         context.coordinator.reset(to: pageIndex)
+        // 新挂载无旧页可卷（进阅读/失败重试），残留跨章方向直接清掉防串扰
+        if crossDirection != 0 {
+            let binding = $crossDirection
+            Task { @MainActor in binding.wrappedValue = 0 }
+        }
         return pvc
     }
 
@@ -151,17 +158,59 @@ struct CurlPageView: UIViewControllerRepresentable {
 
         /// SwiftUI 侧 pageIndex 变化（单击/音量键/自动翻页）→ PVC 卷角动画；
         /// 章节/内容变化 → 无动画重置。手滑时 PVC 已落页，两边一致不动作。
+        /// v2.2 跨章卷角：旧章页仍在 PVC 上，新章目标页以 pageCurl 卷入
+        /// （后退 reverse 落上章末页、前进 forward 落下章首版），不再无动画重置。
+        @discardableResult
+        private func animateCrossChapter(to target: Int) -> Bool {
+            guard let pvc, owner.crossDirection != 0,
+                  owner.pagesChapterIndex == owner.chapterIndex,
+                  pvc.viewControllers?.first != nil,
+                  Date.now.timeIntervalSince(mountedAt) >= 0.9
+            else { return false }
+            let direction: UIPageViewController.NavigationDirection =
+                owner.crossDirection > 0 ? .forward : .reverse
+            hostCache.removeAll()   // 旧页 hosting 由 PVC 持有，动画期间不消失
+            guard let h = host(target) else { return false }
+            signature = makeSignature()
+            animating = true
+            armWatchdog()
+            h.view.frame = pvc.view.bounds
+            pvc.setViewControllers([h], direction: direction, animated: true) { [weak self] finished in
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.animating = false
+                    self.watchdog?.cancel()
+                    if finished {
+                        self.currentIndex = target
+                    } else if let actual = self.pvc?.viewControllers?.first as? PageHost {
+                        self.currentIndex = actual.index
+                    }
+                    self.owner.crossDirection = 0
+                    self.drainPending()
+                }
+            }
+            return true
+        }
+
         func sync() {
             guard let pvc, !owner.pages.isEmpty else { return }
+            // v2.2 跨章等待期：pages 还是旧章，什么都不做，旧页保持显示
+            if owner.crossDirection != 0,
+               owner.pagesChapterIndex != owner.chapterIndex { return }
             let target = min(max(0, owner.pageIndex), owner.pages.count - 1)
             if makeSignature() != signature {
                 if animating {
                     // 转场中清缓存会抽走 PVC 正在用的 hosting，手动翻页失效；
-                    // 只记 pendingReset，落页后 drainPending 再清。
+                    // 只记 pendingReset，落页后 drainPending 再清（跨章则补卷角）。
                     pendingReset = true
-                } else {
+                } else if !animateCrossChapter(to: target) {
                     hostCache.removeAll()
                     reset(to: target)
+                    if owner.crossDirection != 0 {
+                        Task { @MainActor [weak self] in
+                            self?.owner.crossDirection = 0
+                        }
+                    }
                 }
                 return
             }
@@ -203,9 +252,12 @@ struct CurlPageView: UIViewControllerRepresentable {
         private func drainPending() {
             if pendingReset {
                 pendingReset = false
+                let target = min(max(0, owner.pageIndex),
+                                 max(0, owner.pages.count - 1))
+                if animateCrossChapter(to: target) { return }
                 hostCache.removeAll()
-                reset(to: min(max(0, owner.pageIndex),
-                              max(0, owner.pages.count - 1)))
+                reset(to: target)
+                if owner.crossDirection != 0 { owner.crossDirection = 0 }
                 return
             }
             if let pending = pendingTarget {
@@ -224,6 +276,9 @@ struct CurlPageView: UIViewControllerRepresentable {
                 if let actual = self.pvc?.viewControllers?.first as? PageHost {
                     self.currentIndex = actual.index
                 }
+                if self.owner.pagesChapterIndex == self.owner.chapterIndex {
+                    self.owner.crossDirection = 0
+                }
                 self.drainPending()
             }
         }
@@ -233,6 +288,9 @@ struct CurlPageView: UIViewControllerRepresentable {
             guard let view = gesture.view else { return }
             // 进阅读 0.9s 内忽略 tap：防「继续阅读」触摸抬起穿透自动翻页。
             guard Date.now.timeIntervalSince(mountedAt) >= 0.9 else { return }
+            // 跨章等待期忽略 tap，防旧章页码被改后与落页目标打架
+            if owner.crossDirection != 0,
+               owner.pagesChapterIndex != owner.chapterIndex { return }
             // 动画中左右 tap 不丢弃：照常回调，sync 会排进 pendingTarget 落页后补翻；
             // 中间呼菜单在动画中忽略，防菜单与卷页叠加。
             let loc0 = gesture.location(in: view)

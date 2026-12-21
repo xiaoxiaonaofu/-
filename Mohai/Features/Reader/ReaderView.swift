@@ -101,6 +101,8 @@ struct ReaderView: View {
     @State private var loadError: String?
     @State private var restoredProgress = false      // 首次进入恢复进度只做一次
     @State private var landOnLastPage = false        // 跨章后退落末页
+    @State private var crossTurnDirection = 0        // v2.2 仿真跨章卷角方向 ±1，0=无
+    @State private var pagesChapterIndex: Int?       // v2.2 pages 实际所属章（跨章等待期为旧章）
     @State private var scrollInitial: Double         // 滚动模式初始位置
     @State private var lastChapterChange = Date.distantPast  // 滚动跨章防抖
     @State private var measuredTextSize: CGSize = .zero  // 实测文字框尺寸（已扣 padding）
@@ -511,12 +513,17 @@ struct ReaderView: View {
         NotificationCenter.default.post(name: .mohaiChapterChanged, object: nil)
         flushStats()
         if showTTSBar { tts.stop(); pendingTTSRestart = true }
-        pages = []
-        everHadPages = false   // v1.5 新章重新允许首载骨架
+        // v2.2 仿真跨章：保留旧章页与 PVC 挂载，新章分页就绪后卷角过渡；
+        // 清空 pages 会卸载 PVC，新章只能无动画重置（章首回退上章末尾无翻页效果根因）。
+        let keepOldPages = crossTurnDirection != 0 && !pages.isEmpty
+        if !keepOldPages {
+            pages = []
+            everHadPages = false   // v1.5 新章重新允许首载骨架
+            pageIndex = 0
+        }
         processedBody = ""
         scrollAttributed = NSAttributedString()
         paginateFailed = false
-        pageIndex = 0
         scrollProgress = scrollInitial
         book.chapterOffset = 0
         loadError = nil
@@ -715,7 +722,10 @@ struct ReaderView: View {
             ? EdgeInsets(top: rawInsets.top + 26, leading: rawInsets.leading,
                          bottom: rawInsets.bottom, trailing: rawInsets.trailing)
             : rawInsets
-        if contentState != .ready {
+        if contentState != .ready,
+           !(crossTurnDirection != 0 && !pages.isEmpty
+             && contentState != .failed) {
+            // v2.2 跨章加载中保留旧页（PVC 不卸载），失败才落状态页
             contentStateView
         } else if paginateFailed, pages.isEmpty {
             VStack(spacing: 12) {
@@ -758,6 +768,8 @@ struct ReaderView: View {
         } else {
             CurlPageView(pages: pages, pageIndex: $pageIndex,
                          chapterIndex: chapterIndex,
+                         pagesChapterIndex: pagesChapterIndex ?? chapterIndex,
+                         crossDirection: $crossTurnDirection,
                          contentRevision: contentRevision,
                          background: theme.background, insets: insets,
                          onEdgeTap: handleEdgeTap,
@@ -986,6 +998,7 @@ struct ReaderView: View {
             }
             landOnLastPage = false
             scrollInitial = 0
+            crossTurnDirection = pageMode == "scroll" || pages.isEmpty ? 0 : 1
             chapterIndex = next
         } else {
             guard let previous = previousChapterIndex else {
@@ -994,6 +1007,7 @@ struct ReaderView: View {
             }
             landOnLastPage = true
             scrollInitial = 1
+            crossTurnDirection = pageMode == "scroll" || pages.isEmpty ? 0 : -1
             chapterIndex = previous
         }
     }
@@ -1131,7 +1145,10 @@ struct ReaderView: View {
             return
         }
         pages = newPages
-        if !newPages.isEmpty { everHadPages = true }
+        if !newPages.isEmpty {
+            everHadPages = true
+            pagesChapterIndex = chapterIndex
+        }
         if let slices { pageSlices = slices }
         if let full { fullAttributed = full }
         if !newPages.isEmpty, !processedBody.isEmpty { scheduleEntryReady() }
@@ -1149,6 +1166,10 @@ struct ReaderView: View {
         if landOnLastPage, !pages.isEmpty, !processedBody.isEmpty {
             landOnLastPage = false
             pageIndex = pages.count - 1
+        }
+        // v2.2 跨章前进落新章首版（跨章时保留了旧 pageIndex，不能沿用）
+        if crossTurnDirection > 0, !pages.isEmpty, !processedBody.isEmpty {
+            pageIndex = 0
         }
     }
 

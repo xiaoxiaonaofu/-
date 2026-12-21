@@ -142,7 +142,7 @@ struct AboutView: View {
                     .font(.body)
                     .foregroundStyle(.secondary)
                 Text("版本 \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0") · 构建 \(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1")")
-                Text("v2.1 更新：修复点继续阅读进阅读自动翻一页；手动翻页偶发失效（慢拖被看门狗中途解锁/取消后页码脱节）。")
+                Text("v2.2 更新：修复章首单击回退到上章末尾没有翻页效果，跨章改为卷角动画过渡（前进落下章首版同样有动画）。")
                     .font(.caption).foregroundStyle(.secondary)
                     .font(.caption)
                     .foregroundStyle(.tertiary)
