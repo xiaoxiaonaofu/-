@@ -26,6 +26,7 @@ struct BookshelfView: View {
     @State private var showLocalImporter = false
     @AppStorage("bookshelfSort") private var sortMode = "recent"
     @State private var switchBook: Book?
+    @State private var coverBook: Book?   // v2.6 书架长按换封面
     @State private var cacheTask: Task<Void, Never>?
     @State private var cacheProgress: String?
     @State private var toast: String?
@@ -177,6 +178,7 @@ struct BookshelfView: View {
                 }
             }
             .sheet(item: $switchBook) { book in SourceSwitchSheet(book: book) }
+            .sheet(item: $coverBook) { book in CoverSearchView(book: book) }
             .overlay(alignment: .bottom) {
                 VStack(spacing: 10) {
                     if let cacheProgress {
@@ -186,7 +188,7 @@ struct BookshelfView: View {
                             Button("取消") { cacheTask?.cancel() }
                                 .font(.subheadline.weight(.semibold))
                         }
-                        .padding(.horizontal, 16).padding(.vertical, 12)
+                        .padding(.horizontal, 16).padding(.vertical, 6)
                         .glassSurface(cornerRadius: 20)
                     }
                     if let toast {
@@ -280,6 +282,9 @@ struct BookshelfView: View {
         }
         Button("换源", systemImage: "arrow.triangle.2.circlepath") {
             switchBook = book
+        }
+        Button("换封面", systemImage: "photo.on.rectangle.angled") {
+            coverBook = book
         }
         Button("缓存全本", systemImage: "arrow.down.circle") {
             cacheWholeBook(book)
@@ -387,6 +392,7 @@ struct BookDetailView: View {
     @State private var reloadingTOC = false
     @State private var tocMessage: String?
     @State private var showCoverSearch = false
+    @State private var introExpanded = false
     @State private var exportURL: URL?
     @State private var exportError: String?
     // v1.1 读书页→详情 侧滑返回门控：转场中详情整体模糊+不可点，返回钮禁用。
@@ -414,10 +420,18 @@ struct BookDetailView: View {
                         .tracking(-0.5)
                     Text(book.author)
                         .font(.subheadline).foregroundStyle(.secondary)
+                    // v2.6 简介默认显示 6 行，长简介可展开看全
                     Text(book.intro)
                         .font(.body).foregroundStyle(theme.foreground.opacity(0.85))
                         .multilineTextAlignment(.center)
+                        .lineLimit(introExpanded ? nil : 6)
                         .padding(.horizontal, 8)
+                    if book.intro.count > 120 {
+                        Button(introExpanded ? "收起简介" : "展开简介") {
+                            withAnimation { introExpanded.toggle() }
+                        }
+                        .font(.caption)
+                    }
                     HStack(spacing: 8) {
                         ZStack {   // G9 进度环 trim 动效
                             Circle().stroke(.gray.opacity(0.25), lineWidth: 3)
@@ -440,9 +454,9 @@ struct BookDetailView: View {
                     showReader = true
                 } label: {
                     Label("继续阅读", systemImage: "book.pages")
-                        .font(.headline)
+                        .font(.subheadline.weight(.semibold))
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 14)
+                        .padding(.vertical, 8)
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(Color(hex: book.accentHex))
@@ -453,7 +467,7 @@ struct BookDetailView: View {
                 } label: {
                     Label("换封面（聚合搜图）", systemImage: "photo.on.rectangle.angled")
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
+                        .padding(.vertical, 6)
                 }
                 .buttonStyle(.bordered)
                 .padding(.horizontal, 20)
@@ -461,7 +475,7 @@ struct BookDetailView: View {
                 if let exportURL {
                     ShareLink(item: exportURL) {
                         Label("分享导出的 TXT", systemImage: "square.and.arrow.up")
-                            .frame(maxWidth: .infinity).padding(.vertical, 12)
+                            .frame(maxWidth: .infinity).padding(.vertical, 6)
                     }
                     .buttonStyle(.bordered)
                     .padding(.horizontal, 20)
@@ -471,7 +485,7 @@ struct BookDetailView: View {
                         catch { exportError = error.localizedDescription }
                     } label: {
                         Label("导出 TXT（已缓存正文）", systemImage: "doc.text")
-                            .frame(maxWidth: .infinity).padding(.vertical, 12)
+                            .frame(maxWidth: .infinity).padding(.vertical, 6)
                     }
                     .buttonStyle(.bordered)
                     .padding(.horizontal, 20)
@@ -490,11 +504,11 @@ struct BookDetailView: View {
                             Text("正在加载目录…")
                         }
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
+                        .padding(.vertical, 6)
                     } else {
                         Label("重新加载目录", systemImage: "arrow.clockwise")
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 12)
+                            .padding(.vertical, 6)
                     }
                 }
                 .buttonStyle(.bordered)
