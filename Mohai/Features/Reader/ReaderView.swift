@@ -1696,15 +1696,35 @@ struct ReaderView: View {
         }
     }
 
-    /// v2.8 原液态玻璃菜单只留「下一章 + 设置」；其余功能进二级设置页。
     private var menuBarContent: some View {
         HStack(spacing: 2) {
-            menuButton("forward.end", label: "下一章", tab: nil) {
-                closeMenu()
-                crossChapter(forward: true)
+            menuButton("list.bullet", label: "目录", tab: nil) { showTOC = true }
+            menuButton("sun.max", label: "亮度", tab: "brightness") {
+                menuTab = menuTab == "brightness" ? nil : "brightness"
             }
-            menuButton("gearshape", label: "设置", tab: nil) {
-                showSettings = true
+            menuButton("textformat.size", label: "字号", tab: "font") {
+                menuTab = menuTab == "font" ? nil : "font"
+            }
+            menuButton("book.pages", label: "翻页", tab: "page") {
+                menuTab = menuTab == "page" ? nil : "page"
+            }
+            menuButton("headphones", label: "听书", tab: nil) {
+                closeMenu()
+                showTTSBar = true
+                tts.onParagraph = { index in
+                    followTTSParagraph(index)
+                }
+                tts.onChapterFinished = {
+                    pendingTTSRestart = true   // B15 正文构建完成回调重启
+                    crossChapter(forward: true)
+                }
+                tts.start(text: processedBody, book: book.title,
+                          chapter: chapterTitle)
+            }
+            menuButton("arrow.triangle.2.circlepath", label: "换源",
+                       tab: nil) {
+                closeMenu()
+                showSwitchSource = true
             }
         }
     }
