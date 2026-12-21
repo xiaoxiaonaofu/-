@@ -64,7 +64,7 @@ struct ReaderView: View {
     @AppStorage("hudTopOffset") private var hudTopOffset = 6.0
     @AppStorage("hudBottomOffset") private var hudBottomOffset = 0.0
     @AppStorage("chineseMode") private var chineseMode = "off"
-    @AppStorage("readerBrightness") private var brightness = -1.0
+    @AppStorage("readerBrightness") private var brightness = 1.0  // v2.8 相对亮度百分比，1=系统亮度，只调低不改系统
     @AppStorage("volumeKeyPaging") private var volumeKeyPaging = false
     @AppStorage("warmLight") private var warmLight = false
     @AppStorage("autoScroll") private var autoScroll = false
@@ -99,9 +99,10 @@ struct ReaderView: View {
     @State private var annotateText: String?
     @State private var annotationDraft = ""
     @State private var toast: String?
-    @State private var originalBrightness: CGFloat = UIScreen.main.brightness
-    @State private var brightnessCaptured = false  // v2.8 原亮度只在首次进入捕获，sheet 返回不重捕
-    @State private var systemBrightness: Double = Double(UIScreen.main.brightness)  // v2.8 跟随系统同步
+    private var brightnessBinding: Binding<Double> {
+        Binding(get: { brightness < 0 ? 1 : min(1, max(0.05, brightness)) },
+                set: { brightness = min(1, max(0.05, $0)) })
+    }
     @State private var loadingChapterIndex: Int?     // 防重复加载
     @State private var loadError: String?
     @State private var restoredProgress = false      // 首次进入恢复进度只做一次
@@ -271,6 +272,12 @@ struct ReaderView: View {
                     // v2.6 菜单开时正文层不接触摸：滑杆等控件手势
                     // 不再穿透到 PVC pan/三区 tap 误翻页。
                     .allowsHitTesting(!showMenu)
+                // v2.8 相对调暗：只在阅读页内叠黑，不动系统亮度，退出无影响
+                if brightnessBinding.wrappedValue < 0.999 {
+                    Color.black.opacity((1 - brightnessBinding.wrappedValue) * 0.85)
+                        .ignoresSafeArea()
+                        .allowsHitTesting(false)
+                }
                 if showReaderHUD, entryReady {
                     ReaderHUD(chapterTitle: chapterTitle,
                               chapterNumber: chapterIndex + 1,
@@ -376,18 +383,6 @@ struct ReaderView: View {
             if phase == .inactive || phase == .background {
                 saveProgress()
                 flushStats()
-                // v2.8 切后台恢复系统原亮度，回前台再应用阅读亮度
-                if brightnessCaptured { UIScreen.main.brightness = originalBrightness }
-            } else if phase == .active, brightness >= 0 {
-                UIScreen.main.brightness = brightness
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(
-            for: UIScreen.brightnessDidChangeNotification)) { _ in
-            // v2.8 系统亮度变化（控制中心/自动亮度）同步滑杆；跟随模式不覆盖
-            systemBrightness = Double(UIScreen.main.brightness)
-            if brightness < 0, brightnessCaptured {
-                originalBrightness = UIScreen.main.brightness
             }
         }
         .onReceive(Timer.publish(every: 1, on: .main, in: .common)
@@ -446,19 +441,11 @@ struct ReaderView: View {
             }
             // 字体注册/归一化延后到首屏后，不占入场主线程
             normalizeCustomFontName()
-            if !brightnessCaptured {
-                originalBrightness = UIScreen.main.brightness
-                brightnessCaptured = true
-            }
-            systemBrightness = Double(UIScreen.main.brightness)
-            if brightness >= 0 { UIScreen.main.brightness = brightness }
+            if brightness < 0 { brightness = 1 }  // 旧版跟随标记迁移为100%
             lastChapterChange = .now
             startReaderWatchdog()
         }
         .onDisappear {
-            // v2.8 退出阅读恢复进入前的系统亮度
-            if brightnessCaptured { UIScreen.main.brightness = originalBrightness }
-            brightnessCaptured = false
             saveProgress()
             flushStats()
             if showTTSBar { tts.stop() }
@@ -1457,10 +1444,7 @@ struct ReaderView: View {
             // 亮度 + 护眼
             HStack(spacing: 10) {
                 Text("亮度").font(.subheadline).frame(width: 36, alignment: .leading)
-                Slider(value: Binding(
-                    get: { brightness < 0 ? systemBrightness : brightness },
-                    set: { brightness = $0; UIScreen.main.brightness = $0 }),
-                    in: 0.05...1)
+                Slider(value: brightnessBinding, in: 0.05...1)
                 Button {
                     warmLight.toggle()
                 } label: {
@@ -1476,15 +1460,13 @@ struct ReaderView: View {
             HStack(spacing: 10) {
                 Text("").frame(width: 36)
                 Button {
-                    brightness = -1
-                    UIScreen.main.brightness = originalBrightness
-                    systemBrightness = Double(originalBrightness)
+                    brightness = 1
                 } label: {
                     HStack(spacing: 4) {
-                        Image(systemName: brightness < 0 ? "checkmark.circle.fill" : "circle")
-                        Text("跟随系统亮度").font(.subheadline)
+                        Image(systemName: brightness >= 0.999 ? "checkmark.circle.fill" : "circle")
+                        Text("跟随系统亮度（100%）").font(.subheadline)
                     }
-                    .foregroundStyle(brightness < 0 ? Color.accentColor : theme.foreground)
+                    .foregroundStyle(brightness >= 0.999 ? Color.accentColor : theme.foreground)
                 }.buttonStyle(.plain)
                 Spacer(minLength: 0)
             }
@@ -1785,12 +1767,7 @@ struct ReaderView: View {
             case "brightness":
                 HStack(spacing: 12) {
                     Image(systemName: "sun.min")
-                    Slider(value: Binding(
-                        get: { brightness < 0 ? systemBrightness : brightness },
-                        set: {
-                            brightness = $0
-                            UIScreen.main.brightness = $0
-                        }), in: 0.05...1)
+                    Slider(value: brightnessBinding, in: 0.05...1)
                     Image(systemName: "sun.max.fill")
                 }
             case "font":
@@ -2051,12 +2028,7 @@ struct ReaderView: View {
                             .padding(.vertical, 4)
                         }
                         Section("亮度") {
-                            Slider(value: Binding(
-                                get: { brightness < 0 ? systemBrightness : brightness },
-                                set: {
-                                    brightness = $0
-                                    UIScreen.main.brightness = $0
-                                }), in: 0.05...1)
+                            Slider(value: brightnessBinding, in: 0.05...1)
                         }
                     case "翻页":
                         Section("阅读方式") {
