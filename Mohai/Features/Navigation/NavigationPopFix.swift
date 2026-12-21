@@ -90,6 +90,7 @@ struct ZoomEdgeOnlyLimiter: UIViewControllerRepresentable {
 
     final class Probe: UIViewController, UIGestureRecognizerDelegate {
         private var disabledGestures: [UIGestureRecognizer] = []
+        private var touchStartX: CGFloat = .greatestFiniteMagnitude
         private var timer: Timer?
         private var logFrames = 0
 
@@ -143,14 +144,11 @@ struct ZoomEdgeOnlyLimiter: UIViewControllerRepresentable {
                 // v2.3 竞态双保险：除禁用外再挂 delegate 限 x<24，
                 // 系统在两次定时检查间重新启用 zoom pan 时，
                 // 非边缘右滑仍被 shouldReceive 挡下，不误退出。
+                // v3.2 zoom 跟手靠它自己的 pan scrub 转场，禁用它只剩
+                // interactivePop 触发整段动画=一滑直接退不跟手。
+                // 保留启用，delegate 限左边缘24pt横向右滑（下滑/全屏挡）。
                 if gesture.delegate !== self { gesture.delegate = self }
-                if gesture.isEnabled {
-                    gesture.isEnabled = false
-                    if !disabledGestures.contains(where: { $0 === gesture }) {
-                        disabledGestures.append(gesture)
-                    }
-                    readerLog("navGestureDisabled=" + String(describing: type(of: gesture)))
-                }
+                if !gesture.isEnabled { gesture.isEnabled = true }
             }
             if let pop = nav.interactivePopGestureRecognizer {
                 pop.isEnabled = true
@@ -176,16 +174,17 @@ struct ZoomEdgeOnlyLimiter: UIViewControllerRepresentable {
         func gestureRecognizer(_ g: UIGestureRecognizer,
                                shouldReceive touch: UITouch) -> Bool {
             guard let view = g.view else { return false }
-            return touch.location(in: view).x < 24
+            touchStartX = touch.location(in: view).x
+            return touchStartX < 24
         }
         func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
             guard let view = g.view else { return false }
             // v3.1 下滑绝不退出：只许左边缘横向右滑
             if let pan = g as? UIPanGestureRecognizer {
-                let v = pan.velocity(in: view)
-                if abs(v.y) > abs(v.x) { return false }
+                let t = pan.translation(in: view)
+                if abs(t.y) > abs(t.x) || t.x <= 0 { return false }
             }
-            return g.location(in: view).x < 24
+            return touchStartX < 24
         }
 
         private func restoreGestures() {

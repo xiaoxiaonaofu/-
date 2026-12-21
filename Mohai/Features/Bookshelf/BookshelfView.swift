@@ -207,8 +207,8 @@ struct BookshelfView: View {
                       spacing: 24) {
                 ForEach(Array(filtered.enumerated()), id: \.element.id) { index, book in
                     NavigationLink {
-                        // v3.1 详情全屏 push：zoom 转场像半屏卡片且下滑可推出，删
                         BookDetailView(book: book)
+                            .navigationTransition(.zoom(sourceID: book.id, in: zoomNamespace))
                     } label: {
                         VStack(alignment: .leading, spacing: 8) {
                             BookCover(book: book, width: 104)
@@ -246,7 +246,8 @@ struct BookshelfView: View {
         List {
             ForEach(filtered) { book in
                 NavigationLink {
-                    BookDetailView(book: book)  // v3.1 全屏，只许左边缘侧滑退出
+                    BookDetailView(book: book)
+                        .navigationTransition(.zoom(sourceID: book.id, in: zoomNamespace))
                 } label: {
                     HStack(spacing: 14) {
                         BookCover(book: book, width: 48)
@@ -508,6 +509,7 @@ struct BookDetailView: View {
         }
         .overlay(PopBlurOverlay(controller: popBlur).ignoresSafeArea())
         .background(PopProgressProbe(progress: $popProgress, blur: popBlur))
+        .background { ZoomEdgeOnlyLimiter() }
         .navigationBarBackButtonHidden(true)
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
@@ -631,6 +633,7 @@ final class PopBlurController {
                 view?.effect = UIBlurEffect(style: .systemMaterial)
             }
             a.pausesOnCompletion = true
+            a.pauseAnimation()
             animator = a
         }
         animator?.fractionComplete = CGFloat(1 - p)
@@ -717,11 +720,7 @@ struct PopProgressProbe: UIViewControllerRepresentable {
                   nav.viewControllers.count > 1 else { return }
             switch g.state {
             case .began, .changed:
-                guard coordinator != nil else { return }
-                gestureActive = true
-                let w = nav.view.bounds.width
-                guard w > 0 else { return }
-                setProgress(Double(g.translation(in: nav.view).x / w))
+                gestureActive = false  // v3.2 进度由 displayLink 读 percentComplete
             case .ended, .cancelled, .failed:
                 gestureActive = false  // 松手后 displayLink/coordinator 收尾
             default: break
@@ -739,12 +738,9 @@ struct PopProgressProbe: UIViewControllerRepresentable {
         /// 真实位置，与手指同帧；percentComplete 兜底 zoom 情形。
         /// 两者都随手指双向变化，不取历史 max，往回拖模糊加深。
         private func geometryProgress(_ tc: UIViewControllerTransitionCoordinator) -> Double {
-            guard let from = tc.view(forKey: .from) else { return lastP }
-            let w = navigationController?.view.bounds.width ?? from.bounds.width
-            guard w > 0 else { return lastP }
-            let presented = from.layer.presentation()?.frame ?? from.frame
-            // v3.1 几何真源 only，不读 percentComplete
-            return min(1, max(0, Double(presented.minX / w)))
+            // v3.2 zoom 是缩放不是平移，frame.minX/屏宽远小于手指进度
+            // =模糊延迟。percentComplete 是系统 scrub 值，与 zoom 同帧双向。
+            return min(1, max(0, Double(tc.percentComplete)))
         }
         /// 直写禁用动画事务（transaction nil 效果），不取 max 不单调。
         private func setProgress(_ p: Double) {

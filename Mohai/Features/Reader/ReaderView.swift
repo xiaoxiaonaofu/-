@@ -81,11 +81,29 @@ struct ReaderView: View {
     @State private var fullCache: [String: NSAttributedString] = [:]
     @State private var pageCache: [String: [NSAttributedString]] = [:]
     @State private var pageCacheOrder: [String] = []   // LRU，最多 3 章
-    @State private var showMenu = false
+    // v3.2 互斥枚举状态机：菜单/目录/设置/换源同一时刻至多一个，
+    // 目录跳章 transition(.idle) 同事务关全部，绝不露菜单。
+    enum ReaderOverlay { case idle, menu, toc, settings, switchSource }
+    @State private var overlay: ReaderOverlay = .idle
+    @State private var suppressMenuUntil = Date.distantPast
+    private var showMenu: Bool {
+        get { overlay == .menu }
+        set { overlay = newValue ? .menu : (overlay == .menu ? .idle : overlay) }
+    }
     @State private var menuTab: String?          // brightness / font / page，展开横条
-    @State private var showTOC = false
-    @State private var showSwitchSource = false
-    @State private var showSettings = false
+    private var showTOC: Bool {
+        get { overlay == .toc }
+        set { overlay = newValue ? .toc : (overlay == .toc ? .idle : overlay) }
+    }
+    private var showSwitchSource: Bool {
+        get { overlay == .switchSource }
+        set { overlay = newValue ? .switchSource : (overlay == .switchSource ? .idle : overlay) }
+    }
+    private var showSettings: Bool {
+        get { overlay == .settings }
+        set { overlay = newValue ? .settings : (overlay == .settings ? .idle : overlay) }
+    }
+    private func transitionOverlay(_ o: ReaderOverlay) { overlay = o }
     @State private var typographySliderEditing = false  // v2.6 滑杆拖动中不重排
     @State private var pendingAnchorChar: Int?          // v2.6 重排字符锚点
     @State private var scrollInitialCharOffset: Int?    // v2.6 切滚动字符偏移
@@ -373,8 +391,8 @@ struct ReaderView: View {
         .statusBarHidden(statusBarHiddenState)
         .persistentSystemOverlays(.hidden)  // v2.4 阅读页隐藏底部系统横条
         .preferredColorScheme(themeId == ReadingTheme.autoId ? nil : (theme.isDark ? .dark : .light))
-        .sheet(isPresented: $showTOC, onDismiss: { tocJumpLock = false }) { tocSheet }
-        .sheet(isPresented: $showSettings) { settingsSheet }
+        .sheet(isPresented: Binding(get: { overlay == .toc }, set: { if !$0, overlay == .toc { overlay = .idle } }), onDismiss: { tocJumpLock = false }) { tocSheet }
+        .sheet(isPresented: Binding(get: { overlay == .settings }, set: { if !$0, overlay == .settings { overlay = .idle } })) { settingsSheet }
         .alert("写批注", isPresented: Binding(
             get: { annotateText != nil },
             set: { if !$0 { annotateText = nil } })) {
@@ -457,7 +475,7 @@ struct ReaderView: View {
 
     private var readerBody: some View {
         readerStage1
-        .sheet(isPresented: $showSwitchSource) {
+        .sheet(isPresented: Binding(get: { overlay == .switchSource }, set: { if !$0, overlay == .switchSource { overlay = .idle } })) {
             SourceSwitchSheet(book: book) {
                 // B8 换源保进度：用 applySwitch 映射好的 chapterIndex/offset
                 chapterIndex = book.chapterIndex
@@ -1009,7 +1027,8 @@ struct ReaderView: View {
             default: break
             }
         }
-        withAnimation(Motion.menu) { showMenu.toggle() }
+        guard Date() >= suppressMenuUntil else { return }
+        withAnimation(Motion.menu) { overlay = overlay == .menu ? .idle : .menu }
         if !showMenu { menuTab = nil }
     }
 
@@ -1561,7 +1580,7 @@ struct ReaderView: View {
 
     private var menuBarContent: some View {
         HStack(spacing: 2) {
-            menuButton("list.bullet", label: "目录", tab: nil) { showMenu = false; menuTab = nil; showTOC = true }  // v3.1 开目录即关菜单，底下无菜单不闪
+            menuButton("list.bullet", label: "目录", tab: nil) { menuTab = nil; transitionOverlay(.toc) }  // v3.1 开目录即关菜单，底下无菜单不闪
             menuButton("sun.max", label: "亮度", tab: "brightness") {
                 menuTab = menuTab == "brightness" ? nil : "brightness"
             }
@@ -1715,10 +1734,9 @@ struct ReaderView: View {
         Button {
             guard let target, !tocJumpLock else { return }
             tocJumpLock = true
+            suppressMenuUntil = Date().addingTimeInterval(0.8)
+            transitionOverlay(.idle); menuTab = nil
             chapterIndex = target
-            // v3.1 关目录直达阅读，不回菜单页
-            showMenu = false; menuTab = nil
-            showTOC = false
         } label: {
             Text(label)
                 .font(.subheadline.weight(.medium))
@@ -1745,9 +1763,9 @@ struct ReaderView: View {
                         Section(group.volume.isEmpty ? "正文" : group.volume) {
                             ForEach(group.chapters) { chapter in
                                 Button {
+                                    suppressMenuUntil = Date().addingTimeInterval(0.8)
+                                    transitionOverlay(.idle); menuTab = nil
                                     chapterIndex = chapter.index
-                                    showMenu = false; menuTab = nil
-                                    showTOC = false
                                 } label: {
                                     HStack {
                                         Text(applyRules(chapter.title))
