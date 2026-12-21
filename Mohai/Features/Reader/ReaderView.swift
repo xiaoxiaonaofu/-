@@ -311,10 +311,6 @@ struct ReaderView: View {
                     }
                     .padding(.top, 54)
                 }
-                if entryReady, showMenu {
-                    chapterNavRow
-                        .transition(.opacity)
-                }
                 if showMenu {
                     // v2.6 scrim：菜单开时全屏遮罩吸收点按/滑动，
                     // 只关菜单不翻页；正文层已 allowsHitTesting(false)
@@ -1561,43 +1557,6 @@ struct ReaderView: View {
         }
     }
 
-    /// v2.9 左右下角 44pt 圆形液态玻璃 chevron：左下上一章、右下下一章；
-    /// 只在菜单呼出时显示，菜单关隐藏（调用处 gate）。
-    private var chapterNavRow: some View {
-        HStack {
-            chapterNavButton("上一章", icon: "chevron.left",
-                             enabled: previousChapterIndex != nil) {
-                closeMenu()
-                crossChapter(forward: false)
-            }
-            Spacer()
-            chapterNavButton("下一章", icon: "chevron.right",
-                             enabled: nextChapterIndex != nil) {
-                closeMenu()
-                crossChapter(forward: true)
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.bottom, 40)
-    }
-
-    private func chapterNavButton(_ label: String, icon: String,
-                                  enabled: Bool,
-                                  action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: icon)
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(theme.foreground)
-                .frame(width: 44, height: 44)
-                .contentShape(Circle())
-        }
-        .buttonStyle(PressableButtonStyle())
-        .modifier(ChapterNavGlass())
-        .opacity(enabled ? 1 : 0.35)
-        .disabled(!enabled)
-        .accessibilityLabel(label)
-    }
-
     private var menuBarContent: some View {
         HStack(spacing: 2) {
             menuButton("list.bullet", label: "目录", tab: nil) { showTOC = true }
@@ -1744,25 +1703,35 @@ struct ReaderView: View {
         .padding(16)
     }
 
-    // MARK: 目录（卷分组 / 搜索 / 百分比跳转）
+    // MARK: 目录（卷分组 / 搜索 / 上下章）
 
     @State private var tocSearch = ""
-    @State private var jumpPercent = 0.0
+
+    /// v3.0 目录页文字液态玻璃上一章/下一章（替换原跳转进度条）。
+    private func tocChapterButton(_ label: String, target: Int?) -> some View {
+        Button {
+            guard let target else { return }
+            chapterIndex = target
+            showTOC = false
+        } label: {
+            Text(label)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(theme.foreground)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .contentShape(Capsule())
+        }
+        .buttonStyle(PressableButtonStyle())
+        .modifier(ChapterNavGlass())
+        .opacity(target == nil ? 0.35 : 1)
+        .disabled(target == nil)
+    }
 
     private var tocSheet: some View {
         NavigationStack {
             VStack(spacing: 0) {
                 HStack(spacing: 12) {
-                    Text("跳转").font(.caption)
-                    Slider(value: $jumpPercent, in: 0...1) { editing in
-                        if !editing, !chapters.isEmpty {
-                            let target = Int(jumpPercent * Double(chapters.count - 1))
-                            chapterIndex = chapters[target].index
-                            showTOC = false
-                        }
-                    }
-                    Text("\(Int(jumpPercent * 100))%")
-                        .font(.caption).monospacedDigit().frame(width: 40)
+                    tocChapterButton("上一章", target: previousChapterIndex)
+                    tocChapterButton("下一章", target: nextChapterIndex)
                 }
                 .padding(.horizontal, 16).padding(.vertical, 10)
                 List {
@@ -1804,10 +1773,6 @@ struct ReaderView: View {
             }
             .navigationTitle("目录")
             .navigationBarTitleDisplayMode(.inline)
-            .onAppear {
-                jumpPercent = chapters.isEmpty ? 0
-                    : Double(chapterIndex) / Double(max(1, chapters.count - 1))
-            }
         }
         .presentationDetents([.medium, .large])
     }
@@ -2356,11 +2321,11 @@ struct HiddenVolumeView: UIViewRepresentable {
 }
 
 
-/// v2.9 上一章/下一章圆形玻璃：iOS 26 真液态玻璃，低版本毛玻璃。
+/// v3.0 目录页上一章/下一章文字按钮玻璃胶囊：iOS 26 真液态玻璃，低版本毛玻璃。
 private struct ChapterNavGlass: ViewModifier {
     func body(content: Content) -> some View {
         if #available(iOS 26.0, *) {
-            content.glassEffect(.clear.interactive(), in: Circle())
+            content.glassEffect(.clear.interactive(), in: Capsule())
         } else {
             content.glassSurface(cornerRadius: 22)
         }
