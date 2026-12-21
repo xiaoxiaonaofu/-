@@ -1,0 +1,56 @@
+name: Build Mohai v2
+on:
+  push:
+    branches: [mohai-v2]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: mohai-v2
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: macos-26-intel
+    steps:
+      - uses: actions/checkout@v4
+      - run: xcodebuild -version
+      - name: Build unsigned
+        run: |
+          set -o pipefail
+          xcodebuild -project Legado.xcodeproj -scheme Legado -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build/DerivedData CODE_SIGNING_ALLOWED=NO build > build.log 2>&1 || STATUS=$?
+          tail -80 build.log
+          exit ${STATUS:-0}
+      - name: Save failure log
+        if: failure()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan ci-log-tmp
+          git rm -rf . >/dev/null 2>&1 || true
+          cp build.log ./test.log 2>/dev/null || echo "no log" > test.log
+          git add -f test.log
+          git commit -m "v2 CI failure ${{ github.run_number }}"
+          git push -f origin HEAD:ci-log-v2
+      - name: Package IPA
+        run: |
+          APP=$(find build/DerivedData/Build/Products -name '*.app' -maxdepth 3 | head -1)
+          echo "App: $APP"
+          mkdir -p build/Payload
+          cp -R "$APP" build/Payload/
+          cd build && zip -qr Mohai-v2-unsigned.ipa Payload && ls -lh Mohai-v2-unsigned.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Mohai-v2-unsigned-ipa
+          path: build/Mohai-v2-unsigned.ipa
+      - name: Save IPA branch
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan ipa-tmp
+          git rm -rf . >/dev/null 2>&1 || true
+          cp build/Mohai-v2-unsigned.ipa ./Mohai-unsigned.ipa
+          git add -f Mohai-unsigned.ipa
+          git commit -m "Mohai v2 IPA ${{ github.run_number }}"
+          git push -f origin HEAD:ipa-v2
+          git tag "v2-build-${{ github.run_number }}"
+          git push origin "v2-build-${{ github.run_number }}"
