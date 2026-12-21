@@ -44,7 +44,7 @@ extension LocalBook {
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             let file = dir.appendingPathComponent(
                 id.replacingOccurrences(of: "/", with: "_") + ".jpg")
-            if (try? jpg.write(to: file)) != nil { coverPath = file.path }
+            if (try? jpg.write(to: file)) != nil { coverPath = "covers/" + file.lastPathComponent }
         }
         let book = Book(id: id, title: parsed.title, author: parsed.author,
                         coverURL: coverPath,

@@ -1,4 +1,15 @@
 import SwiftUI
+import UIKit
+/// v3.3 封面相对路径：绝对路径含容器UUID，覆盖安装UUID变封面全丢。
+/// 存 "covers/xxx.jpg"，显示时拼当前Documents；旧绝对路径取文件名兜底。
+enum CoverStore {
+    static func image(for coverURL: String) -> UIImage? {
+        guard !coverURL.isEmpty, !coverURL.hasPrefix("http") else { return nil }
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let rel = coverURL.hasPrefix("/") ? "covers/" + (coverURL as NSString).lastPathComponent : coverURL
+        return UIImage(contentsOfFile: docs.appendingPathComponent(rel).path)
+    }
+}
 
 /// 书封：有封面图用图，没有就用主色渐变 + 竖排书名（假数据阶段）。
 struct BookCover: View {
@@ -10,8 +21,7 @@ struct BookCover: View {
     var body: some View {
         let height = width * 1.4
         ZStack {
-            if book.coverURL.hasPrefix("/"),
-               let local = UIImage(contentsOfFile: book.coverURL) {
+            if let local = CoverStore.image(for: book.coverURL) {
                 Image(uiImage: local).resizable().scaledToFill()
             } else if let url = URL(string: book.coverURL), !book.coverURL.isEmpty {
                 AsyncImage(url: url, transaction: Transaction(

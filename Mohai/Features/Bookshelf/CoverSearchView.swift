@@ -417,7 +417,7 @@ struct CoverCropView: View {
         let file = dir.appendingPathComponent("\(safe).jpg")
         do {
             try data.write(to: file, options: .atomic)
-            book.coverURL = file.path
+            book.coverURL = "covers/\(safe).jpg"
             dismiss()
             onDone()
         } catch {
