@@ -296,6 +296,15 @@ struct ReaderTextView: UIViewRepresentable {
         context.coordinator.onScrollProgress = onScrollProgress
         context.coordinator.onScrollMetrics = onScrollMetrics
         context.coordinator.onEdgeTap = onEdgeTap
+        // v3.3 模式互切：initial在make后才变（onChange晚于重建），
+        // update里补应用charAnchor，否则滚动跳章首。
+        if scrollable, let tv = view as? ReaderUITextView,
+           context.coordinator.lastAppliedCharOffset != initialCharOffset {
+            context.coordinator.lastAppliedCharOffset = initialCharOffset
+            tv.pendingCharOffset = initialCharOffset
+            tv.pendingProgress = initialScrollProgress
+            tv.setNeedsLayout()
+        }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -308,6 +317,7 @@ struct ReaderTextView: UIViewRepresentable {
         var onEdgeTap: ((Int) -> Void)?
         var lastRevision: Int = Int.min
         var tapRecognizer: UITapGestureRecognizer?
+        var lastAppliedCharOffset: Int? = nil
 
         @objc func handleTap(_ gesture: UITapGestureRecognizer) {
             guard let view = gesture.view else { return }

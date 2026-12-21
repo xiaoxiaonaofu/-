@@ -2277,7 +2277,7 @@ struct PageModeSegmented: View {
     /// 平时白胶囊，拖动时放大变液态玻璃（同系统标签栏）。
     @ViewBuilder
     private func pill(width: CGFloat) -> some View {
-        if isDragging, #available(iOS 26.0, *) {
+        if #available(iOS 26.0, *) {  // v3.3 选中态常驻清透折射玻璃，不只拖动时
             GlassEffectContainer(spacing: 0) {
                 Color.clear
                     .frame(width: width, height: 28)
