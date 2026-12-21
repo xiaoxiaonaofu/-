@@ -103,8 +103,7 @@ struct ZoomEdgeOnlyLimiter: UIViewControllerRepresentable {
         func applyLimit() {
             guard let nav = navigationController, isViewLoaded,
                   view.window != nil,
-                  nav.topViewController === parent ?? self
-                      || nav.viewControllers.count > 1 else { return }
+                  nav.viewControllers.count > 1 else { return }
             var hosts: [UIView] = [nav.view]
             hosts.append(contentsOf: nav.view.subviews)
             let pans = hosts.flatMap { $0.gestureRecognizers ?? [] }

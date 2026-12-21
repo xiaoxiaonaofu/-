@@ -621,7 +621,8 @@ final class PopBlurController {
         guard let view = effectView else { return }
         let p = min(1, max(0, progress))
         if p >= 0.999 {
-            animator?.stopAnimation(true); animator = nil
+            if let a = animator, a.state == .active { a.stopAnimation(true) }
+            animator = nil
             view.effect = nil; view.isHidden = true; return
         }
         view.isHidden = false
@@ -635,7 +636,9 @@ final class PopBlurController {
             a.pauseAnimation()
             animator = a
         }
-        animator?.fractionComplete = CGFloat(1 - p)
+        if let a = animator, a.state == .active {
+            a.fractionComplete = CGFloat(1 - p)
+        }
     }
 }
 struct PopBlurOverlay: UIViewRepresentable {
@@ -661,6 +664,7 @@ struct PopProgressProbe: UIViewControllerRepresentable {
         private var lastP: Double = 1
         init(owner: PopProgressProbe) { self.owner = owner; super.init(nibName: nil, bundle: nil) }
         required init?(coder: NSCoder) { fatalError() }
+        deinit { link?.invalidate() }
         private var coordinator: UIViewControllerTransitionCoordinator? {
             transitionCoordinator ?? navigationController?.transitionCoordinator
         }
