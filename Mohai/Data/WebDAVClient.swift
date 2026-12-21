@@ -129,7 +129,7 @@ private final class WebDAVSessionDelegate: NSObject,
             completionHandler(.performDefaultHandling, nil); return
         }
         let der = SecCertificateCopyData(leaf) as Data
-        var hasher = SHA256()
+        var hasher = CryptoKit.SHA256()
         hasher.update(data: der)
         let fingerprint = hasher.finalize()
             .map { String(format: "%02x", $0) }.joined()
