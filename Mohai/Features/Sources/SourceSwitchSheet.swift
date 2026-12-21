@@ -11,14 +11,25 @@ struct SourceSwitchSheet: View {
     @State private var candidates: [SearchResult] = []
     @State private var searching = false
     @State private var errorMessage: String?
+    @State private var searchDone = 0
+    @State private var searchTotal = 0
 
     var body: some View {
         NavigationStack {
             List {
                 if searching {
-                    HStack(spacing: 12) {
-                        ProgressView()
-                        Text("正在已启用书源里搜索《\(book.title)》…")
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 12) {
+                            ProgressView()
+                            Text(searchTotal > 0
+                                 ? "搜索《\(book.title)》\(searchDone)/\(searchTotal) · 已找到 \(candidates.count) 个"
+                                 : "正在已启用书源里搜索《\(book.title)》…")
+                                .font(.subheadline)
+                        }
+                        if searchTotal > 0 {
+                            ProgressView(value: Double(searchDone),
+                                         total: Double(max(searchTotal, 1)))
+                        }
                     }
                 }
                 if let errorMessage {
@@ -97,9 +108,15 @@ struct SourceSwitchSheet: View {
             uniqueKeysWithValues: ((try? context.fetch(
                 FetchDescriptor<BookSource>())) ?? [])
                 .map { ($0.id, $0.grade) })
+        searchDone = 0; searchTotal = sources.count
+        // v2.8 换源流式+进度：单源超时 20→10s、并发 12，结果边到边显示，
+        // 不再等全部源搜完才停转圈
         let failures = await LegadoEngine().searchStreaming(
-            sources: sources, keyword: title, concurrency: 8,
-            timeout: 20) { batch in
+            sources: sources, keyword: title, concurrency: 12,
+            timeout: 10,
+            onProgress: { done, total in
+                await MainActor.run { searchDone = done; searchTotal = total }
+            }) { batch in
             await MainActor.run {
                 for item in batch where item.title == title
                     && (author.isEmpty || item.author.isEmpty
