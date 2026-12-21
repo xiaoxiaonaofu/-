@@ -188,12 +188,22 @@ struct SkeletonShimmer: View {
 /// 松手回弹。RootView 全局默认此样式；.plain/.bordered/
 /// .borderedProminent 旧用法全部换成下面三个带反馈的等价样式，
 /// 不再有按下去没反应的按钮。
+/// v3.1 果冻按压：按下明显压扁（横0.93/纵0.86），松手弹簧回弹
+/// 过冲，一按就知道点到了。只动 transform，不改 layout。
+extension View {
+    func jellyPress(_ pressed: Bool) -> some View {
+        scaleEffect(x: pressed && !Motion.reduceMotion ? 0.93 : 1,
+                    y: pressed && !Motion.reduceMotion ? 0.86 : 1)
+            .animation(.spring(response: 0.32, dampingFraction: 0.38),
+                       value: pressed)
+    }
+}
+
 struct PressableButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed && !Motion.reduceMotion ? 0.96 : 1)
-            .opacity(configuration.isPressed ? 0.55 : 1)
-            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+            .jellyPress(configuration.isPressed)
+            .opacity(configuration.isPressed ? 0.85 : 1)
             .sensoryFeedback(.impact(weight: .light),
                              trigger: configuration.isPressed)
     }
@@ -208,8 +218,7 @@ struct PressableProminentButtonStyle: ButtonStyle {
             .background(Color(hex: 0x2E5C6B).opacity(
                 configuration.isPressed ? 0.55 : 1),
                         in: RoundedRectangle(cornerRadius: 10))
-            .scaleEffect(configuration.isPressed && !Motion.reduceMotion ? 0.96 : 1)
-            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+            .jellyPress(configuration.isPressed)
             .sensoryFeedback(.impact(weight: .light),
                              trigger: configuration.isPressed)
     }
@@ -223,8 +232,7 @@ struct PressableBorderedButtonStyle: ButtonStyle {
             .background(Color(hex: 0x2E5C6B).opacity(
                 configuration.isPressed ? 0.35 : 0.15),
                         in: RoundedRectangle(cornerRadius: 10))
-            .scaleEffect(configuration.isPressed && !Motion.reduceMotion ? 0.96 : 1)
-            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+            .jellyPress(configuration.isPressed)
             .sensoryFeedback(.impact(weight: .light),
                              trigger: configuration.isPressed)
     }
