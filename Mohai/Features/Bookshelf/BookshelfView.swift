@@ -664,10 +664,12 @@ struct PopProgressProbe: UIViewControllerRepresentable {
                 // 完成→清晰(1)；取消→回糊(0)被阅读页盖住，下次侧滑从糊起
                 self?.setProgress(ctx.isCancelled ? 0 : 1)
             }
+            // v2.9 兜底无条件清零：转场已结束(coordinator nil)却还糊着
+            // 就是残留，旧版 lastP>0.5 门槛让低进度永远不清（长时模糊）。
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
                 guard let self, self.coordinator == nil else { return }
                 self.link?.invalidate(); self.link = nil
-                if self.lastP > 0.5 { self.setProgress(1) }
+                self.setProgress(1)
             }
         }
         override func viewDidAppear(_ animated: Bool) {
@@ -680,14 +682,21 @@ struct PopProgressProbe: UIViewControllerRepresentable {
             // 被 push 盖住时预置糊态，侧滑预览从糊渐清
             if coordinator != nil { setProgress(0) }
         }
-        /// v2.8 几何进度单一数据源：p = 退出页 frame.minX / 屏宽。
-        /// percentComplete 在 zoom 转场下更新迟滞/冻结，是双向失效与残留主因；
-        /// 几何位置与手指同帧，往回拖 minX 变小→模糊加深，往前拖变清。
+        /// v2.9 进度 = max(percentComplete, presentation frame.minX/屏宽)。
+        /// v2.8 只用 model frame.minX：zoom 转场退出页是缩放不是平移，
+        /// minX 几乎不动→进度卡低位、无渐变清晰；且 model frame 在
+        /// completion 期已是终值会跳变。presentation frame 是屏幕上
+        /// 真实位置，与手指同帧；percentComplete 兜底 zoom 情形。
+        /// 两者都随手指双向变化，不取历史 max，往回拖模糊加深。
         private func geometryProgress(_ tc: UIViewControllerTransitionCoordinator) -> Double {
-            guard let from = tc.view(forKey: .from) else { return lastP }
+            guard let from = tc.view(forKey: .from) else {
+                return min(1, max(0, Double(tc.percentComplete)))
+            }
             let w = navigationController?.view.bounds.width ?? from.bounds.width
             guard w > 0 else { return lastP }
-            return min(1, max(0, Double(from.frame.minX / w)))
+            let presented = from.layer.presentation()?.frame ?? from.frame
+            let geo = Double(presented.minX / w)
+            return min(1, max(0, max(geo, Double(tc.percentComplete))))
         }
         /// 直写禁用动画事务（transaction nil 效果），不取 max 不单调。
         private func setProgress(_ p: Double) {
@@ -706,8 +715,9 @@ struct PopProgressProbe: UIViewControllerRepresentable {
                     setProgress(1)
                 }
             } else {
+                // 转场结束无条件清晰，绝不留残留模糊
                 link?.invalidate(); link = nil
-                if lastP > 0.5 { setProgress(1) }
+                setProgress(1)
             }
         }
     }
