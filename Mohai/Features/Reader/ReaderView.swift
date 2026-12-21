@@ -88,6 +88,7 @@ struct ReaderView: View {
     @State private var showSettings = false
     @State private var typographySliderEditing = false  // v2.6 滑杆拖动中不重排
     @State private var pendingAnchorChar: Int?          // v2.6 重排字符锚点
+    @State private var scrollInitialCharOffset: Int?    // v2.6 切滚动字符偏移
     @State private var lastVolume: Float = AVAudioSession.sharedInstance().outputVolume
     @State private var autoScrollTick = 0
     @State private var scrollOverscrollSince: Date?
@@ -771,6 +772,7 @@ struct ReaderView: View {
                 gesturesEnabled: !showMenu && !showSettings
                     && !showTOC && !showSwitchSource,
                 initialScrollProgress: scrollInitial,
+                initialCharOffset: scrollInitialCharOffset,
                 revision: chapterIndex ^ processedBody.count
                     ^ Int(fontSize * 10) ^ theme.id.hashValue)
                 .id(chapterIndex)
@@ -1027,7 +1029,9 @@ struct ReaderView: View {
             let fraction = min(1, max(0, Double(anchor) / Double(fullLen)))
             scrollInitial = fraction
             scrollProgress = fraction
+            scrollInitialCharOffset = anchor   // 精确字符偏移优先于比例
         } else if new == "curl" {
+            scrollInitialCharOffset = nil
             let anchor = Int(scrollProgress * Double(fullLen))
             if !pageSlices.isEmpty {
                 pageIndex = pageSlices.lastIndex {

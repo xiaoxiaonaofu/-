@@ -63,6 +63,7 @@ struct ReaderTextView: UIViewRepresentable {
     var onEdgeTap: ((Int) -> Void)? = nil   // -1 左 / 0 中 / 1 右，不拦截长按选中
     var gesturesEnabled: Bool = true   // v2.6 菜单开时禁滚动+三区 tap
     var initialScrollProgress: Double = 0
+    var initialCharOffset: Int? = nil   // v2.6 字符偏移精确定位（优先）
     var revision: Int = 0
     var isPrimary: Bool = true   // B22 仅当前页/滚动正文注册 TTS 高亮
 
@@ -170,10 +171,21 @@ struct ReaderTextView: UIViewRepresentable {
         context.coordinator.tapRecognizer = tap
         view.addGestureRecognizer(tap)
         }
-        if scrollable, initialScrollProgress > 0 {
+        if scrollable, initialScrollProgress > 0 || (initialCharOffset ?? 0) > 0 {
+            let charOffset = initialCharOffset
             DispatchQueue.main.async {
                 let maxOffset = max(0, view.contentSize.height - view.bounds.height)
                 var y = maxOffset * initialScrollProgress
+                // v2.6 字符偏移定位：锚点字所在行行首即顶部（整行）
+                if let charOffset, charOffset > 0,
+                   charOffset < view.attributedText.length {
+                    view.layoutManager.ensureLayout(for: view.textContainer)
+                    let glyph = view.layoutManager.glyphIndexForCharacter(
+                        at: charOffset)
+                    let rect = view.layoutManager.lineFragmentRect(
+                        forGlyphAt: glyph, effectiveRange: nil)
+                    y = rect.minY
+                }
                 // v2.6 半行对齐整行：初始偏移落到行中间时向下对齐
                 // 该行行首，顶部不露半行字。
                 view.layoutManager.ensureLayout(for: view.textContainer)
