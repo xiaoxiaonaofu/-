@@ -88,20 +88,20 @@ struct ReaderView: View {
     @State private var suppressMenuUntil = Date.distantPast
     private var showMenu: Bool {
         get { overlay == .menu }
-        set { overlay = newValue ? .menu : (overlay == .menu ? .idle : overlay) }
+        nonmutating set { overlay = newValue ? .menu : (overlay == .menu ? .idle : overlay) }
     }
     @State private var menuTab: String?          // brightness / font / page，展开横条
     private var showTOC: Bool {
         get { overlay == .toc }
-        set { overlay = newValue ? .toc : (overlay == .toc ? .idle : overlay) }
+        nonmutating set { overlay = newValue ? .toc : (overlay == .toc ? .idle : overlay) }
     }
     private var showSwitchSource: Bool {
         get { overlay == .switchSource }
-        set { overlay = newValue ? .switchSource : (overlay == .switchSource ? .idle : overlay) }
+        nonmutating set { overlay = newValue ? .switchSource : (overlay == .switchSource ? .idle : overlay) }
     }
     private var showSettings: Bool {
         get { overlay == .settings }
-        set { overlay = newValue ? .settings : (overlay == .settings ? .idle : overlay) }
+        nonmutating set { overlay = newValue ? .settings : (overlay == .settings ? .idle : overlay) }
     }
     private func transitionOverlay(_ o: ReaderOverlay) { overlay = o }
     @State private var typographySliderEditing = false  // v2.6 滑杆拖动中不重排
