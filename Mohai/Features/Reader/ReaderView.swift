@@ -2092,7 +2092,7 @@ struct PageModeSegmented: View {
                 // v2.6 胶囊在文字下层：清玻璃通透，文字压在上面清晰可见
                 pill(width: segW)
                     .scaleEffect(x: isDragging ? 1.12 : 1,
-                                 y: isDragging ? 1.45 : 1, anchor: .center)
+                                 y: isDragging ? 1.18 : 1, anchor: .center)
                     .offset(x: centerX - segW / 2, y: 3)
                 HStack(spacing: 0) {
                     ForEach(items, id: \.1) { item in
@@ -2143,7 +2143,7 @@ struct PageModeSegmented: View {
         if isDragging, #available(iOS 26.0, *) {
             GlassEffectContainer(spacing: 0) {
                 Color.clear
-                    .frame(width: width, height: 30)
+                    .frame(width: width, height: 28)
                     .glassEffect(.clear.interactive(),
                                  in: Capsule(style: .continuous))
                     .overlay(Capsule(style: .continuous)
@@ -2157,7 +2157,7 @@ struct PageModeSegmented: View {
                     .strokeBorder(Color.white.opacity(isDark ? 0.28 : 0.65),
                                   lineWidth: 0.5))
                 .shadow(color: .black.opacity(0.10), radius: 3, y: 1)
-                .frame(width: width, height: 30)
+                .frame(width: width, height: 28)
         }
     }
 }
