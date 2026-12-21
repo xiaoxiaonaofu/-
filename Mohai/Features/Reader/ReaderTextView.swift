@@ -300,11 +300,13 @@ struct ReaderPageView: View {
 
     var body: some View {
         GeometryReader { geo in
+            // v2.3 与滚动模式同布局最大化：滚动为 top+20/bottom+16/横22，
+            // 旧仿真 top+54 起排、顶部少约一行。contentInsets 为原始安全区。
             let topInset = max(contentInsets.top, hardwareTopInset)
             let w = max(80, geo.size.width - contentInsets.leading
                         - contentInsets.trailing - 44)
-            let h = max(80, geo.size.height - topInset
-                        - contentInsets.bottom - 56)
+            let h = max(80, geo.size.height - topInset - 20
+                        - contentInsets.bottom - 16)
             ZStack(alignment: .topLeading) {
                 background.ignoresSafeArea()
                 ReaderTextView(attributedText: attributedText,
@@ -315,7 +317,7 @@ struct ReaderPageView: View {
                            alignment: .topLeading)
                     .clipped()
                     .offset(x: contentInsets.leading + 22,
-                            y: topInset + 28)
+                            y: topInset + 20)
                     .onAppear { onMeasure?(CGSize(width: w, height: h)) }
                     .onChange(of: w) { _, _ in
                         onMeasure?(CGSize(width: w, height: h))

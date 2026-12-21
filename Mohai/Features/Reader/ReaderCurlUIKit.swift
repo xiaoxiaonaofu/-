@@ -17,6 +17,7 @@ struct CurlPageView: UIViewControllerRepresentable {
     @Binding var crossDirection: Int
     let contentRevision: Int
     let background: Color
+    var foreground: Color = .primary
     let insets: EdgeInsets
     var onEdgeTap: ((Int) -> Void)?
     var onSelection: ((ReaderSelectionAction, String) -> Void)?
@@ -106,7 +107,17 @@ struct CurlPageView: UIViewControllerRepresentable {
         /// 单页子串渲染：续页首段去掉首行缩进与段前距，
         /// 否则子串重排比切片多一行、页尾被裁（上下页对不上）。
         private func pageText(_ index: Int) -> NSAttributedString {
-            let raw = owner.pages[index]
+            let raw0 = owner.pages[index]
+            // v2.3 灰字防线：前景色缺失/半透明时整页补满不透明前景
+            let raw: NSAttributedString
+            if raw0.length > 0,
+               raw0.attribute(.foregroundColor, at: 0, effectiveRange: nil) == nil {
+                let m = NSMutableAttributedString(attributedString: raw0)
+                m.addAttribute(.foregroundColor,
+                               value: UIColor(owner.foreground),
+                               range: NSRange(location: 0, length: raw0.length))
+                raw = m
+            } else { raw = raw0 }
             guard index > 0, raw.length > 0 else { return raw }
             let m = NSMutableAttributedString(attributedString: raw)
             let ns = raw.string as NSString
@@ -201,7 +212,32 @@ struct CurlPageView: UIViewControllerRepresentable {
             return true
         }
 
+
+        /// v2.3 灰字修复-on-sync：alpha/opacity 残留、游离快照层、
+        /// rasterize 残留每次 sync 清理（不动 PVC 内部卷角层）。
+        private func repairAppearance() {
+            if !animating, let overlay = flipOverlay {
+                overlay.removeFromSuperview()
+                flipOverlay = nil
+            }
+            guard let pvc else { return }
+            pvc.view.alpha = 1
+            pvc.view.layer.opacity = 1
+            pvc.view.layer.shouldRasterize = false
+            if let h = pvc.viewControllers?.first as? PageHost {
+                func fix(_ v: UIView) {
+                    if v.alpha != 1 { v.alpha = 1 }
+                    if v.layer.opacity != 1 { v.layer.opacity = 1 }
+                    v.layer.shouldRasterize = false
+                    v.tintAdjustmentMode = .normal
+                    for sub in v.subviews { fix(sub) }
+                }
+                fix(h.view)
+            }
+        }
+
         func sync() {
+            repairAppearance()
             guard let pvc, !owner.pages.isEmpty else { return }
             // v2.2 跨章等待期：pages 还是旧章，什么都不做，旧页保持显示
             if owner.crossDirection != 0,

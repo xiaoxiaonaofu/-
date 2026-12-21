@@ -771,7 +771,8 @@ struct ReaderView: View {
                          pagesChapterIndex: pagesChapterIndex ?? chapterIndex,
                          crossDirection: $crossTurnDirection,
                          contentRevision: contentRevision,
-                         background: theme.background, insets: insets,
+                         background: theme.background, foreground: theme.foreground,
+                         insets: rawInsets,
                          onEdgeTap: handleEdgeTap,
                          onSelection: handleSelection,
                          onMeasure: handleMeasure)
