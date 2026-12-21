@@ -86,6 +86,8 @@ struct ReaderView: View {
     @State private var showTOC = false
     @State private var showSwitchSource = false
     @State private var showSettings = false
+    @State private var typographySliderEditing = false  // v2.6 滑杆拖动中不重排
+    @State private var pendingAnchorChar: Int?          // v2.6 重排字符锚点
     @State private var lastVolume: Float = AVAudioSession.sharedInstance().outputVolume
     @State private var autoScrollTick = 0
     @State private var scrollOverscrollSince: Date?
@@ -278,7 +280,8 @@ struct ReaderView: View {
                     .allowsHitTesting(false)
                 }
                 if showMenu {
-                    // 菜单开时遮罩吸收点按/滑动，只关菜单不翻页
+                    // v2.6 scrim：菜单开时全屏遮罩吸收点按/滑动，
+                    // 只关菜单不翻页；正文层已 allowsHitTesting(false)
                     Color.black.opacity(0.001)
                         .ignoresSafeArea()
                         .contentShape(Rectangle())
@@ -364,8 +367,9 @@ struct ReaderView: View {
             }
         }
         .onChange(of: typography) { _, _ in
-            refreshProcessedBody(keepProgress: true)
-            repaginate(size: lastSize, keepProgress: true)
+            // v2.6 滑杆拖动中不逐帧重排（卡顿+页码乱跳），松手才重排
+            guard !typographySliderEditing else { return }
+            commitTypographyRepaginate()
         }
         .onChange(of: colorScheme) { _, _ in
             repaginate(size: lastSize, keepProgress: true)
@@ -987,7 +991,29 @@ struct ReaderView: View {
         statChars = 0
     }
 
+    /// v2.6 滑杆松手才重排，锚点=当前页首字在全文中的位置，
+    /// 重排后落到含锚点的页，不用百分比粗估跳页。
+    private func sliderEditingChanged(_ editing: Bool) {
+        typographySliderEditing = editing
+        if editing {
+            if pageSlices.indices.contains(pageIndex) {
+                pendingAnchorChar = pageSlices[pageIndex].charRange.location
+            } else if pages.indices.contains(pageIndex) {
+                pendingAnchorChar = pages[..<pageIndex].reduce(0) { $0 + $1.length }
+            }
+        } else {
+            commitTypographyRepaginate()
+        }
+    }
+
+    private func commitTypographyRepaginate() {
+        refreshProcessedBody(keepProgress: true)
+        repaginate(size: lastSize, keepProgress: true)
+    }
+
     private func turnPage(_ delta: Int) {
+        // v2.6 提交守卫：菜单/设置/目录打开时任何翻页提交一律拒绝
+        guard !showMenu, !showSettings, !showTOC, !showSwitchSource else { return }
         autoScrollTick = 0
         let next = pageIndex + delta
         if pages.indices.contains(next) {
@@ -1168,6 +1194,23 @@ struct ReaderView: View {
             ? min(max(0, Int(fraction * Double(pages.count))),
                   max(0, pages.count - 1))
             : min(pageIndex, max(0, pages.count - 1))
+        // v2.6 字符锚点优先于百分比：落到含锚点字符的页
+        if let anchor = pendingAnchorChar, !pages.isEmpty {
+            pendingAnchorChar = nil
+            if let slices, !slices.isEmpty {
+                pageIndex = slices.lastIndex {
+                    $0.charRange.location <= anchor
+                } ?? 0
+            } else {
+                var acc = 0
+                for (i, pg) in pages.enumerated() {
+                    if acc + pg.length > anchor { pageIndex = i; break }
+                    acc += pg.length
+                    pageIndex = i
+                }
+            }
+            pageIndex = min(max(0, pageIndex), pages.count - 1)
+        }
         if !restoredProgress, !pages.isEmpty, !processedBody.isEmpty {
             restoredProgress = true
             pageIndex = min(Int(book.chapterOffset * Double(pages.count)),
@@ -1517,14 +1560,14 @@ struct ReaderView: View {
             case "font":
                 HStack(spacing: 12) {
                     Text("A").font(.caption)
-                    Slider(value: $fontSize, in: 14...30, step: 0.5)
+                    Slider(value: $fontSize, in: 14...30, step: 0.5, onEditingChanged: sliderEditingChanged)
                     Text("A").font(.title3)
                     Text("\(Int(fontSize))").font(.caption).monospacedDigit()
                         .frame(width: 28)
                 }
                 HStack(spacing: 12) {
                     Text("行距").font(.caption)
-                    Slider(value: $lineSpacing, in: 1.3...2.2, step: 0.05)
+                    Slider(value: $lineSpacing, in: 1.3...2.2, step: 0.05, onEditingChanged: sliderEditingChanged)
                     Text(String(format: "%.2f", lineSpacing))
                         .font(.caption).monospacedDigit().frame(width: 36)
                 }
@@ -1796,23 +1839,23 @@ struct ReaderView: View {
                         Section("字号与行距") {
                             HStack {
                                 Text("字号")
-                                Slider(value: $fontSize, in: 14...30, step: 0.5)
+                                Slider(value: $fontSize, in: 14...30, step: 0.5, onEditingChanged: sliderEditingChanged)
                                 Text("\(Int(fontSize))").monospacedDigit().frame(width: 30)
                             }
                             HStack {
                                 Text("行距")
-                                Slider(value: $lineSpacing, in: 1.3...2.2, step: 0.05)
+                                Slider(value: $lineSpacing, in: 1.3...2.2, step: 0.05, onEditingChanged: sliderEditingChanged)
                                 Text(String(format: "%.2f", lineSpacing))
                                     .monospacedDigit().frame(width: 40)
                             }
                             HStack {
                                 Text("段间距")
-                                Slider(value: $paragraphSpacing, in: 0...16, step: 1)
+                                Slider(value: $paragraphSpacing, in: 0...16, step: 1, onEditingChanged: sliderEditingChanged)
                                 Text("\(Int(paragraphSpacing))").monospacedDigit().frame(width: 30)
                             }
                             HStack {
                                 Text("字重")
-                                Slider(value: $fontWeight, in: 0...1, step: 0.05)
+                                Slider(value: $fontWeight, in: 0...1, step: 0.05, onEditingChanged: sliderEditingChanged)
                             }
                         }
                         Section("段首与对齐") {

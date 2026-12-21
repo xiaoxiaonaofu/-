@@ -276,6 +276,14 @@ struct CurlPageView: UIViewControllerRepresentable {
                 return
             }
             guard target != currentIndex else { return }
+            // v2.6 提交守卫：菜单/设置打开时页码变化（重排等）只无动画
+            // 定位，绝不卷页；连点残留一并清掉。
+            if !owner.gesturesEnabled {
+                burstNetDelta = 0
+                pendingTarget = nil
+                reset(to: target)
+                return
+            }
             if Date.now.timeIntervalSince(mountedAt) < 0.9 {
                 reset(to: target)   // 进阅读进度恢复：无动画定位，禁止自动卷一页
                 return
