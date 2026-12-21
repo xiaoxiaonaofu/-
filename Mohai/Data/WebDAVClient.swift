@@ -23,8 +23,20 @@ struct WebDAVConfig: Codable, Sendable {
     }
 
     var password: String {
-        get { Keychain.read(account: "webdav") ?? "" }
-        nonmutating set { Keychain.write(account: "webdav", value: newValue) }
+        get {
+            if let v = Keychain.read(account: "webdav"), !v.isEmpty { return v }
+            return UserDefaults.standard.string(forKey: "webdav.password.fallback") ?? ""
+        }
+        nonmutating set {
+            Keychain.write(account: "webdav", value: newValue)
+            // v3.2 未签名侧载钥匙串可能写不进（密码框回空/401）：
+            // 写后读回验证，失败才落本地兜底，保证能连。
+            if Keychain.read(account: "webdav") != newValue {
+                UserDefaults.standard.set(newValue, forKey: "webdav.password.fallback")
+            } else {
+                UserDefaults.standard.removeObject(forKey: "webdav.password.fallback")
+            }
+        }
     }
 }
 
@@ -75,7 +87,10 @@ enum WebDAVError: Error, LocalizedError {
         case .insecureAddress:
             return "WebDAV 地址必须用 https，明文 http 会泄露账号密码；"
                 + "只有本机/局域网地址才允许 http（仍有被同网段窃听的风险）"
-        case .http(let code, let what): return "WebDAV \(what) 失败：HTTP \(code)"
+        case .http(let code, let what):
+            return code == 401
+                ? "WebDAV \(what) 失败：账号或密码不对（HTTP 401），重新输入密码再试"
+                : "WebDAV \(what) 失败：HTTP \(code)"
         case .untrustedCertificate(let host, _, let changed):
             return changed
                 ? "\(host) 的证书和上次信任的不一样，已拒绝连接"
@@ -109,6 +124,8 @@ enum WebDAVTrust {
 
 private final class WebDAVSessionDelegate: NSObject,
     URLSessionDelegate, @unchecked Sendable {
+    var username = ""
+    var password = ""
     private let lock = NSLock()
     private var _pending: (host: String, fingerprint: String, changed: Bool)?
     var pending: (host: String, fingerprint: String, changed: Bool)? {
@@ -121,6 +138,19 @@ private final class WebDAVSessionDelegate: NSObject,
                         URLSession.AuthChallengeDisposition,
                         URLCredential?) -> Void) {
         let space = challenge.protectionSpace
+        // v3.2 fnOS WebDAV 走 Digest 挑战：只发 Basic 头会被 401，
+        // 必须在挑战里交账号密码让系统算 Digest。
+        if space.authenticationMethod == NSURLAuthenticationMethodHTTPDigest
+            || space.authenticationMethod == NSURLAuthenticationMethodHTTPBasic {
+            if challenge.previousFailureCount == 0, !username.isEmpty {
+                completionHandler(.useCredential,
+                    URLCredential(user: username, password: password,
+                                  persistence: .none))
+            } else {
+                completionHandler(.cancelAuthenticationChallenge, nil)
+            }
+            return
+        }
         guard space.authenticationMethod
                 == NSURLAuthenticationMethodServerTrust,
               let trust = space.serverTrust,
@@ -176,7 +206,10 @@ struct WebDAVClient: Sendable {
                          body: Data? = nil) throws -> URLRequest {
         var base = config.address.trimmingCharacters(in: .whitespaces)
         if !base.hasSuffix("/") { base += "/" }
-        guard let url = URL(string: base + path) else {
+        let encodedBase = base.addingPercentEncoding(
+            withAllowedCharacters: CharacterSet.urlFragmentAllowed
+                .union(CharacterSet(charactersIn: ":/?#[]@!$&'()*+,;=%"))) ?? base
+        guard let url = URL(string: encodedBase + path) else {
             throw WebDAVError.badAddress
         }
         if url.scheme?.lowercased() != "https" {
@@ -207,6 +240,8 @@ struct WebDAVClient: Sendable {
     private func send(_ request: URLRequest, what: String) async throws -> Data {
         // v2.9 带证书钉扎 delegate 的 session，不再用 shared
         let delegate = WebDAVSessionDelegate()
+        delegate.username = config.username
+        delegate.password = config.password
         let session = URLSession(configuration: .ephemeral,
                                  delegate: delegate, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
