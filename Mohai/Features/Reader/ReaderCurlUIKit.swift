@@ -22,6 +22,9 @@ struct CurlPageView: UIViewControllerRepresentable {
     var onEdgeTap: ((Int) -> Void)?
     var onSelection: ((ReaderSelectionAction, String) -> Void)?
     var onMeasure: ((CGSize) -> Void)?
+    /// v2.6 菜单/设置打开时禁用 PVC pan+三区 tap：SwiftUI 菜单盖在上面
+    /// 并不能挡 UIKit 手势，拖字号滑杆会同时被 PVC pan 识别翻页。
+    var gesturesEnabled: Bool = true
 
     func makeCoordinator() -> Coordinator { Coordinator(owner: self) }
 
@@ -46,6 +49,8 @@ struct CurlPageView: UIViewControllerRepresentable {
             action: #selector(Coordinator.handleTap(_:)))
         tap.cancelsTouchesInView = false
         tap.delegate = context.coordinator
+        tap.isEnabled = gesturesEnabled
+        context.coordinator.tapRecognizer = tap
         pvc.view.addGestureRecognizer(tap)
         context.coordinator.pvc = pvc
         context.coordinator.reset(to: pageIndex)
@@ -64,11 +69,13 @@ struct CurlPageView: UIViewControllerRepresentable {
         if let parent = pvc.parent {
             pvc.view.frame = parent.view.bounds
         }
-        // v2.3 偶发划不动：PVC 自带 pan 若被系统/限制器误禁，update 时恢复；
-        // tap 保持禁用防双翻。当前页 alpha 强制 1 防整页灰字残留。
+        // v2.6 手势隔离：菜单开时 PVC pan+三区 tap 全禁（滑杆/开关/Picker
+        // 拖动不再翻页）；菜单关时恢复 pan 防偶发划不动，PVC 自带 tap
+        // 保持禁用防双翻。当前页 alpha 强制 1 防整页灰字残留。
         for g in pvc.gestureRecognizers where g is UIPanGestureRecognizer {
-            if !g.isEnabled { g.isEnabled = true }
+            g.isEnabled = gesturesEnabled
         }
+        c.tapRecognizer?.isEnabled = gesturesEnabled
         pvc.view.alpha = 1
         pvc.view.tintAdjustmentMode = .normal
         c.sync()
@@ -104,6 +111,7 @@ struct CurlPageView: UIViewControllerRepresentable {
         /// 挂载后 0.9s 内忽略 tap、pageIndex 变化只无动画定位，不卷页。
         private let mountedAt = Date.now
         private var gestureTransition = false
+        var tapRecognizer: UITapGestureRecognizer?
 
         init(owner: CurlPageView) { self.owner = owner }
 
@@ -450,7 +458,7 @@ struct CurlPageView: UIViewControllerRepresentable {
             // 无论完成还是取消，都以 PVC 实际显示页对齐两边，
             // 防取消后 currentIndex/pageIndex 与实际页脱节、之后翻不动。
             for g in pvc.gestureRecognizers where g is UIPanGestureRecognizer {
-                if !g.isEnabled { g.isEnabled = true }
+                g.isEnabled = owner.gesturesEnabled
             }
             if let h = pvc.viewControllers?.first as? PageHost {
                 h.view.alpha = 1

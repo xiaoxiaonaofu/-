@@ -263,6 +263,9 @@ struct ReaderView: View {
                 PaperNoise().ignoresSafeArea().allowsHitTesting(false)  // G4 静态纸纹
                 readerContent(size: geometry.size,
                               insets: baseInsets)
+                    // v2.6 菜单开时正文层不接触摸：滑杆等控件手势
+                    // 不再穿透到 PVC pan/三区 tap 误翻页。
+                    .allowsHitTesting(!showMenu)
                 if showReaderHUD, entryReady {
                     ReaderHUD(chapterTitle: chapterTitle,
                               chapterNumber: chapterIndex + 1,
@@ -758,6 +761,8 @@ struct ReaderView: View {
                 onScrollProgress: { scrollProgress = $0 },
                 onScrollMetrics: handleScrollMetrics,
                 onEdgeTap: handleEdgeTap,
+                gesturesEnabled: !showMenu && !showSettings
+                    && !showTOC && !showSwitchSource,
                 initialScrollProgress: scrollInitial,
                 revision: chapterIndex ^ processedBody.count
                     ^ Int(fontSize * 10) ^ theme.id.hashValue)
@@ -776,7 +781,9 @@ struct ReaderView: View {
                          insets: rawInsets,
                          onEdgeTap: handleEdgeTap,
                          onSelection: handleSelection,
-                         onMeasure: handleMeasure)
+                         onMeasure: handleMeasure,
+                         gesturesEnabled: !showMenu && !showSettings
+                             && !showTOC && !showSwitchSource)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .ignoresSafeArea()
         }

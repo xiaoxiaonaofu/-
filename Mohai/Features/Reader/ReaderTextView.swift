@@ -61,6 +61,7 @@ struct ReaderTextView: UIViewRepresentable {
     var onScrollProgress: ((Double) -> Void)? = nil
     var onScrollMetrics: ((ReaderScrollMetrics) -> Void)? = nil
     var onEdgeTap: ((Int) -> Void)? = nil   // -1 左 / 0 中 / 1 右，不拦截长按选中
+    var gesturesEnabled: Bool = true   // v2.6 菜单开时禁滚动+三区 tap
     var initialScrollProgress: Double = 0
     var revision: Int = 0
     var isPrimary: Bool = true   // B22 仅当前页/滚动正文注册 TTS 高亮
@@ -165,6 +166,8 @@ struct ReaderTextView: UIViewRepresentable {
             action: #selector(Coordinator.handleTap(_:)))
         tap.cancelsTouchesInView = false
         tap.delegate = context.coordinator
+        tap.isEnabled = gesturesEnabled
+        context.coordinator.tapRecognizer = tap
         view.addGestureRecognizer(tap)
         }
         if scrollable, initialScrollProgress > 0 {
@@ -182,8 +185,12 @@ struct ReaderTextView: UIViewRepresentable {
         if view.tintAdjustmentMode != .normal { view.tintAdjustmentMode = .normal }
         view.showsHorizontalScrollIndicator = false
         view.showsVerticalScrollIndicator = false
-        view.isScrollEnabled = scrollable
-        view.bounces = scrollable
+        view.isScrollEnabled = scrollable && gesturesEnabled
+        view.bounces = scrollable && gesturesEnabled
+        context.coordinator.tapRecognizer?.isEnabled = gesturesEnabled
+        if scrollable {
+            view.panGestureRecognizer.isEnabled = gesturesEnabled
+        }
         if !scrollable {
             view.panGestureRecognizer.isEnabled = false
             let target = CGSize(width: view.bounds.width,
@@ -227,6 +234,7 @@ struct ReaderTextView: UIViewRepresentable {
         var onScrollMetrics: ((ReaderScrollMetrics) -> Void)?
         var onEdgeTap: ((Int) -> Void)?
         var lastRevision: Int = Int.min
+        var tapRecognizer: UITapGestureRecognizer?
 
         @objc func handleTap(_ gesture: UITapGestureRecognizer) {
             guard let view = gesture.view else { return }
