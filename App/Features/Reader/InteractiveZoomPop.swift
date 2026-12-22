@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// v2-1.3.9 侧滑退出全部删掉重写。
+/// v2-1.3.10 真zoom侧滑退出。1.3.9问题:scaleDrop仅0.06且p=tx/全屏宽,拖120pt只缩到0.982,视觉=平移;底层静止、ultraThin模糊0.4几乎看不见。
 ///
 /// 蓝本 = 自有墨海第一版侧滑转场（git 6f22bfd「左边缘跟手飞出退出」+
 /// 系统 zoom 时期被认可的跟手感）：逻辑极简——左缘起手、页面直接跟手
@@ -22,12 +22,14 @@ final class ZoomPopCoordinator: NSObject, UIGestureRecognizerDelegate {
     static let finishDistance: CGFloat = 120    // 第一版阈值：拖过 120pt 退出
     static let finishVelocity: CGFloat = 800    // 第一版阈值：甩速 >800 退出
     static let cancelVelocity: CGFloat = -400   // 回推甩速 ≤-400 无条件取消
-    static let scaleDrop: CGFloat = 0.06        // 跟手缩放 1 → 0.94（轻，第一版飞出感为主）
-    static let cornerMax: CGFloat = 20          // 跟手圆角 0 → 20
+    static let scaleDrop: CGFloat = 0.14        // 真zoom:1→0.86,明显缩小推出
+    static let zoomSpan: CGFloat = 0.55         // 拖到55%屏宽即完成zoom进度,前段就看得见缩小
+    static let backdropScaleFrom: CGFloat = 0.94 // 底层0.94→1同步放大
+    static let cornerMax: CGFloat = 28          // 跟手圆角 0 → 20
     /// 模糊上限（刚露出时）：ultraThin 只 scrub 到 0.4，轻，不糊成一团；
     /// 随退出进度线性降到 0。比 1.3.8 的 0.45 更轻且方向正确。
-    static let blurMaxFraction: CGFloat = 0.4
-    static let scrimMaxAlpha: CGFloat = 0.05    // 底层压暗上限，随进度降到 0
+    static let blurMaxFraction: CGFloat = 0.6
+    static let scrimMaxAlpha: CGFloat = 0.12    // 底层压暗上限，随进度降到 0
 
     private enum Keys {
         nonisolated(unsafe) static var eligible: UInt8 = 0
@@ -161,7 +163,7 @@ final class ZoomPopCoordinator: NSObject, UIGestureRecognizerDelegate {
         snap.addSubview(blur)
         blurView = blur
         let scrub = UIViewPropertyAnimator(duration: 1, curve: .linear) {
-            blur.effect = UIBlurEffect(style: .systemUltraThinMaterial)
+            blur.effect = UIBlurEffect(style: .systemThinMaterial)
         }
         scrub.pauseAnimation()
         blurScrub = scrub
@@ -180,10 +182,15 @@ final class ZoomPopCoordinator: NSObject, UIGestureRecognizerDelegate {
     /// 单一进度 p 驱动全部：右移跟手 + 轻缩放 + 圆角 + 模糊变清 + 压暗消退。
     /// 回推时 p 减小，模糊反向加深——双向跟手。
     private func apply(translation tx: CGFloat, width: CGFloat) {
-        let p = min(max(tx / width, 0), 1)
+        // zoom进度按55%屏宽算满,不是全屏宽:拖120pt时p≈0.55、scale≈0.92,
+        // 上下各露出约35pt底层,肉眼明确是缩小推出而非平移。
+        let p = min(max(tx / (width * Self.zoomSpan), 0), 1)
         let scale = 1 - Self.scaleDrop * p
         outgoing?.transform = CGAffineTransform(a: scale, b: 0, c: 0, d: scale, tx: tx, ty: 0)
         outgoing?.layer.cornerRadius = Self.cornerMax * p
+        // 底层同步放大0.94→1 + 模糊由糊变清,回推反向。
+        let bs = Self.backdropScaleFrom + (1 - Self.backdropScaleFrom) * p
+        backdrop?.transform = CGAffineTransform(scaleX: bs, y: bs)
         blurScrub?.fractionComplete = Self.blurMaxFraction * (1 - p)
         scrim?.alpha = Self.scrimMaxAlpha * (1 - p)
     }
@@ -209,7 +216,7 @@ final class ZoomPopCoordinator: NSObject, UIGestureRecognizerDelegate {
         } else {
             animator = UIViewPropertyAnimator(duration: 0.35, dampingRatio: 0.85) {
                 self.apply(translation: 0, width: width)
-                self.blurView?.effect = UIBlurEffect(style: .systemUltraThinMaterial)
+                self.blurView?.effect = UIBlurEffect(style: .systemThinMaterial)
                 self.scrim?.alpha = Self.scrimMaxAlpha
             }
         }
@@ -296,7 +303,7 @@ private struct ZoomPopProbe: UIViewControllerRepresentable {
 }
 
 extension View {
-    /// 详情页 / 阅读页共用：标记资格并安装左缘跟手退出（1.3.9 重写版）。
+    /// 详情页 / 阅读页共用：标记资格并安装左缘跟手退出（1.3.10 真zoom版）。
     func interactiveZoomPopEligible() -> some View {
         background(ZoomPopProbe().allowsHitTesting(false))
     }
