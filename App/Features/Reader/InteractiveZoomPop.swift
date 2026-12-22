@@ -28,7 +28,7 @@ final class ZoomPopCoordinator: NSObject, UIGestureRecognizerDelegate {
     private var phase: Phase = .idle
     private var p: CGFloat = 0
     private weak var outgoing: UIView?
-    private weak var destination: UIView?
+    private var snapshot: UIView?
     private var blurOverlay: UIVisualEffectView?
     private var scrim: UIView?
     private var installed = false
@@ -81,7 +81,9 @@ final class ZoomPopCoordinator: NSObject, UIGestureRecognizerDelegate {
     func refreshSystemPop() {
         guard let nav else { return }
         let eligible = nav.viewControllers.count > 1 && Self.isEligible(nav.topViewController)
-        nav.interactivePopGestureRecognizer?.isEnabled = !eligible
+        if phase == .idle {
+            nav.interactivePopGestureRecognizer?.isEnabled = !eligible
+        }
         if !eligible, phase == .idle { cleanup() }
     }
 
@@ -110,26 +112,27 @@ final class ZoomPopCoordinator: NSObject, UIGestureRecognizerDelegate {
     private func beginTransition() {
         guard let nav, nav.viewControllers.count > 1,
               let top = nav.topViewController?.view else { return }
-        guard let below = nav.viewControllers[nav.viewControllers.count - 2].view else { return }
+        let below = nav.viewControllers[nav.viewControllers.count - 2].view
         outgoing = top
-        destination = below
-        if below.superview !== nav.view {
-            below.frame = nav.view.bounds
-            below.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            nav.view.insertSubview(below, belowSubview: top)
-        }
+        // v2-j：只插上一页的"快照"（全新 UIView），绝不插/拔 SwiftUI 托管视图本体，
+        // 避免与 NavigationStack 转场/布局冲突（g 版卡死闪退疑似根因）。
+        let snap = below.snapshotView(afterScreenUpdates: true) ?? UIView(frame: nav.view.bounds)
+        snap.frame = nav.view.bounds
+        snap.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        nav.view.insertSubview(snap, belowSubview: top)
+        snapshot = snap
         let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterial))
-        blur.frame = below.bounds
+        blur.frame = snap.bounds
         blur.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         blur.isUserInteractionEnabled = false
-        below.addSubview(blur)
+        snap.addSubview(blur)
         blurOverlay = blur
-        let dim = UIView(frame: below.bounds)
+        let dim = UIView(frame: snap.bounds)
         dim.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         dim.backgroundColor = .black
         dim.alpha = Self.scrimMaxAlpha
         dim.isUserInteractionEnabled = false
-        below.addSubview(dim)
+        snap.addSubview(dim)
         scrim = dim
         top.layer.masksToBounds = true
         phase = .interactive
@@ -188,14 +191,12 @@ final class ZoomPopCoordinator: NSObject, UIGestureRecognizerDelegate {
         blurOverlay = nil
         scrim?.removeFromSuperview()
         scrim = nil
-        if let destination, destination !== nav?.topViewController?.view {
-            destination.removeFromSuperview()
-        }
+        snapshot?.removeFromSuperview()
+        snapshot = nil
         outgoing?.transform = .identity
         outgoing?.layer.cornerRadius = 0
         outgoing?.layer.masksToBounds = false
         outgoing = nil
-        destination = nil
         p = 0
         phase = .idle
         refreshSystemPop()
@@ -216,6 +217,11 @@ private struct ZoomPopProbe: UIViewControllerRepresentable {
         override func viewWillAppear(_ animated: Bool) {
             super.viewWillAppear(animated)
             attach()
+        }
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            // v2-j：转场落定后才切系统 pop 开关，避免 push 中途禁用与系统转场冲突。
             coordinator?.refreshSystemPop()
         }
 
@@ -244,10 +250,10 @@ private struct ZoomPopProbe: UIViewControllerRepresentable {
 
 extension View {
     /// 详情页 / 阅读页共用：标记资格并安装单一 zoom 返回模块。
-    /// v2-h 暂关：真机"点书卡死闪退"疑似根因＝本模块向 SwiftUI 导航栈手动插/拔视图
-    /// （beginTransition 插 below、cleanup 拔 destination）与系统转场冲突。
-    /// 关闭后系统侧滑返回自动恢复；模块保留待快照法重做后再启用。
+    /// v2-j：快照法重做后回加（只插/拔快照 UIView，不碰 SwiftUI 托管视图；
+    /// 系统 pop 开关仅在转场落定后切换）。定版参数不变：左缘 24pt、水平主导、禁下滑、
+    /// finish p≥0.5||vX≥900、cancel vX≤−400、spring 0.32/0.82、scale 1−0.10p、corner 22p、blur 18*(1−p)。
     func interactiveZoomPopEligible() -> some View {
-        self
+        background(ZoomPopProbe().allowsHitTesting(false))
     }
 }

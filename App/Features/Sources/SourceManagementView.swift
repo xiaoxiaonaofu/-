@@ -805,7 +805,7 @@ private struct SourceDetailView: View {
         }
         .sheet(isPresented: $showsPixivLogin) {
             if let site = PixivDiscoveryWebsite(source: current) {
-                ReadingWebBrowser(url: site.login(), close: { showsPixivLogin = false }).ignoresSafeArea()
+                ReadingWebBrowser(url: site.login(), close: { showsPixivLogin = false })
             }
         }
     }

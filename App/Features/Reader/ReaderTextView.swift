@@ -602,6 +602,8 @@ struct ReaderTextView: UIViewRepresentable {
             view.addGestureRecognizer(pan)
             tap.require(toFail: pan)
             pagePan = pan
+            // v2-j：翻页 pan 登记进 zoom 模块，左缘手势要求其让路（单路径）。
+            ZoomPopCoordinator.registerReaderPan(pan)
             nextSwipe = next
             previousSwipe = previous
             selectionController.install(on: view, tap: tap) { [weak self] in

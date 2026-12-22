@@ -508,47 +508,47 @@ struct ReaderFrostedChromeBackground: View {
     let isNight: Bool
     let isEInk: Bool
     var cornerRadius: CGFloat = 0
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
-        if cornerRadius > 0 {
-            let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-            if isEInk {
-                shape
-                    .fill(Color(uiColor: .systemBackground))
-                    .overlay {
-                        shape.strokeBorder(Color.primary.opacity(0.24), lineWidth: 0.75)
-                    }
+        // v2-j：阅读菜单液态玻璃梯回加。iOS 26 真折射自动日夜；iOS 15–25 material+日夜 tint+高光描边；
+        // eInk/ReduceTransparency 实底保可读。
+        let rounded = cornerRadius > 0
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        ZStack {
+            if isEInk || reduceTransparency {
+                if rounded {
+                    shape.fill(Color(uiColor: .systemBackground))
+                } else {
+                    Rectangle().fill(Color(uiColor: .systemBackground))
+                }
+            } else if #available(iOS 26.0, *) {
+                if rounded {
+                    shape.fill(.clear).glassEffect(.regular, in: shape)
+                } else {
+                    Rectangle().fill(.clear).glassEffect(.regular, in: .rect)
+                }
             } else {
-                ZStack {
+                if rounded {
                     shape.fill(.ultraThinMaterial)
                     shape.fill(isNight ? ReaderChromePalette.nightChromeTint : ReaderChromePalette.lightChromeTint)
-                }
-                .overlay {
-                    shape.strokeBorder(
-                        LinearGradient(
-                            colors: isNight
-                                ? [Color.white.opacity(0.18), Color.white.opacity(0.05)]
-                                : [Color.white.opacity(0.82), Color.black.opacity(0.08)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        ),
-                        lineWidth: 0.75
-                    )
-                }
-                .shadow(
-                    color: Color.black.opacity(isNight ? 0.48 : 0.10),
-                    radius: 22,
-                    x: 0,
-                    y: 8
-                )
-            }
-        } else {
-            if isEInk {
-                Color(uiColor: .systemBackground)
-            } else {
-                ZStack {
+                } else {
                     Rectangle().fill(.ultraThinMaterial)
-                    isNight ? ReaderChromePalette.nightChromeTint : ReaderChromePalette.lightChromeTint
+                    Rectangle().fill(isNight ? ReaderChromePalette.nightChromeTint : ReaderChromePalette.lightChromeTint)
+                }
+            }
+            if !isEInk && !reduceTransparency {
+                let edge = LinearGradient(
+                    colors: isNight
+                        ? [.white.opacity(0.30), .white.opacity(0.06), .white.opacity(0.16)]
+                        : [.white.opacity(0.85), .white.opacity(0.10), .black.opacity(0.10)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+                if rounded {
+                    shape.strokeBorder(edge, lineWidth: 0.5)
+                } else {
+                    Rectangle().strokeBorder(edge, lineWidth: 0.5)
                 }
             }
         }

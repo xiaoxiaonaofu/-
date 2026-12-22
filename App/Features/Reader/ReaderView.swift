@@ -361,6 +361,7 @@ struct ReaderView: View {
             }
             .onDisappear { cardAction?.cancel() }
             .readerStageBoundary()
+            .interactiveZoomPopEligible()
     }
 
     private var readerStagedCanvas: some View {

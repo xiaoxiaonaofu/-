@@ -274,74 +274,144 @@ struct ReadingWebBrowser: View {
         _model = StateObject(wrappedValue: DiscoverBrowserModel(initialURL: url))
     }
 
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                Button(action: close) { Image(systemName: "xmark") }
-                    .buttonStyle(MohaiJellyButtonStyle())
-                    .accessibilityLabel("关闭浏览器")
-                TextField("网址或书源 JSON 链接", text: $model.address)
-                    .textFieldStyle(.roundedBorder)
+    // v2-k：Safari 式浏览器 chrome——顶部胶囊地址栏+刷新，底部玻璃工具栏（后退/前进/分享/嗅探chip），
+    // 空白起始页占位，全屏呈现由调用方 fullScreenCover 负责。
+    private var topBar: some View {
+        HStack(spacing: 12) {
+            Button(action: close) {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 22))
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(MohaiJellyButtonStyle())
+            .accessibilityLabel("关闭浏览器")
+            HStack(spacing: 8) {
+                Image(systemName: model.webView.url?.scheme == "https" ? "lock.fill" : "globe")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.secondary)
+                TextField("搜索或输入网址", text: $model.address)
                     .textInputAutocapitalization(.never)
                     .disableAutocorrection(true)
                     .keyboardType(.URL)
+                    .submitLabel(.go)
                     .onSubmit { model.go() }
-                Button("前往") { model.go() }
-                    .buttonStyle(MohaiJellyButtonStyle())
-            }
-            .padding(.horizontal, 12).padding(.vertical, 8)
-            .mohaiGlass(cornerRadius: 0)
-
-            if model.isLoading {
-                ProgressView(value: model.progress)
-                    .progressViewStyle(.linear)
-            }
-
-            BrowserSurface(model: model)
-
-            HStack(spacing: 26) {
-                Button { model.back() } label: { Image(systemName: "chevron.backward") }
-                    .buttonStyle(MohaiJellyButtonStyle())
-                    .disabled(!model.canGoBack)
-                Button { model.forward() } label: { Image(systemName: "chevron.forward") }
-                    .buttonStyle(MohaiJellyButtonStyle())
-                    .disabled(!model.canGoForward)
-                Button { model.isLoading ? model.stop() : model.reload() } label: {
-                    Image(systemName: model.isLoading ? "xmark" : "arrow.clockwise")
+                if !model.address.isEmpty {
+                    Button { model.address = "" } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 14))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("清空地址")
                 }
-                .buttonStyle(MohaiJellyButtonStyle())
-                Spacer()
-                Button { model.showCandidates = true } label: {
-                    Label("嗅探 \(model.candidates.count)", systemImage: "dot.radiowaves.left.and.right")
+            }
+            .padding(.horizontal, 12).padding(.vertical, 9)
+            .mohaiGlass(cornerRadius: 999)
+            Button { model.isLoading ? model.stop() : model.reload() } label: {
+                Image(systemName: model.isLoading ? "xmark" : "arrow.clockwise")
+                    .font(.system(size: 17, weight: .medium))
+                    .frame(width: 28, height: 28)
+            }
+            .buttonStyle(MohaiJellyButtonStyle())
+            .disabled(model.webView.url == nil && !model.isLoading)
+            .accessibilityLabel(model.isLoading ? "停止加载" : "重新载入")
+        }
+        .padding(.horizontal, 14).padding(.vertical, 8)
+    }
+
+    private var bottomBar: some View {
+        HStack(spacing: 0) {
+            browserTabButton("chevron.backward", label: "后退", disabled: !model.canGoBack) { model.back() }
+            browserTabButton("chevron.forward", label: "前进", disabled: !model.canGoForward) { model.forward() }
+            ReadingShareLink(item: model.webView.url ?? URL(string: "https://example.com")!) {
+                Image(systemName: "square.and.arrow.up")
+                    .font(.system(size: 19, weight: .regular))
+                    .frame(maxWidth: .infinity, minHeight: 32)
+                    .contentShape(Rectangle())
+            }
+            .disabled(model.webView.url == nil)
+            .accessibilityLabel("分享当前页面")
+            Button { model.showCandidates = true } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "dot.radiowaves.left.and.right")
+                    Text("\(model.candidates.count)")
                 }
-                .buttonStyle(MohaiJellyButtonStyle())
-                .disabled(model.candidates.isEmpty)
-                .sheet(isPresented: $model.showCandidates) {
-                    NavigationView {
-                        List(model.candidates, id: \.absoluteString) { url in
-                            Button {
-                                model.showCandidates = false
-                                Task { await model.forceSniff(url) }
-                            } label: {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(url.host ?? "").font(.subheadline.weight(.medium))
-                                    Text(url.absoluteString).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                                }
+                .font(.system(size: 14, weight: .medium))
+                .padding(.horizontal, 12).padding(.vertical, 7)
+                .mohaiGlass(cornerRadius: 999, tint: model.candidates.isEmpty ? nil : ReadingTheme.accent.opacity(0.25))
+            }
+            .buttonStyle(MohaiJellyButtonStyle())
+            .disabled(model.candidates.isEmpty)
+            .frame(maxWidth: .infinity)
+            .accessibilityLabel("嗅探到的书源链接")
+            .sheet(isPresented: $model.showCandidates) {
+                NavigationView {
+                    List(model.candidates, id: \.absoluteString) { url in
+                        Button {
+                            model.showCandidates = false
+                            Task { await model.forceSniff(url) }
+                        } label: {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(url.host ?? "").font(.subheadline.weight(.medium))
+                                Text(url.absoluteString).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                             }
                         }
-                        .navigationTitle("嗅探到的链接")
-                        .navigationBarTitleDisplayMode(.inline)
-                        .toolbar {
-                            ToolbarItem(placement: .topBarTrailing) {
-                                Button("关闭") { model.showCandidates = false }
-                            }
+                    }
+                    .navigationTitle("嗅探到的链接")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button("关闭") { model.showCandidates = false }
                         }
                     }
                 }
             }
-            .padding(.horizontal, 16).padding(.vertical, 10)
-            .mohaiGlass(cornerRadius: 0)
         }
+        .padding(.horizontal, 10).padding(.vertical, 8)
+        .mohaiGlass(cornerRadius: 0)
+    }
+
+    private func browserTabButton(_ symbol: String, label: String, disabled: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 19, weight: .regular))
+                .frame(maxWidth: .infinity, minHeight: 32)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(MohaiJellyButtonStyle())
+        .disabled(disabled)
+        .accessibilityLabel(label)
+    }
+
+    private var startPlaceholder: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "globe")
+                .font(.system(size: 44, weight: .light))
+                .foregroundStyle(.tertiary)
+            Text("输入网址或书源 JSON 链接开始浏览")
+                .font(.subheadline).foregroundStyle(.secondary)
+            Text("点进 .json 书源链接会自动弹出导入确认")
+                .font(.caption).foregroundStyle(.tertiary)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(ReadingTheme.canvas)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            topBar
+            if model.isLoading {
+                ProgressView(value: model.progress)
+                    .progressViewStyle(.linear)
+                    .tint(ReadingTheme.accent)
+            }
+            BrowserSurface(model: model)
+                .overlay {
+                    if model.webView.url == nil && !model.isLoading { startPlaceholder }
+                }
+            bottomBar
+        }
+        .background(ReadingTheme.canvas.ignoresSafeArea())
         .sheet(item: $model.confirm) { payload in
             NavigationView {
                 List {

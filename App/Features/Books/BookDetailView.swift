@@ -144,7 +144,7 @@ struct BookDetailView: View {
         }
         .sheet(isPresented: $showsPixivLogin) {
             if let site = PixivDiscoveryWebsite(source: model.source) {
-                ReadingWebBrowser(url: site.login(), close: { showsPixivLogin = false }).ignoresSafeArea()
+                ReadingWebBrowser(url: site.login(), close: { showsPixivLogin = false })
             }
         }
         .confirmationDialog("从书架移除《\(model.book.name)》？", isPresented: $showsRemoveConfirmation) {
@@ -222,7 +222,8 @@ struct BookDetailView: View {
             }
             .controlSize(.large)
         }
-        .padding(.top, 16)
+        .padding(22)
+        .mohaiGlass(cornerRadius: 28)
     }
 
     @ViewBuilder

@@ -44,8 +44,8 @@ struct ExploreView: View {
             .frame(maxWidth: .infinity)
         }
         .accessibilityIdentifier("explore.scroll")
-        .sheet(isPresented: $showsBrowser) {
-            ReadingWebBrowser(url: nil, close: { showsBrowser = false }).ignoresSafeArea()
+        .fullScreenCover(isPresented: $showsBrowser) {
+            ReadingWebBrowser(url: nil, close: { showsBrowser = false })
         }
         .background {
             ReadingTheme.canvas.ignoresSafeArea()
@@ -73,10 +73,10 @@ struct ExploreView: View {
                 Button { showsBrowser = true } label: {
                     Image(systemName: "globe")
                         .font(.system(size: 22, weight: .regular))
-                        .foregroundStyle(ReadingTheme.ink)
+                        .foregroundStyle(ReadingTheme.accent)
                         .frame(width: 44, height: 44)
                         .background {
-                            RoundedRectangle(cornerRadius: 15, style: .continuous)
+                            Circle()
                                 .fill(ReadingTheme.groupedCanvas.opacity(0.75))
                                 .shadow(color: .black.opacity(0.06), radius: 4, y: 3)
                         }
@@ -87,10 +87,10 @@ struct ExploreView: View {
                 NavigationLink { SearchView() } label: {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 22, weight: .regular))
-                        .foregroundStyle(ReadingTheme.ink)
+                        .foregroundStyle(ReadingTheme.accent)
                         .frame(width: 44, height: 44)
                         .background {
-                            RoundedRectangle(cornerRadius: 15, style: .continuous)
+                            Circle()
                                 .fill(ReadingTheme.groupedCanvas.opacity(0.75))
                                 .shadow(color: .black.opacity(0.06), radius: 4, y: 3)
                         }
@@ -443,7 +443,7 @@ private struct ExploreSourceView: View {
             SourceLoginView(source: model.source)
         }
         .sheet(item: $websitePage) { page in
-            ReadingWebBrowser(url: page.url, close: { websitePage = nil }).ignoresSafeArea()
+            ReadingWebBrowser(url: page.url, close: { websitePage = nil })
         }
         .onReceive(NotificationCenter.default.publisher(for: .sourceLoginUpdated)) { event in
             if event.object as? String == model.source.id { Task { await model.reload() } }
