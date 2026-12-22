@@ -570,6 +570,9 @@ struct ReaderTextView: UIViewRepresentable {
         func installDisplayLink(for view: UITextView) {
             textView = view
             let link = CADisplayLink(target: self, selector: #selector(step(_:)))
+            if #available(iOS 15.0, *) {
+                link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+            }
             link.isPaused = true
             link.add(to: .main, forMode: .common)
             displayLink = link
@@ -1586,6 +1589,9 @@ struct ReaderTextView: UIViewRepresentable {
             turnDismissLink?.invalidate()
             turnDismissFrames = max(frames, 1)
             let link = CADisplayLink(target: self, selector: #selector(advanceTurnDismiss(_:)))
+            if #available(iOS 15.0, *) {
+                link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+            }
             turnDismissLink = link
             link.add(to: .main, forMode: .common)
         }
@@ -1687,7 +1693,7 @@ struct ReaderTextView: UIViewRepresentable {
             let displayScale = view.traitCollection.displayScale > 0
                 ? view.traitCollection.displayScale
                 : view.window?.windowScene?.screen.scale ?? 1
-            format.scale = min(max(displayScale, 1), 3)
+            format.scale = min(max(displayScale, 1), 2)
             if usesFullCanvas {
                 let maximumPixels: CGFloat = 6_000_000
                 let pixelBudgetScale = sqrt(maximumPixels / max(canvasSize.width * canvasSize.height, 1))

@@ -251,6 +251,7 @@ private final class ReaderPaperCurl: UIView, MTKViewDelegate {
             surface.backgroundColor = paper
             surface.framebufferOnly = false
             surface.isPaused = true
+            surface.preferredFramesPerSecond = 120
             surface.autoResizeDrawable = false
             surface.drawableSize = extent.size
             surface.isUserInteractionEnabled = false
