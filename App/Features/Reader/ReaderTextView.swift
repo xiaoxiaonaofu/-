@@ -603,6 +603,9 @@ struct ReaderTextView: UIViewRepresentable {
             tap.require(toFail: pan)
             pagePan = pan
             // v2-j：翻页 pan 登记进 zoom 模块，左缘手势要求其让路（单路径）。
+            // v2-n：左右翻页 swipe 一并登记——swipe 识别比 pan 快，不让位会抢走左缘 zoom。
+            ZoomPopCoordinator.registerReaderPan(next)
+            ZoomPopCoordinator.registerReaderPan(previous)
             ZoomPopCoordinator.registerReaderPan(pan)
             nextSwipe = next
             previousSwipe = previous

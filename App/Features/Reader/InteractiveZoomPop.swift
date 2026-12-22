@@ -4,7 +4,7 @@ import UIKit
 /// v2-1 单一交互 zoom 返回模块（墨海定版参数）。
 /// 单一 recognizer、单一几何真源 p、同一 p 驱动 zoom + 模糊渐变；
 /// 左边缘 24pt 硬门控、只左缘退出、禁下滑；详情页与阅读页共用。
-/// 不依赖 transitionCoordinator.percentComplete，不用 UIViewPropertyAnimator scrub。
+/// 不依赖 transitionCoordinator.percentComplete；模糊用 UIViewPropertyAnimator scrub 真渐变半径。
 final class ZoomPopCoordinator: NSObject, UIGestureRecognizerDelegate {
     static let edgeWidth: CGFloat = 24
     static let finishProgress: CGFloat = 0.5
@@ -30,11 +30,15 @@ final class ZoomPopCoordinator: NSObject, UIGestureRecognizerDelegate {
     private weak var outgoing: UIView?
     private var snapshot: UIView?
     private var blurOverlay: UIVisualEffectView?
+    private var blurAnimator: UIViewPropertyAnimator?
+    private var touchStartX: CGFloat?
+    private var beginTx: CGFloat = 0
     private var scrim: UIView?
     private var installed = false
     nonisolated(unsafe) private static var readerPans: [WeakPan] = []
+    nonisolated(unsafe) private static var installedPans: [WeakPan] = []
 
-    private struct WeakPan { weak var value: UIPanGestureRecognizer? }
+    private struct WeakPan { weak var value: UIGestureRecognizer? }
 
     // MARK: 安装与资格
 
@@ -57,11 +61,16 @@ final class ZoomPopCoordinator: NSObject, UIGestureRecognizerDelegate {
         return created
     }
 
-    /// 阅读页把自己的翻页 pan 登记进来，左缘手势要求其让路（单路径）。
-    static func registerReaderPan(_ recognizer: UIPanGestureRecognizer) {
+    /// 阅读页把自己的翻页 pan/swipe 登记进来，左缘手势要求其让路（单路径）。
+    static func registerReaderPan(_ recognizer: UIGestureRecognizer) {
         readerPans.removeAll { $0.value == nil }
         guard !readerPans.contains(where: { $0.value === recognizer }) else { return }
         readerPans.append(WeakPan(value: recognizer))
+        // v2-n：让路要求在登记时就建立（shouldBegin 里再设太晚，翻页 pan 会先抢走手势）。
+        installedPans.removeAll { $0.value == nil }
+        for installed in installedPans {
+            if let pan = installed.value { recognizer.require(toFail: pan) }
+        }
     }
 
     func install(on nav: UINavigationController) {
@@ -74,6 +83,12 @@ final class ZoomPopCoordinator: NSObject, UIGestureRecognizerDelegate {
         recognizer.cancelsTouchesInView = true
         nav.view.addGestureRecognizer(recognizer)
         pan = recognizer
+        Self.installedPans.removeAll { $0.value == nil }
+        Self.installedPans.append(WeakPan(value: recognizer))
+        for weak in Self.readerPans { weak.value?.require(toFail: recognizer) }
+        // v2-n：系统侧滑让位本模块（仅在本手势失败时接管），
+        // 防 SwiftUI 更新重置 isEnabled 后系统边缘手势抢走左缘。
+        nav.interactivePopGestureRecognizer?.require(toFail: recognizer)
         refreshSystemPop()
     }
 
@@ -89,15 +104,26 @@ final class ZoomPopCoordinator: NSObject, UIGestureRecognizerDelegate {
 
     // MARK: 门控（左缘 24pt、水平主导、禁下滑）
 
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldReceive touch: UITouch) -> Bool {
+        // 落点判定：shouldBegin 时手指可能已滑出 24pt（快速滑失效根因），先记落点。
+        if gestureRecognizer === pan, let nav {
+            touchStartX = touch.location(in: nav.view).x
+        }
+        return true
+    }
+
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard let nav, let pan, gestureRecognizer === pan, phase == .idle,
               nav.viewControllers.count > 1,
               Self.isEligible(nav.topViewController) else { return false }
-        let location = pan.location(in: nav.view)
+        let startX = touchStartX ?? pan.location(in: nav.view).x
         let velocity = pan.velocity(in: nav.view)
-        guard location.x <= Self.edgeWidth, velocity.x > 0,
+        guard startX <= Self.edgeWidth, velocity.x > 0,
               abs(velocity.x) > abs(velocity.y) else { return false }
         for weak in Self.readerPans { weak.value?.require(toFail: pan) }
+        // 补偿 pan 识别阈值已走的距离，防起手跳变。
+        beginTx = pan.translation(in: nav.view).x
         beginTransition()
         return true
     }
@@ -105,6 +131,14 @@ final class ZoomPopCoordinator: NSObject, UIGestureRecognizerDelegate {
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
         false
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        // v2-n：翻页/滚动 pan 与左右翻页 swipe 动态让位左缘 zoom（不依赖登记顺序）；
+        // 本手势在非左缘/竖直滑动时立即 fail，其余手势随即接管，不影响正常翻页滚动。
+        gestureRecognizer === pan &&
+            (otherGestureRecognizer is UIPanGestureRecognizer || otherGestureRecognizer is UISwipeGestureRecognizer)
     }
 
     // MARK: 转场生命周期
@@ -116,18 +150,35 @@ final class ZoomPopCoordinator: NSObject, UIGestureRecognizerDelegate {
         outgoing = top
         // v2-j：只插上一页的"快照"（全新 UIView），绝不插/拔 SwiftUI 托管视图本体，
         // 避免与 NavigationStack 转场/布局冲突（g 版卡死闪退疑似根因）。
-        // v2-l：afterScreenUpdates=false，不在手势期间强制同步物化下一页（g 版卡死教训）。
-        let snap = below.snapshotView(afterScreenUpdates: false) ?? UIView(frame: nav.view.bounds)
+        // v2-n：上一页 view 可能已被 UIKit 移出窗口，snapshotView 易拿空；
+        // 改 drawHierarchy 抓 layer 内容成图（不强制同步物化，避 g 版卡死教训）。
+        let snap: UIView
+        if below.bounds.width > 0, below.bounds.height > 0 {
+            let renderer = UIGraphicsImageRenderer(bounds: below.bounds)
+            let image = renderer.image { _ in below.drawHierarchy(in: below.bounds, afterScreenUpdates: false) }
+            snap = UIImageView(image: image)
+        } else {
+            snap = UIView(frame: nav.view.bounds)
+        }
         snap.frame = nav.view.bounds
         snap.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         nav.view.insertSubview(snap, belowSubview: top)
         snapshot = snap
-        let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterial))
+        // 真渐变模糊：effect 从 nil 动画到 systemMaterial，animator scrub 驱动半径，
+        // 双向跟手（拖出变清、推回变糊），不再是整层 alpha 淡出灰白雾。
+        let blur = UIVisualEffectView(effect: nil)
         blur.frame = snap.bounds
         blur.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         blur.isUserInteractionEnabled = false
         snap.addSubview(blur)
         blurOverlay = blur
+        let animator = UIViewPropertyAnimator(duration: 1, curve: .linear) {
+            blur.effect = UIBlurEffect(style: .systemMaterial)
+        }
+        animator.pausesOnCompletion = true
+        animator.startAnimation()
+        animator.pauseAnimation()
+        blurAnimator = animator
         let dim = UIView(frame: snap.bounds)
         dim.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         dim.backgroundColor = .black
@@ -146,13 +197,16 @@ final class ZoomPopCoordinator: NSObject, UIGestureRecognizerDelegate {
         let width = max(nav.view.bounds.width, 1)
         switch recognizer.state {
         case .changed:
-            let tx = recognizer.translation(in: nav.view).x
+            // translation 钳下限 ≥0：回推过头页面不往左跑露边。
+            let tx = max(0, recognizer.translation(in: nav.view).x - beginTx)
             p = min(max(tx / width, 0), 1)
             let rubberTx = tx <= width ? tx : width + (tx - width) * Self.rubber
             apply(progress: p, translation: rubberTx)
         case .ended, .cancelled, .failed:
             let velocity = recognizer.velocity(in: nav.view).x
-            let finish = recognizer.state == .ended && (p >= Self.finishProgress || velocity >= Self.finishVelocity)
+            // 回推取消：左甩速度 ≤cancelVelocity 无条件取消，哪怕已拖过一半。
+            let finish = recognizer.state == .ended && velocity > Self.cancelVelocity
+                && (p >= Self.finishProgress || velocity >= Self.finishVelocity)
             phase = .settling
             if finish {
                 UIView.animate(withDuration: 0.32, delay: 0,
@@ -185,11 +239,15 @@ final class ZoomPopCoordinator: NSObject, UIGestureRecognizerDelegate {
         outgoing?.transform = CGAffineTransform(a: scale, b: 0, c: 0, d: scale,
                                                 tx: translation, ty: 0)
         outgoing?.layer.cornerRadius = Self.cornerMax * progress
-        blurOverlay?.alpha = Self.blurMaxAlpha * (1 - progress)
+        blurAnimator?.fractionComplete = min(max(1 - progress, 0), 1)
         scrim?.alpha = Self.scrimMaxAlpha * (1 - progress)
     }
 
     private func cleanup() {
+        blurAnimator?.stopAnimation(true)
+        blurAnimator = nil
+        touchStartX = nil
+        beginTx = 0
         blurOverlay?.removeFromSuperview()
         blurOverlay = nil
         scrim?.removeFromSuperview()
