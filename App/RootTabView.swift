@@ -711,10 +711,9 @@ private struct BookshelfGridItem: View {
                 .tint(ReadingTheme.accent)
                 .padding(.top, 12)
         }
-        // v2-l：书架网格单元整体落玻璃卡（暖纸上的磨砂白卡，日夜自动变体），
-        // 让书架墨海质感可见而非仅换底色。
-        .padding(12)
-        .mohaiGlass(cornerRadius: 22)
+        // v2-1.3.9：去掉书架书籍常态玻璃外壳圈（用户不要外壳），
+        // 只留封面+书名+进度；Q弹保留在 BookshelfBookLink 的
+        // MohaiJellyButtonStyle（按压/长按时才弹，常态无壳）。
     }
 }
 
