@@ -78,13 +78,13 @@ final class ZoomPopCoordinator: NSObject, UIGestureRecognizerDelegate {
     }
 
     /// 资格页在栈顶时关掉系统 interactivePop，保证只有一条返回路径。
+    /// v2-l：cleanup 不再回调本方法，且仅在确有转场残留时回收——
+    /// 根治 ineligible 时 refreshSystemPop↔cleanup 无限互递归（点书即栈溢出闪退根因）。
     func refreshSystemPop() {
-        guard let nav else { return }
+        guard let nav, phase == .idle else { return }
         let eligible = nav.viewControllers.count > 1 && Self.isEligible(nav.topViewController)
-        if phase == .idle {
-            nav.interactivePopGestureRecognizer?.isEnabled = !eligible
-        }
-        if !eligible, phase == .idle { cleanup() }
+        if !eligible, snapshot != nil || outgoing != nil { cleanup() }
+        nav.interactivePopGestureRecognizer?.isEnabled = !eligible
     }
 
     // MARK: 门控（左缘 24pt、水平主导、禁下滑）
@@ -116,7 +116,8 @@ final class ZoomPopCoordinator: NSObject, UIGestureRecognizerDelegate {
         outgoing = top
         // v2-j：只插上一页的"快照"（全新 UIView），绝不插/拔 SwiftUI 托管视图本体，
         // 避免与 NavigationStack 转场/布局冲突（g 版卡死闪退疑似根因）。
-        let snap = below.snapshotView(afterScreenUpdates: true) ?? UIView(frame: nav.view.bounds)
+        // v2-l：afterScreenUpdates=false，不在手势期间强制同步物化下一页（g 版卡死教训）。
+        let snap = below.snapshotView(afterScreenUpdates: false) ?? UIView(frame: nav.view.bounds)
         snap.frame = nav.view.bounds
         snap.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         nav.view.insertSubview(snap, belowSubview: top)
@@ -161,6 +162,7 @@ final class ZoomPopCoordinator: NSObject, UIGestureRecognizerDelegate {
                 } completion: { _ in
                     nav.popViewController(animated: false)
                     self.cleanup()
+                    self.refreshSystemPop()
                 }
             } else {
                 UIView.animate(withDuration: 0.32, delay: 0,
@@ -169,6 +171,7 @@ final class ZoomPopCoordinator: NSObject, UIGestureRecognizerDelegate {
                     self.apply(progress: 0, translation: 0)
                 } completion: { _ in
                     self.cleanup()
+                    self.refreshSystemPop()
                 }
             }
         default:
@@ -199,7 +202,6 @@ final class ZoomPopCoordinator: NSObject, UIGestureRecognizerDelegate {
         outgoing = nil
         p = 0
         phase = .idle
-        refreshSystemPop()
     }
 }
 
@@ -238,7 +240,9 @@ private struct ZoomPopProbe: UIViewControllerRepresentable {
             var host: UIViewController? = self
             while let current = host {
                 if let nav = current.navigationController {
-                    ZoomPopCoordinator.markEligible(current)
+                    // v2-l：资格标在导航栈顶层托管 VC（此前误标探针子 VC，
+                    // 致 isEligible(top) 恒 false 并触发互递归闪退）。
+                    ZoomPopCoordinator.markEligible(nav.topViewController ?? current)
                     _ = ZoomPopCoordinator.coordinator(for: nav)
                     return
                 }

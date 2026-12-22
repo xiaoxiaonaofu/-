@@ -5,6 +5,7 @@ struct BookDetailView: View {
     @EnvironmentObject private var sourceLibrary: SourceLibraryModel
     @EnvironmentObject private var replaceRules: ReplaceRuleLibraryModel
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.colorScheme) private var colorScheme
     @AppStorage(ChineseConverterMode.preferenceKey) private var chineseConverterType = ChineseConverterMode.off
     @StateObject private var model: BookDetailViewModel
     @State private var reloadingTOC = false
@@ -52,7 +53,7 @@ struct BookDetailView: View {
             .padding(.horizontal, 20)
             .padding(.bottom, 30)
         }
-        .background(ReadingTheme.canvas)
+        .background(MohaiShelfStyle.paper(colorScheme).ignoresSafeArea())
         .interactiveZoomPopEligible()
         .navigationTitle("书籍详情")
         .navigationBarTitleDisplayMode(.inline)

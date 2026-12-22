@@ -10,6 +10,11 @@ final class LocalBookDetailViewModel: ObservableObject {
     private var loadedBook: Book?
     private var generation = 0
 
+    func refresh(book: Book) async {
+        loadedBook = nil
+        await load(book: book)
+    }
+
     func load(book: Book) async {
         guard loadedBook != book else { return }
         generation += 1
@@ -32,12 +37,14 @@ final class LocalBookDetailViewModel: ObservableObject {
 struct LocalBookDetailView: View {
     @EnvironmentObject private var library: BookLibraryModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
     @AppStorage(ChineseConverterMode.preferenceKey) private var chineseConverterType = ChineseConverterMode.off
     let book: Book
     @StateObject private var model = LocalBookDetailViewModel()
     @State private var showsTableOfContents = false
     @State private var showsRemoveConfirmation = false
     @State private var showsTocRule = false
+    @State private var reloadingTOC = false
     @State private var editingRemark: Book?
 
     private var currentBook: Book { library.books.first { $0.bookUrl == book.bookUrl } ?? book }
@@ -62,7 +69,47 @@ struct LocalBookDetailView: View {
                         if let charset = book.charset { StatusPill(text: charset, color: ReadingTheme.coral, systemImage: "character") }
                     }
                     Text(book.originName).font(.caption).foregroundStyle(.secondary)
+                    // v2-m：旧墨海流程——继续阅读+刷新目录落在详情页玻璃卡内。
+                    HStack(spacing: 12) {
+                        NavigationLink {
+                            ReaderView(book: book, chapters: model.chapters,
+                                       initialIndex: min(max(book.durChapterIndex, 0), max(model.chapters.count - 1, 0)))
+                        } label: {
+                            Text(book.hasStartedReading ? "继续阅读" : "开始阅读")
+                                .font(.body.weight(.medium))
+                                .frame(maxWidth: .infinity, minHeight: 28)
+                        }
+                        .readingProminentButtonStyle()
+                        .buttonStyle(MohaiJellyButtonStyle())
+                        .disabled(model.chapters.isEmpty)
+                        Button {
+                            Task {
+                                reloadingTOC = true
+                                await model.refresh(book: directoryInput)
+                                reloadingTOC = false
+                            }
+                        } label: {
+                            if reloadingTOC {
+                                HStack(spacing: 8) {
+                                    ProgressView()
+                                    Text("正在刷新目录…")
+                                }
+                                .font(.subheadline)
+                                .frame(maxWidth: .infinity, minHeight: 28)
+                            } else {
+                                Label("刷新目录", systemImage: "arrow.clockwise")
+                                    .font(.subheadline)
+                                    .frame(maxWidth: .infinity, minHeight: 28)
+                            }
+                        }
+                        .readingSecondaryButtonStyle()
+                        .buttonStyle(MohaiJellyButtonStyle())
+                        .disabled(reloadingTOC)
+                    }
+                    .controlSize(.large)
                 }
+                .padding(22)
+                .mohaiGlass(cornerRadius: 28)
                 .padding(.top, 12)
 
                 if let remark = book.displayRemark {
@@ -113,7 +160,7 @@ struct LocalBookDetailView: View {
             }
             .padding(.horizontal, 16).padding(.bottom, 30)
         }
-        .background(ReadingTheme.canvas)
+        .background(MohaiShelfStyle.paper(colorScheme).ignoresSafeArea())
         .navigationTitle(book.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

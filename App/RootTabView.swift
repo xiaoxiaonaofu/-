@@ -241,14 +241,6 @@ private struct BookshelfView: View {
     @State private var smartFilter = BookshelfSmartFilter.all
     @State private var editingRemark: Book?
     @EnvironmentObject private var replaceRules: ReplaceRuleLibraryModel
-    @State private var warmedReader: ReaderViewModel?
-    @State private var readerDestination: ShelfReaderDestination?
-
-    private struct ShelfReaderDestination {
-        let book: Book
-        let source: BookSource?
-        let warmedReader: ReaderViewModel?
-    }
     @State private var showsGroupManager = false
     @State private var showsBookOrder = false
     @AppStorage("bookshelfLayout") private var bookshelfLayout = BookshelfGridLayout.automatic
@@ -274,10 +266,7 @@ private struct BookshelfView: View {
         let counts = showSmartFilters ? library.smartFilterCounts(in: currentGroup) : [:]
         let books = library.books(in: currentGroup, smartFilter: filter, defaultSort: bookshelfSort)
         let groupCount = counts[.all] ?? books.count
-        let recent = filter == .all ? books.lazy.filter(BookReadingPresentation.hasStarted)
-            .max { $0.durChapterTime < $1.durChapterTime } : nil
-        let recentSource = recent.flatMap { sources.source(id: $0.origin) }
-        let bookToWarm = readerDestination == nil && recentSource != nil ? recent : nil
+        // v2-m：继续阅读入口移入书籍详情页（旧墨海流程），书架不再置继续阅读卡。
         GeometryReader { geometry in
             ScrollView {
                 VStack(spacing: 0) {
@@ -308,36 +297,20 @@ private struct BookshelfView: View {
                         } else if books.isEmpty {
                             emptySelection(filter: filter, groupIsEmpty: groupCount == 0)
                         } else {
-                            if let book = recent {
-                                VStack(alignment: .leading, spacing: 12) {
-                                    Text("继续阅读")
-                                        .font(.subheadline.weight(.medium))
-                                        .foregroundStyle(.secondary)
-                                    Button { open(book) } label: {
-                                        ContinueReadingCard(book: book, source: sources.source(id: book.origin))
-                                    }
-                                    .buttonStyle(MohaiJellyButtonStyle())
-                                    .accessibilityLabel("继续阅读，\(book.name)，\(BookReadingPresentation.position(book))")
-                                    .accessibilityIdentifier("bookshelf.continue")
-                                }
-                                .padding(.bottom, 30)
-                            }
                             bookshelfSummary(group: currentGroup, filter: filter, count: books.count)
                             if bookshelfLayout.hasPrefix("grid") {
                                 let width = geometry.size.width - geometry.safeAreaInsets.leading - geometry.safeAreaInsets.trailing
                                 LazyVGrid(columns: gridColumns(width: width), alignment: .leading, spacing: 24) {
                                     ForEach(Array(books.enumerated()), id: \.element.id) { index, book in
-                                        BookshelfBookLink(book: book, compact: false, grid: true, editingRemark: $editingRemark) {
-                                            open(book)
-                                        }
-                                        .mohaiStagger(index: index)
+                                        BookshelfBookLink(book: book, compact: false, grid: true, editingRemark: $editingRemark)
+                                            .mohaiStagger(index: index)
                                     }
                                 }
                             } else {
                                 let lastID = books.last?.id
                                 ForEach(books) { book in
                                     BookshelfBookLink(book: book, compact: bookshelfLayout == "compact", grid: false,
-                                                      editingRemark: $editingRemark) { open(book) }
+                                                      editingRemark: $editingRemark)
                                     if book.id != lastID {
                                         Rectangle().fill(ReadingTheme.separator).frame(height: 0.5)
                                             .padding(.leading, bookshelfLayout == "compact" ? 54 : 66)
@@ -359,28 +332,8 @@ private struct BookshelfView: View {
             }
         }
         .navigationBarHidden(true)
-        .readingNavigationDestination(isPresented: Binding(
-            get: { readerDestination != nil }, set: { if !$0 { readerDestination = nil } }
-        )) {
-            if let destination = readerDestination {
-                BookshelfBookDestination(book: destination.book, source: destination.source,
-                                         warmedReader: destination.warmedReader)
-                    .id(destination.book.id)
-            }
-        }
-        .onDisappear { warmedReader = nil }
         .onChange(of: showSmartFilters) { if !$0 { smartFilter = .all } }
         .onChange(of: library.books.isEmpty) { if $0 { smartFilter = .all } }
-        .task(id: bookToWarm) {
-            warmedReader = nil
-            guard let book = bookToWarm, book.origin != "local", let source = recentSource,
-                  !ProcessInfo.processInfo.arguments.contains("-uiDemo") else { return }
-            let chapters = await library.updateCoordinator.storedChapters(bookURL: book.bookUrl)
-            guard !Task.isCancelled, let restored = BookshelfReadViewModel.restoredBook(book, chapters: chapters) else { return }
-            let reader = await ReaderViewModel.cachedOpening(book: restored, chapters: chapters, source: source,
-                                                             rules: replaceRules.rules, speculative: true)
-            if !Task.isCancelled, reader.hasLoadedCurrentChapter { warmedReader = reader }
-        }
         .refreshable {
             guard currentGroup.enableRefresh else { return }
             await library.checkForUpdates(sourceLibrary: sources, group: currentGroup)
@@ -435,11 +388,6 @@ private struct BookshelfView: View {
         }
     }
 
-    private func open(_ book: Book) {
-        readerDestination = ShelfReaderDestination(book: book, source: sources.source(id: book.origin),
-                                                  warmedReader: warmedReader?.book.id == book.id ? warmedReader : nil)
-    }
-
     private func smartFilterBar(counts: [BookshelfSmartFilter: Int]) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
@@ -456,7 +404,7 @@ private struct BookshelfView: View {
                             .foregroundStyle(selected ? ReadingTheme.onAccent : ReadingTheme.ink)
                             .padding(.horizontal, 14)
                             .padding(.vertical, 8)
-                            .background(selected ? ReadingTheme.accentFill : ReadingTheme.groupedCanvas, in: Capsule())
+                            .mohaiGlass(cornerRadius: 999, tint: selected ? ReadingTheme.accent.opacity(0.85) : nil)
                             .frame(minHeight: 44)
                             .contentShape(Rectangle())
                         }
@@ -690,25 +638,22 @@ private struct BookshelfBookLink: View {
     let compact: Bool
     let grid: Bool
     @Binding var editingRemark: Book?
-    let open: () -> Void
     @State private var showsGroupSelector = false
     @State private var showsCoverPicker = false
 
     private var source: BookSource? { sources.source(id: book.origin) }
 
     var body: some View {
-        Button(action: open) {
+        // v2-m：旧墨海流程——点书进详情页（继续阅读+刷新目录在详情页），书架不再直开阅读页。
+        NavigationLink {
+            if let source { BookDetailView(book: book, source: source) }
+            else { LocalBookDetailView(book: book) }
+        } label: {
             if grid { BookshelfGridItem(book: book, source: source) }
             else { BookshelfRow(book: book, source: source, compact: compact) }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(MohaiJellyButtonStyle())
         .contextMenu {
-            NavigationLink {
-                if let source { BookDetailView(book: book, source: source) }
-                else { LocalBookDetailView(book: book) }
-            } label: {
-                Label("书籍信息", systemImage: "info.circle")
-            }
             Button("书籍备注", systemImage: "note.text") { editingRemark = book }
                 .accessibilityIdentifier("bookshelf.editRemark")
             Button("更换封面", systemImage: "photo") { showsCoverPicker = true }
@@ -744,6 +689,7 @@ private struct BookshelfGridItem: View {
             .aspectRatio(0.70, contentMode: .fit)
             .frame(maxWidth: 180)
             .frame(maxWidth: .infinity)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             .overlay(alignment: .topTrailing) {
                 if book.lastCheckCount > 0 {
                     Circle()
@@ -765,70 +711,10 @@ private struct BookshelfGridItem: View {
                 .tint(ReadingTheme.accent)
                 .padding(.top, 12)
         }
-    }
-}
-
-private struct BookshelfBookDestination: View {
-    @EnvironmentObject private var library: BookLibraryModel
-    let book: Book
-    let source: BookSource?
-    let warmedReader: ReaderViewModel?
-
-    var body: some View {
-        if ProcessInfo.processInfo.arguments.contains("-uiDemo"), book.origin != "local" {
-            ReaderView(demoBook: book, chapters: DemoContent.readerChapters, initialIndex: 0, content: DemoContent.readerText)
-        } else {
-            BookshelfReadView(book: book, source: source, coordinator: library.updateCoordinator, warmedReader: warmedReader)
-        }
-    }
-}
-
-private struct ContinueReadingCard: View {
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    let book: Book
-    var source: BookSource? = nil
-
-    var body: some View {
-        HStack(alignment: .center, spacing: 18) {
-            VStack(alignment: .leading, spacing: 0) {
-                Text(book.name)
-                    .font(.title3.bold())
-                    .foregroundStyle(ReadingTheme.ink)
-                    .lineLimit(2)
-                Text(book.author.isEmpty ? "未知作者" : book.author)
-                    .font(.subheadline).foregroundStyle(.secondary)
-                    .padding(.top, 7)
-                Text(BookReadingPresentation.position(book))
-                    .font(.caption).foregroundStyle(.secondary)
-                    .lineLimit(2)
-                    .padding(.top, 20)
-                if book.totalChapterNum > 0 {
-                    HStack(spacing: 10) {
-                        ReadingProgressLine(value: BookReadingPresentation.progress(book))
-                        Text("\(Int((BookReadingPresentation.progress(book) * 100).rounded()))%")
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.top, 12)
-                }
-                HStack(spacing: 12) {
-                    Text("继续阅读")
-                    Image(systemName: "arrow.right")
-                }
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(ReadingTheme.onAccent)
-                .padding(.horizontal, 18)
-                .frame(minHeight: 40)
-                .background(ReadingTheme.accentFill, in: Capsule())
-                .padding(.top, 20)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            if !dynamicTypeSize.isAccessibilitySize {
-                BookCoverArtwork(title: book.name, author: book.author, remoteURL: book.displayCoverURL, source: source, bookURL: book.bookUrl, width: 94, height: 140)
-            }
-        }
-        .padding(20)
-        .background(ReadingTheme.groupedCanvas, in: RoundedRectangle(cornerRadius: 20))
+        // v2-l：书架网格单元整体落玻璃卡（暖纸上的磨砂白卡，日夜自动变体），
+        // 让书架墨海质感可见而非仅换底色。
+        .padding(12)
+        .mohaiGlass(cornerRadius: 22)
     }
 }
 
