@@ -1,6 +1,11 @@
 import SwiftUI
 import UIKit
 
+/// v2-1.3.8 修 zoom 没生效+模糊太重：改 UIScreenEdgePanGestureRecognizer(.left) 接管
+/// （翻页 pan/swipe 已有对左缘 edge pan 的让位判定，普通 pan 会被翻页手势抢走）；
+/// 删除方向反了的 shouldBeRequiredToFailBy（它让 zoom 等翻页失败=恒失败）；
+/// 模糊改 systemUltraThinMaterial 且 scrub 上限 0.45、scrim 0.15→0.06，不再糊成一团；
+/// 探针 viewDidAppear 再 attach 补标资格（push 中途标记可能标到上一页）。
 /// v2-1.3.7 墨海定版侧滑退出（按详细需求六条重写）：
 /// 1 触发：落点左缘 24pt 内右滑才接管；落点在 shouldReceive(touchesBegan 时机) 记录，
 ///   不用 shouldBegin 当前位置（快速滑失效）；资格页关系统 interactivePop，单自定义 pan。
@@ -12,7 +17,7 @@ import UIKit
 /// 4 松手：vX≤-400 无条件取消回弹（哪怕 p>0.5）；vX≥900 或 p≥0.5 退出 pop；其余回弹。
 /// 5 清理：completion 看 finished；移除快照/模糊层无残留；pop 后清资格标记；
 ///   让位只在左缘落点动态施加，不拖慢其他位置滚动/翻页判定。
-/// 6 只改本模块；版本 1.3.7。
+/// 6 只改本模块；版本 1.3.8。
 final class ZoomPopCoordinator: NSObject, UIGestureRecognizerDelegate {
     static let edgeWidth: CGFloat = 24
     static let finishProgress: CGFloat = 0.5
@@ -21,7 +26,9 @@ final class ZoomPopCoordinator: NSObject, UIGestureRecognizerDelegate {
     static let rubber: CGFloat = 0.35
     static let scaleDrop: CGFloat = 0.08   // 1 → 0.92
     static let cornerMax: CGFloat = 24
-    static let scrimMaxAlpha: CGFloat = 0.15
+    static let scrimMaxAlpha: CGFloat = 0.06
+    /// 模糊上限：scrub 只走到 0.45，轻渐变不清糊（1.3.7 全程 systemMaterial 太重）。
+    static let blurMaxFraction: CGFloat = 0.45
 
     private enum Keys {
         nonisolated(unsafe) static var eligible: UInt8 = 0
@@ -31,7 +38,7 @@ final class ZoomPopCoordinator: NSObject, UIGestureRecognizerDelegate {
     private enum Phase { case idle, interactive, settling }
 
     private weak var nav: UINavigationController?
-    private var pan: UIPanGestureRecognizer?
+    private var pan: UIScreenEdgePanGestureRecognizer?
     private var phase: Phase = .idle
     private var p: CGFloat = 0
     /// 落点真源：shouldReceive 记录，shouldBegin/让位判定共用。
@@ -88,7 +95,9 @@ final class ZoomPopCoordinator: NSObject, UIGestureRecognizerDelegate {
         guard !installed else { return }
         installed = true
         self.nav = nav
-        let recognizer = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+        let recognizer = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+        recognizer.edges = .left
+        recognizer.name = "ZoomPopEdgePan"
         recognizer.delegate = self
         recognizer.maximumNumberOfTouches = 1
         recognizer.cancelsTouchesInView = true
@@ -133,10 +142,10 @@ final class ZoomPopCoordinator: NSObject, UIGestureRecognizerDelegate {
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                            shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-        // 仅左缘落点时让翻页/滚动 pan、左右 swipe、系统边缘 pan 让位；
-        // 其他落点返回 false → 零额外等待，不拖慢滚动/翻页。
-        gestureRecognizer === pan && startX <= Self.edgeWidth &&
-            (otherGestureRecognizer is UIPanGestureRecognizer || otherGestureRecognizer is UISwipeGestureRecognizer)
+        // 1.3.8：恒 false。旧版在此返回 true 语义是「zoom 须等对方失败」，
+        // 翻页 pan 一成功 zoom 就被判失败——zoom 没生效的根因。
+        // 让位由对方 delegate 对左缘 edge pan 的 shouldRequireFailureOf 实现。
+        false
     }
 
     // MARK: 转场生命周期
@@ -169,7 +178,7 @@ final class ZoomPopCoordinator: NSObject, UIGestureRecognizerDelegate {
         snap.addSubview(blur)
         blurOverlay = blur
         let scrub = UIViewPropertyAnimator(duration: 1, curve: .linear) {
-            blur.effect = UIBlurEffect(style: .systemMaterial)
+            blur.effect = UIBlurEffect(style: .systemUltraThinMaterial)
         }
         scrub.pauseAnimation()
         scrub.fractionComplete = 0
@@ -218,7 +227,7 @@ final class ZoomPopCoordinator: NSObject, UIGestureRecognizerDelegate {
         outgoing?.transform = CGAffineTransform(a: scale, b: 0, c: 0, d: scale,
                                                 tx: translation, ty: 0)
         outgoing?.layer.cornerRadius = Self.cornerMax * progress
-        scrub?.fractionComplete = min(max(progress, 0), 1)
+        scrub?.fractionComplete = min(max(progress, 0), 1) * Self.blurMaxFraction
         scrim?.alpha = Self.scrimMaxAlpha * (1 - progress)
     }
 
@@ -231,7 +240,7 @@ final class ZoomPopCoordinator: NSObject, UIGestureRecognizerDelegate {
         let target: CGFloat = finish ? 1 : 0
         let animator = UIViewPropertyAnimator(duration: 0.32, dampingRatio: 0.82) {
             self.apply(progress: target, translation: finish ? width : 0)
-            self.blurOverlay?.effect = finish ? UIBlurEffect(style: .systemMaterial) : nil
+            self.blurOverlay?.effect = finish ? UIBlurEffect(style: .systemUltraThinMaterial) : nil
         }
         animator.addCompletion { position in
             // completion 看 finished：被打断也清理，快速退出无残留。
@@ -290,6 +299,7 @@ private struct ZoomPopProbe: UIViewControllerRepresentable {
 
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
+            attach()
             coordinator?.refreshSystemPop()
         }
 
