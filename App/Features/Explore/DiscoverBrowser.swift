@@ -21,6 +21,52 @@ struct SniffedSourcePayload: Identifiable {
     }
 }
 
+// MARK: - 搜索引擎（内置主页，默认百度，切换即设为默认并持久保存）
+
+enum BrowserSearchEngine: String, CaseIterable, Identifiable {
+    case baidu, bing, sogou, so360, sm, google
+    var id: String { rawValue }
+    var name: String {
+        switch self {
+        case .baidu: return "百度"
+        case .bing: return "必应"
+        case .sogou: return "搜狗"
+        case .so360: return "360"
+        case .sm: return "神马"
+        case .google: return "谷歌"
+        }
+    }
+    var homeURL: URL {
+        switch self {
+        case .baidu: return URL(string: "https://www.baidu.com/")!
+        case .bing: return URL(string: "https://cn.bing.com/")!
+        case .sogou: return URL(string: "https://www.sogou.com/")!
+        case .so360: return URL(string: "https://www.so.com/")!
+        case .sm: return URL(string: "https://www.sm.cn/")!
+        case .google: return URL(string: "https://www.google.com/")!
+        }
+    }
+    func searchURL(query: String) -> URL? {
+        let base: String
+        let key: String
+        switch self {
+        case .baidu: base = "https://www.baidu.com/s"; key = "wd"
+        case .bing: base = "https://cn.bing.com/search"; key = "q"
+        case .sogou: base = "https://www.sogou.com/web"; key = "query"
+        case .so360: base = "https://www.so.com/s"; key = "q"
+        case .sm: base = "https://m.sm.cn/s"; key = "q"
+        case .google: base = "https://www.google.com/search"; key = "q"
+        }
+        var components = URLComponents(string: base)
+        components?.queryItems = [URLQueryItem(name: key, value: query)]
+        return components?.url
+    }
+    static let defaultsKey = "mohai.browser.searchEngine"
+    static var saved: BrowserSearchEngine {
+        BrowserSearchEngine(rawValue: UserDefaults.standard.string(forKey: defaultsKey) ?? "") ?? .baidu
+    }
+}
+
 // MARK: - 浏览器模型（含书源嗅探）
 
 @MainActor
@@ -34,6 +80,20 @@ final class DiscoverBrowserModel: NSObject, ObservableObject, WKNavigationDelega
     @Published var showCandidates = false
     @Published var confirm: SniffedSourcePayload?
     @Published var toast: String?
+    /// 当前搜索引擎，默认百度；切换即写入 UserDefaults 持久保存为默认。
+    @Published var engine: BrowserSearchEngine = BrowserSearchEngine.saved
+
+    func setEngine(_ newEngine: BrowserSearchEngine) {
+        engine = newEngine
+        UserDefaults.standard.set(newEngine.rawValue, forKey: BrowserSearchEngine.defaultsKey)
+    }
+
+    /// 打开引擎主页并设为默认。
+    func openEngineHome(_ target: BrowserSearchEngine) {
+        setEngine(target)
+        address = target.homeURL.absoluteString
+        webView.load(URLRequest(url: target.homeURL))
+    }
 
     let webView: WKWebView
     private var sniffedURLs: Set<String> = []
@@ -68,15 +128,25 @@ final class DiscoverBrowserModel: NSObject, ObservableObject, WKNavigationDelega
 
     // MARK: 导航控制
 
+    /// 夸克式搜索框：像网址就直达，不像网址就走搜索引擎真搜索。
     func go() {
-        var text = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = address.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
-        if !text.contains("://") { text = "https://" + text }
-        guard let url = URL(string: text), url.host != nil else {
-            toast = "地址无效"
-            return
+        let looksLikeURL = !text.contains(" ") && !text.contains("\t")
+            && (text.contains("://") || (text.contains(".") && !text.hasPrefix(".")))
+            && text.unicodeScalars.allSatisfy { $0.isASCII }
+        if looksLikeURL {
+            let normalized = text.contains("://") ? text : "https://" + text
+            if let url = URL(string: normalized), url.host != nil {
+                webView.load(URLRequest(url: url))
+                return
+            }
         }
-        webView.load(URLRequest(url: url))
+        if let url = engine.searchURL(query: text) {
+            webView.load(URLRequest(url: url))
+        } else {
+            toast = "地址无效"
+        }
     }
 
     func back() { if webView.canGoBack { webView.goBack() } }
@@ -286,9 +356,7 @@ struct ReadingWebBrowser: View {
             .buttonStyle(MohaiJellyButtonStyle())
             .accessibilityLabel("关闭浏览器")
             HStack(spacing: 8) {
-                Image(systemName: model.webView.url?.scheme == "https" ? "lock.fill" : "globe")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.secondary)
+                engineMenu
                 TextField("搜索或输入网址", text: $model.address)
                     .textInputAutocapitalization(.never)
                     .disableAutocorrection(true)
@@ -344,28 +412,6 @@ struct ReadingWebBrowser: View {
             .disabled(model.candidates.isEmpty)
             .frame(maxWidth: .infinity)
             .accessibilityLabel("嗅探到的书源链接")
-            .sheet(isPresented: $model.showCandidates) {
-                NavigationView {
-                    List(model.candidates, id: \.absoluteString) { url in
-                        Button {
-                            model.showCandidates = false
-                            Task { await model.forceSniff(url) }
-                        } label: {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(url.host ?? "").font(.subheadline.weight(.medium))
-                                Text(url.absoluteString).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                            }
-                        }
-                    }
-                    .navigationTitle("嗅探到的链接")
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .topBarTrailing) {
-                            Button("关闭") { model.showCandidates = false }
-                        }
-                    }
-                }
-            }
         }
         .padding(.horizontal, 10).padding(.vertical, 8)
         .mohaiGlass(cornerRadius: 0)
@@ -383,18 +429,125 @@ struct ReadingWebBrowser: View {
         .accessibilityLabel(label)
     }
 
+    /// v2-1.3.9 夸克样式起始页：中间大搜索框（搜索/输入网址），
+    /// 下面一排四个液态玻璃 Q 弹按钮：后退/前进/分享/嗅探书源，
+    /// 全部接现有浏览器逻辑（back/forward/分享当前页/嗅探候选列表），无假按钮。
     private var startPlaceholder: some View {
-        VStack(spacing: 10) {
-            Image(systemName: "globe")
-                .font(.system(size: 44, weight: .light))
-                .foregroundStyle(.tertiary)
-            Text("输入网址或书源 JSON 链接开始浏览")
-                .font(.subheadline).foregroundStyle(.secondary)
-            Text("点进 .json 书源链接会自动弹出导入确认")
+        VStack(spacing: 22) {
+            Spacer()
+            Text("墨海")
+                .font(.system(size: 46, weight: .bold, design: .rounded))
+                .foregroundStyle(.primary)
+            HStack(spacing: 10) {
+                engineMenu
+                TextField("搜索或输入网址", text: $model.address)
+                    .font(.system(size: 17))
+                    .textInputAutocapitalization(.never)
+                    .disableAutocorrection(true)
+                    .keyboardType(.webSearch)
+                    .submitLabel(.search)
+                    .onSubmit { model.go() }
+                if !model.address.isEmpty {
+                    Button { model.address = "" } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 16))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("清空")
+                }
+            }
+            .padding(.horizontal, 18).padding(.vertical, 16)
+            .mohaiGlass(cornerRadius: 24, interactive: true)
+            HStack(spacing: 12) {
+                quarkButton("chevron.backward", label: "后退", disabled: !model.canGoBack) { model.back() }
+                quarkButton("chevron.forward", label: "前进", disabled: !model.canGoForward) { model.forward() }
+                ReadingShareLink(item: model.webView.url ?? URL(string: "https://example.com")!) {
+                    quarkButtonLabel("square.and.arrow.up", label: "分享")
+                }
+                .buttonStyle(MohaiJellyButtonStyle())
+                .disabled(model.webView.url == nil)
+                .accessibilityLabel("分享当前页面")
+                quarkButton("dot.radiowaves.left.and.right",
+                            label: model.candidates.isEmpty ? "嗅探书源" : "嗅探 \(model.candidates.count)",
+                            disabled: model.candidates.isEmpty) { model.showCandidates = true }
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    ForEach(BrowserSearchEngine.allCases) { item in
+                        Button { model.openEngineHome(item) } label: {
+                            Text(item.name)
+                                .font(.subheadline.weight(.medium))
+                                .padding(.horizontal, 16).padding(.vertical, 9)
+                                .mohaiGlass(cornerRadius: 999,
+                                            tint: model.engine == item ? ReadingTheme.accent.opacity(0.30) : nil,
+                                            interactive: true)
+                        }
+                        .buttonStyle(MohaiJellyButtonStyle())
+                        .accessibilityLabel("打开\(item.name)主页并设为默认搜索引擎")
+                    }
+                }
+                .padding(.horizontal, 2).padding(.vertical, 2)
+            }
+            Text("点引擎名打开主页并设为默认；点进 .json 书源链接会自动弹出导入确认")
                 .font(.caption).foregroundStyle(.tertiary)
+            Spacer()
+            Spacer()
         }
+        .padding(.horizontal, 22)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(ReadingTheme.canvas)
+    }
+
+    /// 搜索引擎切换菜单：切换即设为默认并持久保存。
+    private var engineMenu: some View {
+        Menu {
+            ForEach(BrowserSearchEngine.allCases) { item in
+                Button {
+                    model.setEngine(item)
+                } label: {
+                    if model.engine == item {
+                        Label(item.name, systemImage: "checkmark")
+                    } else {
+                        Text(item.name)
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 3) {
+                Text(model.engine.name)
+                    .font(.subheadline.weight(.semibold))
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 10, weight: .semibold))
+            }
+            .padding(.horizontal, 10).padding(.vertical, 6)
+            .mohaiGlass(cornerRadius: 999, interactive: true)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(MohaiJellyButtonStyle())
+        .accessibilityLabel("当前搜索引擎\(model.engine.name)，点按切换")
+    }
+
+    private func quarkButtonLabel(_ symbol: String, label: String) -> some View {
+        VStack(spacing: 6) {
+            Image(systemName: symbol)
+                .font(.system(size: 20, weight: .medium))
+            Text(label)
+                .font(.caption.weight(.medium))
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, minHeight: 58)
+        .contentShape(Rectangle())
+        .mohaiGlass(cornerRadius: 20, interactive: true)
+    }
+
+    private func quarkButton(_ symbol: String, label: String, disabled: Bool,
+                             action: @escaping () -> Void) -> some View {
+        Button(action: action) { quarkButtonLabel(symbol, label: label) }
+            .buttonStyle(MohaiJellyButtonStyle())
+            .disabled(disabled)
+            .opacity(disabled ? 0.45 : 1)
+            .accessibilityLabel(label)
     }
 
     var body: some View {
@@ -412,6 +565,28 @@ struct ReadingWebBrowser: View {
             bottomBar
         }
         .background(ReadingTheme.canvas.ignoresSafeArea())
+            .sheet(isPresented: $model.showCandidates) {
+            NavigationView {
+                List(model.candidates, id: \.absoluteString) { url in
+                    Button {
+                        model.showCandidates = false
+                        Task { await model.forceSniff(url) }
+                    } label: {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(url.host ?? "").font(.subheadline.weight(.medium))
+                            Text(url.absoluteString).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                        }
+                    }
+                }
+                .navigationTitle("嗅探到的链接")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("关闭") { model.showCandidates = false }
+                    }
+                }
+            }
+        }
         .sheet(item: $model.confirm) { payload in
             NavigationView {
                 List {
