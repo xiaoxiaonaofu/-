@@ -144,7 +144,7 @@ final class ZoomPopCoordinator: NSObject, UIGestureRecognizerDelegate {
     private func beginTransition() {
         guard let nav, nav.viewControllers.count > 1,
               let topVC = nav.topViewController, let top = topVC.view else { return }
-        let below = nav.viewControllers[nav.viewControllers.count - 2].view
+        guard let below = nav.viewControllers[nav.viewControllers.count - 2].view else { return }
         outgoing = top
         outgoingVC = topVC
         // 只插上一页快照（全新 UIView），不碰 SwiftUI 托管视图本体。
