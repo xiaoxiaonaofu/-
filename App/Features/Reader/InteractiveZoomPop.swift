@@ -151,7 +151,7 @@ final class ZoomPopCoordinator: NSObject, UIGestureRecognizerDelegate {
         // 跟手的当前页——手指拖动时只看到静止的下一层，松手直接跳走。
         // 改为插入 top 所在的转场容器、且明确位于 top 之下，当前页平移
         // 跟手、下一层原背景在下方露出，与系统 interactivePop 层级一致。
-        let container = top.superview ?? nav.view
+        let container: UIView = top.superview ?? nav.view
         let plate = UIView(frame: container.bounds)
         plate.backgroundColor = paper
         plate.autoresizingMask = [.flexibleWidth, .flexibleHeight]
