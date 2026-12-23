@@ -244,6 +244,40 @@ struct ReaderTextView: UIViewRepresentable {
         return sourcePageRanges(ReaderTextPage.layout(in: view, height: height, paired: spreadGap != nil), inline: body.inline, bodyStart: body.start)
     }
 
+    /// Cross-chapter drag preview must typeset exactly like the live page.
+    /// The scroll-mode layout (bare container, lineFragmentPadding 0, infinite
+    /// height) produced a heading fragment a few points shorter than the live
+    /// UITextView, so the body sat higher during the turn and jumped down
+    /// when the real chapter replaced the preview — only on chapters entered
+    /// by dragging across the boundary. Reuse an offscreen copy of the live
+    /// text view (same insets, container, heading-spacing delegate) instead.
+    func previewLayoutView(chapter: ReaderScrollChapter, viewport: CGSize) -> ReaderLayoutTextView {
+        let view = Self.makeLayoutView()
+        view.frame.size = viewport
+        let typography = ReaderTypography(configuration: self)
+        let hasHeading = titleMode != 2 && !chapter.title.isEmpty
+        view.configure(margins: textInsets, spreadGap: spreadGap,
+                       headingTopSpacing: hasHeading ? typography.titleTopSpacing : 0)
+        let rendered = NSMutableAttributedString(string: "")
+        if hasHeading {
+            rendered.append(NSAttributedString(string: chapter.title + "\n", attributes: typography.headingAttributes))
+        }
+        let bodyStart = rendered.length
+        let body = chapter.error.map { "本章加载失败\n\n\($0)\n\n轻点打开阅读菜单。\n" }
+            ?? (chapter.content.isEmpty ? "本章暂无正文\n" : chapter.content)
+        let inline = media.document(body, chapter: chapter.id)
+        rendered.append(media.render(body, inline: inline, attributes: typography.bodyAttributes,
+                                     width: columnWidth(viewport.width) - CGFloat(paddingLeft + paddingRight + 8),
+                                     chapter: chapter.id))
+        if chapter.error == nil, !chapter.content.isEmpty {
+            applyHighlights(to: rendered, chapter: chapter.id, text: body, bodyStart: bodyStart, inline: inline)
+        }
+        view.textStorage.setAttributedString(rendered)
+        view.layoutIfNeeded()
+        view.layoutManager.ensureLayout(for: view.textContainer)
+        return view
+    }
+
     private func appendCurrentChapter(to rendered: NSMutableAttributedString, typography: ReaderTypography,
                                       width: CGFloat) -> (start: Int, inline: ChapterInlineMedia) {
         if (titleMode != 2 || isVolume), !title.isEmpty {
@@ -1377,12 +1411,13 @@ struct ReaderTextView: UIViewRepresentable {
                     previewTask = Task { [weak self, weak view] in
                         guard let chapter = await self?.parent.chapterPreview(neighbor), !Task.isCancelled,
                               let self, let view, self.panDirection == direction, let pan = self.pagePan else { return }
-                        let layout = ReaderScrollChapterLayout(chapter: chapter, configuration: self.parent, width: self.parent.columnWidth(view.bounds.width))
-                        let previewPages = ReaderTextPage.layout(manager: layout.manager, container: layout.container,
+                        let layout = self.parent.previewLayoutView(chapter: chapter, viewport: view.bounds.size)
+                        let previewPages = ReaderTextPage.layout(manager: layout.layoutManager, container: layout.textContainer,
                                                                  height: self.readingViewportHeight(for: view), paired: self.parent.spreadGap != nil)
                         guard let target = direction > 0 ? previewPages.first : previewPages.last else { return }
                         let currentImage = self.pageImage(pages[index], in: view)
-                        let image = self.pageImage(target, in: view, manager: layout.manager, left: layout.left, chromeSource: currentImage)
+                        let image = self.pageImage(target, in: view, manager: layout.layoutManager,
+                                                   left: layout.textContainerInset.left, chromeSource: currentImage)
                         self.showTurn(in: view, style: style, direction: direction, touchHeight: touchHeight,
                                       current: currentImage, target: image)
                         self.previewChapter = neighbor
