@@ -77,6 +77,7 @@ final class ReaderPageTurnView: UIView {
         curl = style == .curl ? ReaderPaperCurl(front: front, base: base, paper: paper) : nil
         super.init(frame: frame)
         isOpaque = true
+        backgroundColor = paper
         clipsToBounds = true
         isUserInteractionEnabled = false
         accessibilityElementsHidden = true
@@ -98,6 +99,14 @@ final class ReaderPageTurnView: UIView {
             curl.frame = bounds
             curl.isHidden = true
             addSubview(curl)
+        }
+        if style == .slide {
+            // 滑动时 overlay 底边会露一条已删掉的页脚横线，纸色条全程盖住。
+            let strip = UIView(frame: CGRect(x: 0, y: bounds.height - 2, width: bounds.width, height: 2))
+            strip.backgroundColor = paper
+            strip.isUserInteractionEnabled = false
+            strip.autoresizingMask = [.flexibleWidth, .flexibleTopMargin]
+            addSubview(strip)
         }
         update(progress: 0)
     }
