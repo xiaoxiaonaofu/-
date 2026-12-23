@@ -75,13 +75,13 @@ struct LocalBookDetailView: View {
                             ReaderView(book: book, chapters: model.chapters,
                                        initialIndex: min(max(book.durChapterIndex, 0), max(model.chapters.count - 1, 0)))
                         } label: {
+                            // 1.3.12：与网络搜索详情统一大小（headline+高52黑pill）。
                             Text(book.hasStartedReading ? "继续阅读" : "开始阅读")
-                                .font(.subheadline.weight(.semibold))
+                                .font(.headline)
                                 .lineLimit(1)
-                                .frame(maxWidth: .infinity, minHeight: 20)
+                                .frame(maxWidth: .infinity)
                         }
-                        .readingProminentButtonStyle()
-                        .buttonStyle(MohaiJellyButtonStyle())
+                        .buttonStyle(DetailPillButtonStyle(primary: true))
                         .disabled(model.chapters.isEmpty)
                         Button {
                             Task {
@@ -95,20 +95,17 @@ struct LocalBookDetailView: View {
                                     ProgressView().controlSize(.small)
                                     Text("刷新中…").lineLimit(1)
                                 }
-                                .font(.subheadline)
-                                .frame(minHeight: 20)
+                                .font(.body.weight(.medium))
+                                .lineLimit(1)
                             } else {
                                 Label("刷新目录", systemImage: "arrow.clockwise")
-                                    .font(.subheadline)
+                                    .font(.body.weight(.medium))
                                     .lineLimit(1)
-                                    .frame(minHeight: 20)
                             }
                         }
-                        .readingSecondaryButtonStyle()
-                        .buttonStyle(MohaiJellyButtonStyle())
+                        .buttonStyle(DetailPillButtonStyle(primary: false))
                         .disabled(reloadingTOC)
                     }
-                    .controlSize(.regular)
                 }
                 .padding(18)
                 .mohaiGlass(cornerRadius: 28)

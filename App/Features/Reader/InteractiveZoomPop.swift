@@ -28,7 +28,9 @@ final class ZoomPopCoordinator: NSObject, UIGestureRecognizerDelegate {
     private var dragging = false
     private var settling = false
     private weak var outgoing: UIView?
-    private var backdrop: UIView?               // 上一页快照（原样露出，无特效）
+    private var backdrop: UIView?               // 纸色底板（真实下一层之下，防露白）
+    private weak var belowView: UIView?         // 真实下一层 view（非快照）
+    private var savedNavBackground: UIColor??   // 拖动期间导航容器底色，结束恢复
     private var settleAnimator: UIViewPropertyAnimator?
 
     // MARK: 资格与安装（API 与旧版一致，其他文件零改动）
@@ -128,15 +130,36 @@ final class ZoomPopCoordinator: NSObject, UIGestureRecognizerDelegate {
               let below = nav.viewControllers[nav.viewControllers.count - 2].view else { return }
         dragging = true
         outgoing = top
+        belowView = below
 
-        // 底层：上一页快照原样露出（snapshotView 取当前 layer，不强制重绘整页）。
-        let snap = below.snapshotView(afterScreenUpdates: false)
-            ?? UIView(frame: nav.view.bounds)
-        snap.frame = nav.view.bounds
-        snap.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        snap.isUserInteractionEnabled = false
-        nav.view.insertSubview(snap, belowSubview: top)
-        backdrop = snap
+        // 1.3.12 修白底：旧版 snapshotView(afterScreenUpdates:false) 对被盖住、
+        // 未在窗口渲染的下一层取快照，大概率拿到空白/白图。改露真实下一层
+        // view（与系统 interactivePop 同做法），其原背景/内容原样露出。
+        // 底板+容器底色用纸色（日 #F6F1E7 / 夜 #101214，与 MohaiShelfStyle
+        // paper 一致），真实层任何一帧没盖满也不露导航白底。
+        let paper = UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(red: 0x10 / 255.0, green: 0x12 / 255.0, blue: 0x14 / 255.0, alpha: 1)
+                : UIColor(red: 0xF6 / 255.0, green: 0xF1 / 255.0, blue: 0xE7 / 255.0, alpha: 1)
+        }
+        savedNavBackground = nav.view.backgroundColor
+        nav.view.backgroundColor = paper
+
+        let plate = UIView(frame: nav.view.bounds)
+        plate.backgroundColor = paper
+        plate.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        plate.isUserInteractionEnabled = false
+        nav.view.insertSubview(plate, belowSubview: top)
+        backdrop = plate
+
+        below.transform = .identity
+        below.frame = nav.view.bounds
+        below.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        below.isHidden = false
+        below.alpha = 1
+        nav.view.insertSubview(below, aboveSubview: plate)
+        below.setNeedsLayout()
+        below.layoutIfNeeded()
 
         apply(translation: 0)
     }
@@ -166,9 +189,27 @@ final class ZoomPopCoordinator: NSObject, UIGestureRecognizerDelegate {
             self.settleAnimator = nil
             self.settling = false
             if finish {
+                // 1.3.12 修退出闪白：旧版 pop 后同帧拆快照+复位 outgoing
+                // transform，下一层 view 尚未被 UIKit 装回时露一帧导航白底。
+                // 现在真实下一层已在层级里，pop 后它原地留存；outgoing
+                // 保持移出屏外不复位，底板延后一帧再拆，全程无白帧。
                 self.nav?.popViewController(animated: false)
+                self.belowView?.frame = self.nav?.view.bounds ?? .zero
+                let plate = self.backdrop
+                self.backdrop = nil
+                self.outgoing = nil
+                self.belowView = nil
+                self.dragging = false
+                DispatchQueue.main.async {
+                    plate?.removeFromSuperview()
+                    if let saved = self.savedNavBackground {
+                        self.nav?.view.backgroundColor = saved
+                        self.savedNavBackground = nil
+                    }
+                }
+            } else {
+                self.cleanup()
             }
-            self.cleanup()
             self.refreshSystemPop()
         }
         settleAnimator = animator
@@ -176,10 +217,18 @@ final class ZoomPopCoordinator: NSObject, UIGestureRecognizerDelegate {
     }
 
     private func cleanup() {
+        // 仅回弹取消走这里：真实下一层撤回（其 VC 仍在栈中，pop 时 UIKit
+        // 会重新装回），当前页 transform 复位。
         settleAnimator?.stopAnimation(true)
         settleAnimator = nil
+        belowView?.removeFromSuperview()
+        belowView = nil
         backdrop?.removeFromSuperview()
         backdrop = nil
+        if let saved = savedNavBackground {
+            nav?.view.backgroundColor = saved
+            savedNavBackground = nil
+        }
         outgoing?.transform = .identity
         outgoing = nil
         dragging = false

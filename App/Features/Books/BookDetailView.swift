@@ -595,7 +595,7 @@ private struct BookTableOfContentsView: View {
 
 /// 详情页原版两按钮：黑 pill（开始/继续阅读）+ 灰 pill（加入书架/刷新目录），
 /// 单行不换行；按压果冻 squash+回弹（此前 bordered 样式盖掉果冻，按下不弹）。
-private struct DetailPillButtonStyle: ButtonStyle {
+struct DetailPillButtonStyle: ButtonStyle {
     let primary: Bool
     @Environment(\.colorScheme) private var scheme
     @Environment(\.isEnabled) private var isEnabled
