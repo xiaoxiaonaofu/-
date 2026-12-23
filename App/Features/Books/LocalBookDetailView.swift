@@ -160,7 +160,7 @@ struct LocalBookDetailView: View {
                     }
                 }
             }
-            .padding(.horizontal, 16).padding(.bottom, 110) // 避悬浮 Tab 栏
+            .padding(.horizontal, 16).padding(.bottom, 30)
         }
         .background(MohaiShelfStyle.paper(colorScheme).ignoresSafeArea())
         .navigationTitle(book.name)

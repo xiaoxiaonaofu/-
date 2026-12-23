@@ -51,8 +51,7 @@ struct BookDetailView: View {
                 if model.cacheTotal > 0 { cacheProgressCard }
             }
             .padding(.horizontal, 20)
-            // 底部留白避开悬浮 Tab 栏，简介滚到底不被玻璃栏压住透字。
-            .padding(.bottom, 110)
+            .padding(.bottom, 30)
         }
         .background(MohaiShelfStyle.paper(colorScheme).ignoresSafeArea())
         .interactiveZoomPopEligible()
@@ -243,30 +242,44 @@ struct BookDetailView: View {
         .readingProminentButtonStyle()
         .buttonStyle(MohaiJellyButtonStyle())
         .disabled(model.chapters.isEmpty)
-        Button {
-            Task {
-                reloadingTOC = true
-                await model.load(in: library, sources: sourceLibrary.sources, forceRefresh: true)
-                reloadingTOC = false
-            }
-        } label: {
-            if reloadingTOC {
-                HStack(spacing: 6) {
-                    ProgressView().controlSize(.small)
-                    Text("刷新中…").lineLimit(1)
+        // 已入书架（从书架点进）才有刷新目录；未入书架只留加入书架。
+        if library.contains(model.book) {
+            Button {
+                Task {
+                    reloadingTOC = true
+                    await model.load(in: library, sources: sourceLibrary.sources, forceRefresh: true)
+                    reloadingTOC = false
                 }
-                .font(.subheadline)
-                .frame(minHeight: 20)
-            } else {
-                Label("刷新目录", systemImage: "arrow.clockwise")
+            } label: {
+                if reloadingTOC {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text("刷新中…").lineLimit(1)
+                    }
+                    .font(.subheadline)
+                    .frame(minHeight: 20)
+                } else {
+                    Label("刷新目录", systemImage: "arrow.clockwise")
+                        .font(.subheadline)
+                        .lineLimit(1)
+                        .frame(minHeight: 20)
+                }
+            }
+            .readingSecondaryButtonStyle()
+            .buttonStyle(MohaiJellyButtonStyle())
+            .disabled(reloadingTOC)
+        } else {
+            Button {
+                Task { await saveCurrentBook() }
+            } label: {
+                Label("加入书架", systemImage: "plus")
                     .font(.subheadline)
                     .lineLimit(1)
                     .frame(minHeight: 20)
             }
+            .readingSecondaryButtonStyle()
+            .buttonStyle(MohaiJellyButtonStyle())
         }
-        .readingSecondaryButtonStyle()
-        .buttonStyle(MohaiJellyButtonStyle())
-        .disabled(reloadingTOC)
     }
 
     private var readingLabel: some View {
