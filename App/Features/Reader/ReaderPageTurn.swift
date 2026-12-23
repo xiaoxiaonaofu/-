@@ -52,6 +52,9 @@ final class ReaderPageTurnView: UIView {
     private var touchHeight: CGFloat
     private(set) var progress: CGFloat = 0
     private var link: CADisplayLink?
+    private var dragLink: CADisplayLink?
+    private var pendingProgress: CGFloat?
+    private var pendingTouchHeight: CGFloat?
     private var startTime: CFTimeInterval = 0
     private var startProgress: CGFloat = 0
     private var endProgress: CGFloat = 0
@@ -101,7 +104,51 @@ final class ReaderPageTurnView: UIView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    /// 手拖期间跑 120Hz displayLink：单击 settle 有 link 请求高刷、滚动有
+    /// UIScrollView 内部请求，唯独手拖只有手势回调改 transform，没有任何
+    /// 高刷请求，ProMotion 就停在 60Hz。拖动进度改由 link tick 在 vsync
+    /// 时应用最新值（手势事件只存 pending），覆盖/滑动 transform 与仿真
+    /// MTKView draw 都随 tick 走 120。minimum 80 是 Apple 给 120Hz 的
+    /// 推荐下限，60 允许系统降回 60。
+    func setInteractiveDrag(_ active: Bool) {
+        if active {
+            guard dragLink == nil else { return }
+            let link = CADisplayLink(target: self, selector: #selector(dragTick(_:)))
+            if #available(iOS 15.0, *) {
+                link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
+            }
+            dragLink = link
+            link.add(to: .main, forMode: .common)
+        } else {
+            dragLink?.invalidate()
+            dragLink = nil
+            if let pendingProgress {
+                self.pendingProgress = nil
+                let height = pendingTouchHeight
+                pendingTouchHeight = nil
+                apply(progress: pendingProgress, touchHeight: height)
+            }
+        }
+    }
+
+    @objc private func dragTick(_ link: CADisplayLink) {
+        guard let pendingProgress else { return }
+        self.pendingProgress = nil
+        let height = pendingTouchHeight
+        pendingTouchHeight = nil
+        apply(progress: pendingProgress, touchHeight: height)
+    }
+
     func update(progress: CGFloat, touchHeight: CGFloat? = nil) {
+        if dragLink != nil {
+            pendingProgress = progress
+            if let touchHeight { pendingTouchHeight = touchHeight }
+            return
+        }
+        apply(progress: progress, touchHeight: touchHeight)
+    }
+
+    private func apply(progress: CGFloat, touchHeight: CGFloat? = nil) {
         self.progress = min(1, max(0, progress))
         if let touchHeight { self.touchHeight = touchHeight }
         let fraction = direction > 0 ? self.progress : 1 - self.progress
@@ -156,7 +203,7 @@ final class ReaderPageTurnView: UIView {
         )
         let link = CADisplayLink(target: self, selector: #selector(advance(_:)))
         if #available(iOS 15.0, *) {
-            link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
         }
         self.link = link
         link.add(to: .main, forMode: .common)
@@ -199,6 +246,7 @@ final class ReaderPageTurnView: UIView {
         link?.invalidate()
         link = nil
         completion = nil
+        setInteractiveDrag(false)
     }
 
     override func willMove(toSuperview newSuperview: UIView?) {

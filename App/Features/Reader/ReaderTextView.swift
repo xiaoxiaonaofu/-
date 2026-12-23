@@ -1280,6 +1280,7 @@ struct ReaderTextView: UIViewRepresentable {
             switch gesture.state {
             case .began:
                 beginPageDrag(direction: gesture.velocity(in: view).x < 0 ? 1 : -1, touchHeight: touchHeight)
+                turnView?.setInteractiveDrag(true)
                 fallthrough
             case .changed:
                 guard let direction = panDirection else { return }
@@ -1289,6 +1290,7 @@ struct ReaderTextView: UIViewRepresentable {
             case .ended, .cancelled, .failed:
                 guard let direction = panDirection else { return }
                 panDirection = nil
+                turnView?.setInteractiveDrag(false)
                 previewTask?.cancel()
                 previewTask = nil
                 let velocity = gesture.velocity(in: view).x
@@ -1452,6 +1454,7 @@ struct ReaderTextView: UIViewRepresentable {
             if turnsInsideReader { host.insertSubview(overlay, aboveSubview: view) }
             else { host.addSubview(overlay) }
             turnView = overlay
+            if panDirection != nil { overlay.setInteractiveDrag(true) }
             turnTextFrame = view.convert(view.bounds, to: host)
         }
 
