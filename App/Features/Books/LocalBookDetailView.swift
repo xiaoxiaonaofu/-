@@ -59,7 +59,7 @@ struct LocalBookDetailView: View {
     var body: some View {
         let book = currentBook
         ScrollView {
-            VStack(spacing: 16) {
+            VStack(alignment: .leading, spacing: 24) {
                 VStack(spacing: 14) {
                     BookCoverArtwork(title: book.name, author: book.author, remoteURL: book.displayCoverURL, width: 108, height: 154)
                     Text(book.name).font(.title2.bold())
@@ -111,53 +111,63 @@ struct LocalBookDetailView: View {
                 .mohaiGlass(cornerRadius: 28)
                 .padding(.top, 12)
 
+                Divider()
                 if let remark = book.displayRemark {
                     BookRemarkCard(remark: remark) { editingRemark = book }
                 }
+                // 1.3.15：简介/目录与网络搜索书籍详情统一平铺风格，
+                // 不再套 ReadingCard 灰卡（与上方玻璃卡不协调）。
                 if let intro = book.intro, !intro.isEmpty {
-                    ReadingCard { Text(intro).font(.subheadline).frame(maxWidth: .infinity, alignment: .leading) }
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("简介").font(.headline)
+                        Text(intro).font(.subheadline).foregroundStyle(.secondary).lineSpacing(5)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    Divider()
                 }
-                ReadingCard {
-                    VStack(alignment: .leading, spacing: 0) {
-                        HStack {
-                            Label("目录", systemImage: "list.bullet.rectangle.portrait.fill").font(.headline)
-                            Spacer()
-                            Text("\(model.chapters.count) 章").font(.caption).foregroundStyle(.secondary)
-                        }
-                        .padding(.bottom, 12)
-                        if model.isLoading {
-                            HStack { Spacer(); ProgressView("正在识别章节…"); Spacer() }.padding(.vertical, 28)
-                        } else if let error = model.errorMessage {
-                            ReadingUnavailableView("无法读取本地书", systemImage: "doc.badge.ellipsis", description: Text(error))
-                        } else {
-                            ForEach(Array(model.chapters.lazy.filter { !$0.isVolume }.prefix(8).enumerated()), id: \.element.id) { offset, chapter in
-                                Divider()
-                                NavigationLink {
-                                    ReaderView(book: book, chapters: model.chapters, initialIndex: chapter.index)
-                                } label: {
-                                    HStack(spacing: 12) {
-                                        Text(String(format: "%02d", offset + 1))
-                                            .font(.caption.monospacedDigit()).foregroundStyle(.tertiary).frame(width: 28)
-                                        Text(ChineseScriptConverter().convert(chapter.title, mode: chineseConverterType))
-                                            .font(.subheadline).foregroundStyle(.primary).lineLimit(2)
-                                        Spacer()
-                                        Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.tertiary)
-                                    }
-                                    .padding(.vertical, 12)
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack {
+                        Text("目录").font(.headline)
+                        Spacer()
+                        Text("\(model.chapters.count) 章").font(.caption).foregroundStyle(.secondary)
+                    }
+                    .padding(.bottom, 12)
+                    if model.isLoading {
+                        HStack { Spacer(); ProgressView("正在识别章节…"); Spacer() }.padding(.vertical, 28)
+                    } else if let error = model.errorMessage {
+                        ReadingUnavailableView("无法读取本地书", systemImage: "doc.badge.ellipsis", description: Text(error))
+                    } else {
+                        ForEach(Array(model.chapters.lazy.filter { !$0.isVolume }.prefix(8).enumerated()), id: \.element.id) { offset, chapter in
+                            if offset > 0 { Divider() }
+                            NavigationLink {
+                                ReaderView(book: book, chapters: model.chapters, initialIndex: chapter.index)
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Text(String(format: "%02d", offset + 1))
+                                        .font(.caption.monospacedDigit()).foregroundStyle(.tertiary).frame(width: 28)
+                                    Text(ChineseScriptConverter().convert(chapter.title, mode: chineseConverterType))
+                                        .font(.subheadline).foregroundStyle(.primary).lineLimit(2)
+                                    Spacer()
+                                    Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.tertiary)
                                 }
+                                .padding(.vertical, 12)
                             }
-                            if model.chapters.count > 8 {
-                                Divider()
-                                Button("查看全部目录", systemImage: "list.bullet") {
-                                    showsTableOfContents = true
-                                }
-                                .frame(maxWidth: .infinity).padding(.vertical, 10)
+                            .buttonStyle(.plain)
+                        }
+                        if model.chapters.count > 8 {
+                            Divider()
+                            Button {
+                                showsTableOfContents = true
+                            } label: {
+                                Label("查看全部目录", systemImage: "list.bullet")
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 10)
                             }
                         }
                     }
                 }
             }
-            .padding(.horizontal, 16).padding(.bottom, 30)
+            .padding(.horizontal, 20).padding(.bottom, 30)
         }
         .background(MohaiShelfStyle.paper(colorScheme).ignoresSafeArea())
         .navigationTitle(book.name)

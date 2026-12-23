@@ -1,3 +1,4 @@
+import QuartzCore
 import SwiftUI
 import UIKit
 
@@ -145,29 +146,29 @@ final class ZoomPopCoordinator: NSObject, UIGestureRecognizerDelegate {
         savedNavBackground = nav.view.backgroundColor
         nav.view.backgroundColor = paper
 
-        // 1.3.13 修跟手动画消失：top 不是 nav.view 的直接子视图（中间隔着
-        // 导航转场容器），1.3.12 把底板/真实下一层 insert 到 nav.view 并以
-        // top 为 belowSubview 参照，层级落点不可靠，真实下一层盖住了正在
-        // 跟手的当前页——手指拖动时只看到静止的下一层，松手直接跳走。
-        // 改为插入 top 所在的转场容器、且明确位于 top 之下，当前页平移
-        // 跟手、下一层原背景在下方露出，与系统 interactivePop 层级一致。
-        let container: UIView = top.superview ?? nav.view
-        let plate = UIView(frame: container.bounds)
+        // 1.3.15 修退出弹白页：1.3.13 把真实下一层塞进 top 所在的转场
+        // 容器，pop 时 UIKit 又把它从容器搬回 nav.view，SwiftUI hosting
+        // view 两次搬动触发内容重建，中间露一帧只有导航栏/Tab 的白页。
+        // 改为下一层直接放 nav.view 最底层（转场容器之下）：拖动时 top
+        // 在容器里平移露出它；pop 时它已在正确父视图，UIKit 不再搬动，
+        // 内容不重建、无白帧。底板同放最底层、下一层之下。
+        let plate = UIView(frame: nav.view.bounds)
         plate.backgroundColor = paper
         plate.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         plate.isUserInteractionEnabled = false
-        container.insertSubview(plate, belowSubview: top)
+        nav.view.insertSubview(plate, at: 0)
         backdrop = plate
 
         below.transform = .identity
-        below.frame = container.bounds
+        below.frame = nav.view.bounds
         below.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         below.isHidden = false
         below.alpha = 1
-        container.insertSubview(below, belowSubview: top)
+        if below.backgroundColor == nil { below.backgroundColor = paper }
+        nav.view.insertSubview(below, at: 1)
         below.setNeedsLayout()
         below.layoutIfNeeded()
-        container.bringSubviewToFront(top)
+        below.layer.displayIfNeeded()
 
         apply(translation: 0)
     }
@@ -197,26 +198,27 @@ final class ZoomPopCoordinator: NSObject, UIGestureRecognizerDelegate {
             self.settleAnimator = nil
             self.settling = false
             if finish {
-                // 1.3.12 修退出闪白：旧版 pop 后同帧拆快照+复位 outgoing
-                // transform，下一层 view 尚未被 UIKit 装回时露一帧导航白底。
-                // 现在真实下一层已在层级里，pop 后它原地留存；outgoing
-                // 保持移出屏外不复位，底板延后一帧再拆，全程无白帧。
-                self.nav?.popViewController(animated: false)
-                if let below = self.belowView {
-                    below.frame = below.superview?.bounds ?? self.nav?.view.bounds ?? .zero
-                }
-                let plate = self.backdrop
+                // 1.3.15：同一帧内同步收尾——先拆底板、恢复容器底色，
+                // 再 pop。下一层已在 nav.view 最底层，pop 后 UIKit 原地
+                // 提升它，不搬动不重建；旧版底板延后一帧拆 + 下一层被
+                // 二次搬动，是白页来源。outgoing 已移出屏外，pop 后复位。
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                self.backdrop?.removeFromSuperview()
                 self.backdrop = nil
+                if let saved = self.savedNavBackground {
+                    self.nav?.view.backgroundColor = saved
+                    self.savedNavBackground = nil
+                }
+                if let below = self.belowView, let navView = self.nav?.view {
+                    below.frame = navView.bounds
+                }
+                self.nav?.popViewController(animated: false)
+                self.outgoing?.transform = .identity
+                CATransaction.commit()
                 self.outgoing = nil
                 self.belowView = nil
                 self.dragging = false
-                DispatchQueue.main.async {
-                    plate?.removeFromSuperview()
-                    if let saved = self.savedNavBackground {
-                        self.nav?.view.backgroundColor = saved
-                        self.savedNavBackground = nil
-                    }
-                }
             } else {
                 self.cleanup()
             }
