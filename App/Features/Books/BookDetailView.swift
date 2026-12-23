@@ -51,7 +51,8 @@ struct BookDetailView: View {
                 if model.cacheTotal > 0 { cacheProgressCard }
             }
             .padding(.horizontal, 20)
-            .padding(.bottom, 30)
+            // 底部留白避开悬浮 Tab 栏，简介滚到底不被玻璃栏压住透字。
+            .padding(.bottom, 110)
         }
         .background(MohaiShelfStyle.paper(colorScheme).ignoresSafeArea())
         .interactiveZoomPopEligible()
@@ -189,7 +190,7 @@ struct BookDetailView: View {
     }
 
     private var hero: some View {
-        VStack(alignment: .leading, spacing: 20) {
+        VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top, spacing: 18) {
                 BookCoverArtwork(
                     title: model.book.name,
@@ -221,9 +222,9 @@ struct BookDetailView: View {
                     HStack(spacing: 12) { readingActions }
                 }
             }
-            .controlSize(.large)
+            .controlSize(.regular)
         }
-        .padding(22)
+        .padding(18)
         .mohaiGlass(cornerRadius: 28)
     }
 
@@ -250,36 +251,22 @@ struct BookDetailView: View {
             }
         } label: {
             if reloadingTOC {
-                HStack(spacing: 8) {
-                    ProgressView()
-                    Text("正在刷新目录…")
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text("刷新中…").lineLimit(1)
                 }
                 .font(.subheadline)
-                .frame(maxWidth: .infinity, minHeight: 28)
+                .frame(minHeight: 20)
             } else {
                 Label("刷新目录", systemImage: "arrow.clockwise")
                     .font(.subheadline)
-                    .frame(maxWidth: .infinity, minHeight: 28)
+                    .lineLimit(1)
+                    .frame(minHeight: 20)
             }
         }
         .readingSecondaryButtonStyle()
         .buttonStyle(MohaiJellyButtonStyle())
         .disabled(reloadingTOC)
-        Button {
-            if library.contains(model.book) {
-                showsRemoveConfirmation = true
-            } else {
-                Task { await saveCurrentBook() }
-            }
-        } label: {
-            Label(
-                library.contains(model.book) ? "已在书架" : "加入书架",
-                systemImage: library.contains(model.book) ? "checkmark" : "plus"
-            )
-            .font(.subheadline)
-            .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : nil, minHeight: 28)
-        }
-        .readingSecondaryButtonStyle()
     }
 
     private var readingLabel: some View {
@@ -290,8 +277,9 @@ struct BookDetailView: View {
                 Text(model.book.durChapterIndex > 0 || model.book.durChapterPos > 0 ? "继续阅读" : "开始阅读")
             }
         }
-        .font(.body.weight(.medium))
-        .frame(maxWidth: .infinity, minHeight: 28)
+        .font(.subheadline.weight(.semibold))
+        .lineLimit(1)
+        .frame(maxWidth: .infinity, minHeight: 20)
     }
 
     private func openReader() {

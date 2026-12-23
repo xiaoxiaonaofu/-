@@ -76,8 +76,9 @@ struct LocalBookDetailView: View {
                                        initialIndex: min(max(book.durChapterIndex, 0), max(model.chapters.count - 1, 0)))
                         } label: {
                             Text(book.hasStartedReading ? "继续阅读" : "开始阅读")
-                                .font(.body.weight(.medium))
-                                .frame(maxWidth: .infinity, minHeight: 28)
+                                .font(.subheadline.weight(.semibold))
+                                .lineLimit(1)
+                                .frame(maxWidth: .infinity, minHeight: 20)
                         }
                         .readingProminentButtonStyle()
                         .buttonStyle(MohaiJellyButtonStyle())
@@ -90,25 +91,26 @@ struct LocalBookDetailView: View {
                             }
                         } label: {
                             if reloadingTOC {
-                                HStack(spacing: 8) {
-                                    ProgressView()
-                                    Text("正在刷新目录…")
+                                HStack(spacing: 6) {
+                                    ProgressView().controlSize(.small)
+                                    Text("刷新中…").lineLimit(1)
                                 }
                                 .font(.subheadline)
-                                .frame(maxWidth: .infinity, minHeight: 28)
+                                .frame(minHeight: 20)
                             } else {
                                 Label("刷新目录", systemImage: "arrow.clockwise")
                                     .font(.subheadline)
-                                    .frame(maxWidth: .infinity, minHeight: 28)
+                                    .lineLimit(1)
+                                    .frame(minHeight: 20)
                             }
                         }
                         .readingSecondaryButtonStyle()
                         .buttonStyle(MohaiJellyButtonStyle())
                         .disabled(reloadingTOC)
                     }
-                    .controlSize(.large)
+                    .controlSize(.regular)
                 }
-                .padding(22)
+                .padding(18)
                 .mohaiGlass(cornerRadius: 28)
                 .padding(.top, 12)
 
@@ -158,7 +160,7 @@ struct LocalBookDetailView: View {
                     }
                 }
             }
-            .padding(.horizontal, 16).padding(.bottom, 30)
+            .padding(.horizontal, 16).padding(.bottom, 110) // 避悬浮 Tab 栏
         }
         .background(MohaiShelfStyle.paper(colorScheme).ignoresSafeArea())
         .navigationTitle(book.name)

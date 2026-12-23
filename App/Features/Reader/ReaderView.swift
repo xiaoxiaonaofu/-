@@ -1749,6 +1749,13 @@ struct ReaderView: View {
 
     private var readerMoreMenu: some View {
         Menu {
+            // 加入书架只在阅读器内（详情页只留继续阅读+刷新目录）。
+            if !library.contains(book) {
+                Button("加入书架", systemImage: "plus") {
+                    Task { await library.addOrUpdate(book, chapters: model.chapters) }
+                }
+                .accessibilityIdentifier("reader.addToShelf")
+            }
             if model.commentsTarget(at: model.currentIndex) != nil {
                 Button("本章评论", systemImage: "text.bubble") {
                     openChapterComments(at: model.currentIndex)
