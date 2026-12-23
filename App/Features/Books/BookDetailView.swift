@@ -189,7 +189,7 @@ struct BookDetailView: View {
     }
 
     private var hero: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 20) {
             HStack(alignment: .top, spacing: 18) {
                 BookCoverArtwork(
                     title: model.book.name,
@@ -221,10 +221,9 @@ struct BookDetailView: View {
                     HStack(spacing: 12) { readingActions }
                 }
             }
-            .controlSize(.regular)
         }
-        .padding(18)
-        .mohaiGlass(cornerRadius: 28)
+        .padding(22)
+        .modifier(DetailCardGlass())
     }
 
     @ViewBuilder
@@ -239,8 +238,7 @@ struct BookDetailView: View {
                 Button(action: openReader) { readingLabel }
             }
         }
-        .readingProminentButtonStyle()
-        .buttonStyle(MohaiJellyButtonStyle())
+        .buttonStyle(DetailPillButtonStyle(primary: true))
         .disabled(model.chapters.isEmpty)
         // 已入书架（从书架点进）才有刷新目录；未入书架只留加入书架。
         if library.contains(model.book) {
@@ -256,29 +254,25 @@ struct BookDetailView: View {
                         ProgressView().controlSize(.small)
                         Text("刷新中…").lineLimit(1)
                     }
-                    .font(.subheadline)
-                    .frame(minHeight: 20)
+                    .font(.body.weight(.medium))
+                    .lineLimit(1)
                 } else {
                     Label("刷新目录", systemImage: "arrow.clockwise")
-                        .font(.subheadline)
+                        .font(.body.weight(.medium))
                         .lineLimit(1)
-                        .frame(minHeight: 20)
                 }
             }
-            .readingSecondaryButtonStyle()
-            .buttonStyle(MohaiJellyButtonStyle())
+            .buttonStyle(DetailPillButtonStyle(primary: false))
             .disabled(reloadingTOC)
         } else {
             Button {
                 Task { await saveCurrentBook() }
             } label: {
                 Label("加入书架", systemImage: "plus")
-                    .font(.subheadline)
+                    .font(.body.weight(.medium))
                     .lineLimit(1)
-                    .frame(minHeight: 20)
             }
-            .readingSecondaryButtonStyle()
-            .buttonStyle(MohaiJellyButtonStyle())
+            .buttonStyle(DetailPillButtonStyle(primary: false))
         }
     }
 
@@ -290,9 +284,9 @@ struct BookDetailView: View {
                 Text(model.book.durChapterIndex > 0 || model.book.durChapterPos > 0 ? "继续阅读" : "开始阅读")
             }
         }
-        .font(.subheadline.weight(.semibold))
+        .font(.headline)
         .lineLimit(1)
-        .frame(maxWidth: .infinity, minHeight: 20)
+        .frame(maxWidth: .infinity)
     }
 
     private func openReader() {
@@ -594,6 +588,70 @@ private struct BookTableOfContentsView: View {
                     }
                 }
             }
+        }
+    }
+}
+
+
+/// 详情页原版两按钮：黑 pill（开始/继续阅读）+ 灰 pill（加入书架/刷新目录），
+/// 单行不换行；按压果冻 squash+回弹（此前 bordered 样式盖掉果冻，按下不弹）。
+private struct DetailPillButtonStyle: ButtonStyle {
+    let primary: Bool
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(primary ? Color.white : Color.primary)
+            .padding(.horizontal, 22)
+            .frame(height: 52)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(primary
+                          ? Color(red: 0.09, green: 0.09, blue: 0.09)
+                          : Color(uiColor: scheme == .dark ? .tertiarySystemFill : .systemGray5))
+            )
+            .opacity(isEnabled ? 1 : 0.45)
+            .modifier(MohaiJellyPress(isPressed: configuration.isPressed))
+            .contentShape(Capsule(style: .continuous))
+    }
+}
+
+/// 详情卡片壳液态玻璃（强版）：iOS 26 clear glass 清透折射 + 高光描边，
+/// 不加灰 tint；低版本 ultraThin + 高光边。
+private struct DetailCardGlass: ViewModifier {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 28, style: .continuous)
+        if reduceTransparency {
+            content.background(shape.fill(Color(uiColor: .secondarySystemBackground)))
+        } else if #available(iOS 26.0, *) {
+            content
+                .background(shape.fill(.clear).glassEffect(.clear, in: shape))
+                .overlay {
+                    shape.strokeBorder(
+                        LinearGradient(
+                            colors: [.white.opacity(scheme == .dark ? 0.55 : 0.95),
+                                     .white.opacity(0.12),
+                                     .white.opacity(scheme == .dark ? 0.28 : 0.55)],
+                            startPoint: .topLeading, endPoint: .bottomTrailing),
+                        lineWidth: 1)
+                }
+                .shadow(color: .black.opacity(scheme == .dark ? 0.35 : 0.10), radius: 18, x: 0, y: 8)
+        } else {
+            content
+                .background {
+                    ZStack {
+                        shape.fill(.ultraThinMaterial)
+                        shape.strokeBorder(
+                            LinearGradient(colors: [.white.opacity(0.9), .white.opacity(0.15)],
+                                           startPoint: .topLeading, endPoint: .bottomTrailing),
+                            lineWidth: 1)
+                    }
+                }
+                .shadow(color: .black.opacity(0.10), radius: 18, x: 0, y: 8)
         }
     }
 }
