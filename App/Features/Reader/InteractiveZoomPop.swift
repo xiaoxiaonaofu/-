@@ -1,35 +1,22 @@
 import SwiftUI
 import UIKit
 
-/// v2-1.3.10 真zoom侧滑退出。1.3.9问题:scaleDrop仅0.06且p=tx/全屏宽,拖120pt只缩到0.982,视觉=平移;底层静止、ultraThin模糊0.4几乎看不见。
+/// v2-1.3.11 普通侧滑退出。用户决定取消 zoom：无缩放、无渐变模糊、
+/// 无压暗、无圆角，页面纯平移跟手右移露出上一页，松手判定退出或回弹。
 ///
-/// 蓝本 = 自有墨海第一版侧滑转场（git 6f22bfd「左边缘跟手飞出退出」+
-/// 系统 zoom 时期被认可的跟手感）：逻辑极简——左缘起手、页面直接跟手
-/// 右移飞出、松手 dx>120 或速度>800 退出、否则 spring 回弹。没有多层
-/// 状态机、没有资格标记竞态、没有 animator 交棒。
+/// 不直接用系统 interactivePop 的原因：系统边缘触发宽度不可配置，
+/// 无法保证「仅左缘 24pt 退出、其他右滑上一页」硬规则，且阅读页
+/// 翻页 pan/swipe 与系统手势竞争。沿用此前已验证能跟手的左缘
+/// edge pan plumbing（资格页关系统 pop 防双驱动、翻页手势对左缘
+/// edge pan 让位），只删视觉特效，行为即普通跟手侧滑退出。
 ///
-/// 1.3.6–1.3.8 的旧实现问题（真机反馈：zoom 没生效/转场没做好/模糊太重很怪）：
-/// 模糊方向反了——旧版 scrub 随退出进度 p 增大而加深模糊，退出完成瞬间
-/// 底层是全糊的，pop 清理后又突然变清，必然怪且残留。正确双向模糊：
-/// 刚露出时最糊（轻量上限），随 p 增大逐渐变清，p=1 时完全清晰，
-/// pop 无跳变；回推时反向重新变糊。双向跟手、轻量。
-///
-/// 硬规则保留：仅左缘 24pt 内起手右滑退出；其他位置右滑不接收触摸，
-/// 原样交给翻页（上一页）；跟手缩放露底层；可回推取消（vX≤-400 无条件取消）。
+/// 硬规则：仅左缘 24pt 内起手右滑退出；其他位置右滑不接收触摸，
+/// 原样交给翻页（上一页）；可回推取消（vX≤-400 无条件取消）。
 final class ZoomPopCoordinator: NSObject, UIGestureRecognizerDelegate {
-    // 参数集中一处，真机反馈后只调这里。
     static let edgeWidth: CGFloat = 24          // 左缘触发区
-    static let finishDistance: CGFloat = 120    // 第一版阈值：拖过 120pt 退出
-    static let finishVelocity: CGFloat = 800    // 第一版阈值：甩速 >800 退出
+    static let finishDistance: CGFloat = 120    // 拖过 120pt 退出
+    static let finishVelocity: CGFloat = 800    // 甩速 >800 退出
     static let cancelVelocity: CGFloat = -400   // 回推甩速 ≤-400 无条件取消
-    static let scaleDrop: CGFloat = 0.14        // 真zoom:1→0.86,明显缩小推出
-    static let zoomSpan: CGFloat = 0.55         // 拖到55%屏宽即完成zoom进度,前段就看得见缩小
-    static let backdropScaleFrom: CGFloat = 0.94 // 底层0.94→1同步放大
-    static let cornerMax: CGFloat = 28          // 跟手圆角 0 → 20
-    /// 模糊上限（刚露出时）：ultraThin 只 scrub 到 0.4，轻，不糊成一团；
-    /// 随退出进度线性降到 0。比 1.3.8 的 0.45 更轻且方向正确。
-    static let blurMaxFraction: CGFloat = 0.6
-    static let scrimMaxAlpha: CGFloat = 0.12    // 底层压暗上限，随进度降到 0
 
     private enum Keys {
         nonisolated(unsafe) static var eligible: UInt8 = 0
@@ -41,10 +28,7 @@ final class ZoomPopCoordinator: NSObject, UIGestureRecognizerDelegate {
     private var dragging = false
     private var settling = false
     private weak var outgoing: UIView?
-    private var backdrop: UIView?               // 上一页快照容器
-    private var blurView: UIVisualEffectView?
-    private var blurScrub: UIViewPropertyAnimator?
-    private var scrim: UIView?
+    private var backdrop: UIView?               // 上一页快照（原样露出，无特效）
     private var settleAnimator: UIViewPropertyAnimator?
 
     // MARK: 资格与安装（API 与旧版一致，其他文件零改动）
@@ -60,8 +44,7 @@ final class ZoomPopCoordinator: NSObject, UIGestureRecognizerDelegate {
     }
 
     /// 翻页手势登记口保留（ReaderTextView 在用）。让位由翻页侧 delegate
-    /// 对左缘 edge pan 的 shouldRequireFailureOf 实现，本模块不再全局 require，
-    /// 不拖慢非左缘翻页判定。
+    /// 对左缘 edge pan 的 shouldRequireFailureOf 实现。
     static func registerReaderPan(_ recognizer: UIGestureRecognizer) {}
 
     static func coordinator(for nav: UINavigationController) -> ZoomPopCoordinator {
@@ -113,7 +96,7 @@ final class ZoomPopCoordinator: NSObject, UIGestureRecognizerDelegate {
         false
     }
 
-    // MARK: 跟手（第一版逻辑：页面直接跟手飞出）
+    // MARK: 跟手（普通平移，无缩放/模糊/圆角）
 
     @objc private func handleEdgePan(_ pan: UIScreenEdgePanGestureRecognizer) {
         guard let nav else { return }
@@ -121,15 +104,15 @@ final class ZoomPopCoordinator: NSObject, UIGestureRecognizerDelegate {
         switch pan.state {
         case .began:
             beginDrag()
-            apply(translation: max(pan.translation(in: nav.view).x, 0), width: width)
+            apply(translation: max(pan.translation(in: nav.view).x, 0))
         case .changed:
             guard dragging else { return }
-            apply(translation: max(pan.translation(in: nav.view).x, 0), width: width)
+            apply(translation: max(pan.translation(in: nav.view).x, 0))
         case .ended, .cancelled, .failed:
             guard dragging else { return }
             let dx = max(pan.translation(in: nav.view).x, 0)
             let vx = pan.velocity(in: nav.view).x
-            // 第一版判定 + 回推取消：甩回（vX≤-400）无条件取消，哪怕已拖过阈值。
+            // 回推取消：甩回（vX≤-400）无条件取消，哪怕已拖过阈值。
             let finish = pan.state == .ended
                 && vx > Self.cancelVelocity
                 && (dx > Self.finishDistance || vx > Self.finishVelocity)
@@ -146,7 +129,7 @@ final class ZoomPopCoordinator: NSObject, UIGestureRecognizerDelegate {
         dragging = true
         outgoing = top
 
-        // 底层：上一页快照（snapshotView 取当前 layer，不强制重绘整页）。
+        // 底层：上一页快照原样露出（snapshotView 取当前 layer，不强制重绘整页）。
         let snap = below.snapshotView(afterScreenUpdates: false)
             ?? UIView(frame: nav.view.bounds)
         snap.frame = nav.view.bounds
@@ -155,69 +138,27 @@ final class ZoomPopCoordinator: NSObject, UIGestureRecognizerDelegate {
         nav.view.insertSubview(snap, belowSubview: top)
         backdrop = snap
 
-        // 双向轻模糊：scrub 驱动半径，fraction 随进度从上限降到 0（见 apply）。
-        let blur = UIVisualEffectView(effect: nil)
-        blur.frame = snap.bounds
-        blur.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        blur.isUserInteractionEnabled = false
-        snap.addSubview(blur)
-        blurView = blur
-        let scrub = UIViewPropertyAnimator(duration: 1, curve: .linear) {
-            blur.effect = UIBlurEffect(style: .systemThinMaterial)
-        }
-        scrub.pauseAnimation()
-        blurScrub = scrub
-
-        let dim = UIView(frame: snap.bounds)
-        dim.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        dim.backgroundColor = .black
-        dim.isUserInteractionEnabled = false
-        snap.addSubview(dim)
-        scrim = dim
-
-        top.layer.masksToBounds = true
-        apply(translation: 0, width: max(nav.view.bounds.width, 1))
+        apply(translation: 0)
     }
 
-    /// 单一进度 p 驱动全部：右移跟手 + 轻缩放 + 圆角 + 模糊变清 + 压暗消退。
-    /// 回推时 p 减小，模糊反向加深——双向跟手。
-    private func apply(translation tx: CGFloat, width: CGFloat) {
-        // zoom进度按55%屏宽算满,不是全屏宽:拖120pt时p≈0.55、scale≈0.92,
-        // 上下各露出约35pt底层,肉眼明确是缩小推出而非平移。
-        let p = min(max(tx / (width * Self.zoomSpan), 0), 1)
-        let scale = 1 - Self.scaleDrop * p
-        outgoing?.transform = CGAffineTransform(a: scale, b: 0, c: 0, d: scale, tx: tx, ty: 0)
-        outgoing?.layer.cornerRadius = Self.cornerMax * p
-        // 底层同步放大0.94→1 + 模糊由糊变清,回推反向。
-        let bs = Self.backdropScaleFrom + (1 - Self.backdropScaleFrom) * p
-        backdrop?.transform = CGAffineTransform(scaleX: bs, y: bs)
-        blurScrub?.fractionComplete = Self.blurMaxFraction * (1 - p)
-        scrim?.alpha = Self.scrimMaxAlpha * (1 - p)
+    private func apply(translation tx: CGFloat) {
+        outgoing?.transform = CGAffineTransform(translationX: tx, y: 0)
     }
 
-    // MARK: 松手收束（第一版：飞出 0.25s easeOut / 回弹 spring 0.35/0.85）
+    // MARK: 松手收束（飞出 0.25s easeOut / 回弹 spring 0.35/0.85）
 
     private func settle(finish: Bool, width: CGFloat) {
         dragging = false
         settling = true
-        // scrub 交棒：先停在当前半径，再由收束动画把 effect 渐变到终态，
-        // 避免 fraction 与 effect 双写跳变。
-        blurScrub?.stopAnimation(false)
-        blurScrub?.finishAnimation(at: .current)
-        blurScrub = nil
 
         let animator: UIViewPropertyAnimator
         if finish {
             animator = UIViewPropertyAnimator(duration: 0.25, curve: .easeOut) {
-                self.apply(translation: width, width: width)
-                self.blurView?.effect = nil          // 底层完全变清再 pop，无残留跳变
-                self.scrim?.alpha = 0
+                self.apply(translation: width)
             }
         } else {
             animator = UIViewPropertyAnimator(duration: 0.35, dampingRatio: 0.85) {
-                self.apply(translation: 0, width: width)
-                self.blurView?.effect = UIBlurEffect(style: .systemThinMaterial)
-                self.scrim?.alpha = Self.scrimMaxAlpha
+                self.apply(translation: 0)
             }
         }
         animator.addCompletion { _ in
@@ -237,15 +178,9 @@ final class ZoomPopCoordinator: NSObject, UIGestureRecognizerDelegate {
     private func cleanup() {
         settleAnimator?.stopAnimation(true)
         settleAnimator = nil
-        blurScrub?.stopAnimation(true)
-        blurScrub = nil
         backdrop?.removeFromSuperview()
         backdrop = nil
-        blurView = nil
-        scrim = nil
         outgoing?.transform = .identity
-        outgoing?.layer.cornerRadius = 0
-        outgoing?.layer.masksToBounds = false
         outgoing = nil
         dragging = false
         settling = false
@@ -303,7 +238,7 @@ private struct ZoomPopProbe: UIViewControllerRepresentable {
 }
 
 extension View {
-    /// 详情页 / 阅读页共用：标记资格并安装左缘跟手退出（1.3.10 真zoom版）。
+    /// 详情页 / 阅读页共用：标记资格并安装左缘普通侧滑退出（1.3.11 无 zoom/模糊）。
     func interactiveZoomPopEligible() -> some View {
         background(ZoomPopProbe().allowsHitTesting(false))
     }
