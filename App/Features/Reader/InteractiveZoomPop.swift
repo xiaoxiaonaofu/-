@@ -145,21 +145,29 @@ final class ZoomPopCoordinator: NSObject, UIGestureRecognizerDelegate {
         savedNavBackground = nav.view.backgroundColor
         nav.view.backgroundColor = paper
 
-        let plate = UIView(frame: nav.view.bounds)
+        // 1.3.13 修跟手动画消失：top 不是 nav.view 的直接子视图（中间隔着
+        // 导航转场容器），1.3.12 把底板/真实下一层 insert 到 nav.view 并以
+        // top 为 belowSubview 参照，层级落点不可靠，真实下一层盖住了正在
+        // 跟手的当前页——手指拖动时只看到静止的下一层，松手直接跳走。
+        // 改为插入 top 所在的转场容器、且明确位于 top 之下，当前页平移
+        // 跟手、下一层原背景在下方露出，与系统 interactivePop 层级一致。
+        let container = top.superview ?? nav.view
+        let plate = UIView(frame: container.bounds)
         plate.backgroundColor = paper
         plate.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         plate.isUserInteractionEnabled = false
-        nav.view.insertSubview(plate, belowSubview: top)
+        container.insertSubview(plate, belowSubview: top)
         backdrop = plate
 
         below.transform = .identity
-        below.frame = nav.view.bounds
+        below.frame = container.bounds
         below.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         below.isHidden = false
         below.alpha = 1
-        nav.view.insertSubview(below, aboveSubview: plate)
+        container.insertSubview(below, belowSubview: top)
         below.setNeedsLayout()
         below.layoutIfNeeded()
+        container.bringSubviewToFront(top)
 
         apply(translation: 0)
     }
@@ -194,7 +202,9 @@ final class ZoomPopCoordinator: NSObject, UIGestureRecognizerDelegate {
                 // 现在真实下一层已在层级里，pop 后它原地留存；outgoing
                 // 保持移出屏外不复位，底板延后一帧再拆，全程无白帧。
                 self.nav?.popViewController(animated: false)
-                self.belowView?.frame = self.nav?.view.bounds ?? .zero
+                if let below = self.belowView {
+                    below.frame = below.superview?.bounds ?? self.nav?.view.bounds ?? .zero
+                }
                 let plate = self.backdrop
                 self.backdrop = nil
                 self.outgoing = nil
