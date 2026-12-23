@@ -251,7 +251,7 @@ struct ReaderTextView: UIViewRepresentable {
     /// when the real chapter replaced the preview — only on chapters entered
     /// by dragging across the boundary. Reuse an offscreen copy of the live
     /// text view (same insets, container, heading-spacing delegate) instead.
-    func previewLayoutView(chapter: ReaderScrollChapter, viewport: CGSize) -> ReaderLayoutTextView {
+    fileprivate func previewLayoutView(chapter: ReaderScrollChapter, viewport: CGSize) -> ReaderLayoutTextView {
         let view = Self.makeLayoutView()
         view.frame.size = viewport
         let typography = ReaderTypography(configuration: self)
