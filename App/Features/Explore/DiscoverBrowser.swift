@@ -355,26 +355,7 @@ struct ReadingWebBrowser: View {
             }
             .buttonStyle(MohaiJellyButtonStyle())
             .accessibilityLabel("关闭浏览器")
-            HStack(spacing: 8) {
-                engineMenu
-                TextField("搜索或输入网址", text: $model.address)
-                    .textInputAutocapitalization(.never)
-                    .disableAutocorrection(true)
-                    .keyboardType(.URL)
-                    .submitLabel(.go)
-                    .onSubmit { model.go() }
-                if !model.address.isEmpty {
-                    Button { model.address = "" } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 14))
-                            .foregroundStyle(.tertiary)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("清空地址")
-                }
-            }
-            .padding(.horizontal, 12).padding(.vertical, 9)
-            .mohaiGlass(cornerRadius: 999)
+            Spacer()
             Button { model.isLoading ? model.stop() : model.reload() } label: {
                 Image(systemName: model.isLoading ? "xmark" : "arrow.clockwise")
                     .font(.system(size: 17, weight: .medium))
@@ -405,8 +386,9 @@ struct ReadingWebBrowser: View {
                     Text("\(model.candidates.count)")
                 }
                 .font(.system(size: 14, weight: .medium))
-                .padding(.horizontal, 12).padding(.vertical, 7)
-                .mohaiGlass(cornerRadius: 999, tint: model.candidates.isEmpty ? nil : ReadingTheme.accent.opacity(0.25))
+                .foregroundStyle(model.candidates.isEmpty ? Color.secondary : ReadingTheme.accent)
+                .frame(minHeight: 32)
+                .contentShape(Rectangle())
             }
             .buttonStyle(MohaiJellyButtonStyle())
             .disabled(model.candidates.isEmpty)
@@ -414,7 +396,7 @@ struct ReadingWebBrowser: View {
             .accessibilityLabel("嗅探到的书源链接")
         }
         .padding(.horizontal, 10).padding(.vertical, 8)
-        .mohaiGlass(cornerRadius: 0)
+        // 图标与整体融为一体：无玻璃底、无分隔线（夸克式）。
     }
 
     private func browserTabButton(_ symbol: String, label: String, disabled: Bool, action: @escaping () -> Void) -> some View {
@@ -429,9 +411,8 @@ struct ReadingWebBrowser: View {
         .accessibilityLabel(label)
     }
 
-    /// v2-1.3.9 夸克样式起始页：中间大搜索框（搜索/输入网址），
-    /// 下面一排四个液态玻璃 Q 弹按钮：后退/前进/分享/嗅探书源，
-    /// 全部接现有浏览器逻辑（back/forward/分享当前页/嗅探候选列表），无假按钮。
+    /// 夸克样式起始页：只留中间大搜索框（引擎下拉在框内）；
+    /// 后退/前进/分享/嗅探只在底部图标栏，无文字说明。
     private var startPlaceholder: some View {
         VStack(spacing: 22) {
             Spacer()
@@ -459,38 +440,6 @@ struct ReadingWebBrowser: View {
             }
             .padding(.horizontal, 18).padding(.vertical, 16)
             .mohaiGlass(cornerRadius: 24, interactive: true)
-            HStack(spacing: 12) {
-                quarkButton("chevron.backward", label: "后退", disabled: !model.canGoBack) { model.back() }
-                quarkButton("chevron.forward", label: "前进", disabled: !model.canGoForward) { model.forward() }
-                ReadingShareLink(item: model.webView.url ?? URL(string: "https://example.com")!) {
-                    quarkButtonLabel("square.and.arrow.up", label: "分享")
-                }
-                .buttonStyle(MohaiJellyButtonStyle())
-                .disabled(model.webView.url == nil)
-                .accessibilityLabel("分享当前页面")
-                quarkButton("dot.radiowaves.left.and.right",
-                            label: model.candidates.isEmpty ? "嗅探书源" : "嗅探 \(model.candidates.count)",
-                            disabled: model.candidates.isEmpty) { model.showCandidates = true }
-            }
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 10) {
-                    ForEach(BrowserSearchEngine.allCases) { item in
-                        Button { model.openEngineHome(item) } label: {
-                            Text(item.name)
-                                .font(.subheadline.weight(.medium))
-                                .padding(.horizontal, 16).padding(.vertical, 9)
-                                .mohaiGlass(cornerRadius: 999,
-                                            tint: model.engine == item ? ReadingTheme.accent.opacity(0.30) : nil,
-                                            interactive: true)
-                        }
-                        .buttonStyle(MohaiJellyButtonStyle())
-                        .accessibilityLabel("打开\(item.name)主页并设为默认搜索引擎")
-                    }
-                }
-                .padding(.horizontal, 2).padding(.vertical, 2)
-            }
-            Text("点引擎名打开主页并设为默认；点进 .json 书源链接会自动弹出导入确认")
-                .font(.caption).foregroundStyle(.tertiary)
             Spacer()
             Spacer()
         }
@@ -526,28 +475,6 @@ struct ReadingWebBrowser: View {
         }
         .buttonStyle(MohaiJellyButtonStyle())
         .accessibilityLabel("当前搜索引擎\(model.engine.name)，点按切换")
-    }
-
-    private func quarkButtonLabel(_ symbol: String, label: String) -> some View {
-        VStack(spacing: 6) {
-            Image(systemName: symbol)
-                .font(.system(size: 20, weight: .medium))
-            Text(label)
-                .font(.caption.weight(.medium))
-                .lineLimit(1)
-        }
-        .frame(maxWidth: .infinity, minHeight: 58)
-        .contentShape(Rectangle())
-        .mohaiGlass(cornerRadius: 20, interactive: true)
-    }
-
-    private func quarkButton(_ symbol: String, label: String, disabled: Bool,
-                             action: @escaping () -> Void) -> some View {
-        Button(action: action) { quarkButtonLabel(symbol, label: label) }
-            .buttonStyle(MohaiJellyButtonStyle())
-            .disabled(disabled)
-            .opacity(disabled ? 0.45 : 1)
-            .accessibilityLabel(label)
     }
 
     var body: some View {
