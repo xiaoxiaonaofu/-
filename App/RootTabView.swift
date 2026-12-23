@@ -631,6 +631,20 @@ private struct BookOrderView: View {
     }
 }
 
+/// contextMenu 显式预览（iOS 16+）；低版本退回默认预览。
+private struct BookshelfCoverContextMenu<Menu: View, Preview: View>: ViewModifier {
+    @ViewBuilder let menu: () -> Menu
+    @ViewBuilder let preview: () -> Preview
+
+    func body(content: Content) -> some View {
+        if #available(iOS 16.0, *) {
+            content.contextMenu(menuItems: menu, preview: preview)
+        } else {
+            content.contextMenu(menuItems: menu)
+        }
+    }
+}
+
 private struct BookshelfBookLink: View {
     @EnvironmentObject private var library: BookLibraryModel
     @EnvironmentObject private var sources: SourceLibraryModel
@@ -653,15 +667,28 @@ private struct BookshelfBookLink: View {
             else { BookshelfRow(book: book, source: source, compact: compact) }
         }
         .buttonStyle(MohaiJellyButtonStyle())
-        .contextMenu {
-            Button("书籍备注", systemImage: "note.text") { editingRemark = book }
-                .accessibilityIdentifier("bookshelf.editRemark")
-            Button("更换封面", systemImage: "photo") { showsCoverPicker = true }
-            Button("移至分组", systemImage: "rectangle.3.group") { showsGroupSelector = true }
-            Button("移出书架", systemImage: "trash", role: .destructive) {
-                Task { await library.remove(bookURL: book.bookUrl) }
+        // v2-1.3.11 长按重影修复：默认 contextMenu 预览透明抬起整格
+        // （封面+书名+进度），底下原格文字还露着，与果冻 squash 错位叠字。
+        // 显式预览只给不透明封面（无文字可叠），Q弹按压与菜单保留。
+        .modifier(BookshelfCoverContextMenu(
+            menu: {
+                Button("书籍备注", systemImage: "note.text") { editingRemark = book }
+                    .accessibilityIdentifier("bookshelf.editRemark")
+                Button("更换封面", systemImage: "photo") { showsCoverPicker = true }
+                Button("移至分组", systemImage: "rectangle.3.group") { showsGroupSelector = true }
+                Button("移出书架", systemImage: "trash", role: .destructive) {
+                    Task { await library.remove(bookURL: book.bookUrl) }
+                }
+            },
+            preview: {
+                BookCoverArtwork(
+                    title: book.name, author: book.author,
+                    remoteURL: book.displayCoverURL, source: source, bookURL: book.bookUrl,
+                    width: 180, height: 257
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
-        }
+        ))
         .sheet(isPresented: $showsCoverPicker) {
             BookCoverPicker(book: book)
         }
