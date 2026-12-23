@@ -155,12 +155,12 @@ struct ReaderView: View {
     @AppStorage("footerPaddingTop") private var footerPaddingTop = 6.0
     @AppStorage("showHeaderLine") private var showHeaderLine = false
     @AppStorage("showFooterLine") private var showFooterLine = false
-    @AppStorage("tipHeaderLeft") private var tipHeaderLeft = 2
+    @AppStorage("tipHeaderLeft") private var tipHeaderLeft = 12
     @AppStorage("tipHeaderMiddle") private var tipHeaderMiddle = 0
-    @AppStorage("tipHeaderRight") private var tipHeaderRight = 3
-    @AppStorage("tipFooterLeft") private var tipFooterLeft = 1
+    @AppStorage("tipHeaderRight") private var tipHeaderRight = 0
+    @AppStorage("tipFooterLeft") private var tipFooterLeft = 6
     @AppStorage("tipFooterMiddle") private var tipFooterMiddle = 0
-    @AppStorage("tipFooterRight") private var tipFooterRight = 6
+    @AppStorage("tipFooterRight") private var tipFooterRight = 9
     @AppStorage("headerMode") private var headerMode = 0
     @AppStorage("footerMode") private var footerMode = 0
     @AppStorage("autoReadSpeed") private var autoReadSpeed = 10
@@ -369,7 +369,7 @@ struct ReaderView: View {
             .readerStageBoundary()
             .modifier(ReaderSystemChromeStage(
                 colorScheme: palette.linked ? nil : (isNightChrome ? .dark : .light),
-                hidesStatusBar: hideStatusBar,
+                hidesStatusBar: hideStatusBar && !showsReaderMenu, // 菜单呼出状态栏同步出现，收起再隐藏
                 hidesHomeIndicator: hideHomeIndicator
             ))
     }
@@ -495,6 +495,12 @@ struct ReaderView: View {
     private func beginReaderSessionIfNeeded() {
         guard !readerSessionActive else { return }
         readerSessionActive = true
+        // 四角HUD定版迁移：仅当六项仍是旧默认时换新定版（左上章节号+标题、
+        // 左下页码进度、右下时间+电量%），用户自定义过的不动。
+        if tipHeaderLeft == 2, tipHeaderMiddle == 0, tipHeaderRight == 3,
+           tipFooterLeft == 1, tipFooterMiddle == 0, tipFooterRight == 6 {
+            tipHeaderLeft = 12; tipHeaderRight = 0; tipFooterLeft = 6; tipFooterRight = 9
+        }
         // Preferences can change while the original EPUB layout is open.
         model.updateChineseConverterMode(chineseConverterType, position: model.requestedPosition)
         cast.open(model.book)
@@ -1537,11 +1543,8 @@ struct ReaderView: View {
     }
 
     private var headerVisible: Bool {
-        switch headerMode {
-        case 1: true
-        case 2: false
-        default: hideStatusBar
-        }
+        // 四角HUD定版左上常显（页眉关时才隐藏），不再绑隐藏状态栏开关。
+        headerMode != 2
     }
 
     private var footerVisible: Bool { footerMode == 0 }
@@ -1619,6 +1622,7 @@ struct ReaderView: View {
         case 9: return "\(time) \(battery)%"
         case 10: return "\(battery)%"
         case 11: return "\(model.currentChapterNumber)/\(model.directory.readableIndices.count)"
+        case 12: return model.currentChapterNumber > 0 ? "\(model.currentChapterNumber) \(model.title)" : model.title
         default: return ""
         }
     }
@@ -3414,7 +3418,7 @@ struct ReaderView: View {
     private static let readerTipChoices: [(Int, String)] = [
         (0, "无"), (7, "书名"), (1, "标题"), (2, "时间"), (3, "电量"),
         (10, "电量%"), (4, "页数"), (5, "进度(%)"), (11, "进度(xx/yyy)"),
-        (6, "页数及进度"), (8, "时间及电量"), (9, "时间及电量%")
+        (6, "页数及进度"), (8, "时间及电量"), (9, "时间及电量%"), (12, "章节号+标题")
     ]
 
 
