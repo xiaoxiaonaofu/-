@@ -344,71 +344,52 @@ struct ReadingWebBrowser: View {
         _model = StateObject(wrappedValue: DiscoverBrowserModel(initialURL: url))
     }
 
-    // v2-k：Safari 式浏览器 chrome——顶部胶囊地址栏+刷新，底部玻璃工具栏（后退/前进/分享/嗅探chip），
-    // 空白起始页占位，全屏呈现由调用方 fullScreenCover 负责。
-    private var topBar: some View {
-        HStack(spacing: 12) {
-            Button(action: close) {
-                Image(systemName: "xmark.circle.fill")
-                    .font(.system(size: 22))
-                    .foregroundStyle(.secondary)
-            }
-            .buttonStyle(MohaiJellyButtonStyle())
-            .accessibilityLabel("关闭浏览器")
-            Spacer()
-            Button { model.isLoading ? model.stop() : model.reload() } label: {
-                Image(systemName: model.isLoading ? "xmark" : "arrow.clockwise")
-                    .font(.system(size: 17, weight: .medium))
-                    .frame(width: 28, height: 28)
-            }
-            .buttonStyle(MohaiJellyButtonStyle())
-            .disabled(model.webView.url == nil && !model.isLoading)
-            .accessibilityLabel(model.isLoading ? "停止加载" : "重新载入")
-        }
-        .padding(.horizontal, 14).padding(.vertical, 8)
-    }
-
+    /// 底部五按钮：后退/前进/分享/嗅探 + 最边退出，液态玻璃 + 果冻按压，无文字。
     private var bottomBar: some View {
-        HStack(spacing: 0) {
+        HStack(spacing: 10) {
             browserTabButton("chevron.backward", label: "后退", disabled: !model.canGoBack) { model.back() }
             browserTabButton("chevron.forward", label: "前进", disabled: !model.canGoForward) { model.forward() }
             ReadingShareLink(item: model.webView.url ?? URL(string: "https://example.com")!) {
-                Image(systemName: "square.and.arrow.up")
-                    .font(.system(size: 19, weight: .regular))
-                    .frame(maxWidth: .infinity, minHeight: 32)
-                    .contentShape(Rectangle())
+                glassIcon("square.and.arrow.up")
             }
+            .buttonStyle(MohaiJellyButtonStyle())
             .disabled(model.webView.url == nil)
+            .opacity(model.webView.url == nil ? 0.45 : 1)
             .accessibilityLabel("分享当前页面")
             Button { model.showCandidates = true } label: {
-                HStack(spacing: 5) {
+                HStack(spacing: 4) {
                     Image(systemName: "dot.radiowaves.left.and.right")
                     Text("\(model.candidates.count)")
                 }
                 .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(model.candidates.isEmpty ? Color.secondary : ReadingTheme.accent)
-                .frame(minHeight: 32)
+                .frame(maxWidth: .infinity, minHeight: 46)
                 .contentShape(Rectangle())
+                .mohaiGlass(cornerRadius: 999, interactive: true)
             }
             .buttonStyle(MohaiJellyButtonStyle())
             .disabled(model.candidates.isEmpty)
-            .frame(maxWidth: .infinity)
+            .opacity(model.candidates.isEmpty ? 0.55 : 1)
             .accessibilityLabel("嗅探到的书源链接")
+            browserTabButton("xmark", label: "退出浏览器", disabled: false) { close() }
         }
-        .padding(.horizontal, 10).padding(.vertical, 8)
-        // 图标与整体融为一体：无玻璃底、无分隔线（夸克式）。
+        .padding(.horizontal, 14).padding(.vertical, 10)
+    }
+
+    private func glassIcon(_ symbol: String) -> some View {
+        Image(systemName: symbol)
+            .font(.system(size: 18, weight: .medium))
+            .frame(maxWidth: .infinity, minHeight: 46)
+            .contentShape(Rectangle())
+            .mohaiGlass(cornerRadius: 999, interactive: true)
     }
 
     private func browserTabButton(_ symbol: String, label: String, disabled: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 19, weight: .regular))
-                .frame(maxWidth: .infinity, minHeight: 32)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(MohaiJellyButtonStyle())
-        .disabled(disabled)
-        .accessibilityLabel(label)
+        Button(action: action) { glassIcon(symbol) }
+            .buttonStyle(MohaiJellyButtonStyle())
+            .disabled(disabled)
+            .opacity(disabled ? 0.45 : 1)
+            .accessibilityLabel(label)
     }
 
     /// 夸克样式起始页：只留中间大搜索框（引擎下拉在框内）；
@@ -479,7 +460,6 @@ struct ReadingWebBrowser: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            topBar
             if model.isLoading {
                 ProgressView(value: model.progress)
                     .progressViewStyle(.linear)
