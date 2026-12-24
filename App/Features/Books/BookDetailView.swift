@@ -327,7 +327,7 @@ struct BookDetailView: View {
                 Text("\(model.chapters.count) 章").font(.caption).foregroundStyle(.secondary)
             }
             .padding(.bottom, 12)
-            if model.state == .loading || model.state == .idle {
+            if (model.state == .loading || model.state == .idle) && model.chapters.isEmpty {
                 HStack { Spacer(); ProgressView("正在解析目录…"); Spacer() }.padding(.vertical, 28)
             } else if model.state == .findingSource {
                 HStack { Spacer(); ProgressView("当前源不可用，正在自动寻找可用源…"); Spacer() }

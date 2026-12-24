@@ -665,6 +665,17 @@ struct ReaderTextView: UIViewRepresentable {
                 && (otherGestureRecognizer as? UIScreenEdgePanGestureRecognizer)?.edges.contains(.left) == true
         }
 
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldReceive touch: UITouch) -> Bool {
+            // 1.3.15 修复版：左缘触发区内起手的触摸只归侧滑退出。
+            // 旧逻辑仅靠 shouldRequireFailureOf 等待，edge pan 一旦
+            // 因起手方向被判失败，等待中的翻页 pan/swipe 立刻接管，
+            // 表现为侧滑退出变上一页、要滑两三次才退得出去。
+            guard gestureRecognizer === previousSwipe || gestureRecognizer === pagePan,
+                  let view = gestureRecognizer.view else { return true }
+            return touch.location(in: view).x > ZoomPopCoordinator.edgeWidth
+        }
+
         func updateInteractionMode(on view: UITextView, isScrollMode: Bool) {
             // The scroll reader owns the vertical pan gesture. Horizontal
             // swipe recognizers must be disabled there or UIKit can cancel the

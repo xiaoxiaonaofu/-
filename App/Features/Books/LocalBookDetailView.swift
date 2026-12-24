@@ -19,7 +19,8 @@ final class LocalBookDetailViewModel: ObservableObject {
         guard loadedBook != book else { return }
         generation += 1
         let request = generation
-        isLoading = true
+        // 已有目录时静默刷新，不切到 loading 占位，避免目录闪烁。
+        isLoading = chapters.isEmpty
         errorMessage = nil
         defer { if generation == request { isLoading = false } }
         do {
@@ -50,9 +51,24 @@ struct LocalBookDetailView: View {
     private var currentBook: Book { library.books.first { $0.bookUrl == book.bookUrl } ?? book }
 
     // A note edit should not trigger a full TXT/EPUB parse.
+    // 1.3.15 修复版：阅读进度（章节/位置/时间等易变字段）同样不能
+    // 触发目录重解析。旧版只清 remark，从阅读页返回时进度已变化，
+    // .task(id:) 重跑且 loadedBook 不等，目录被重新加载并闪一下。
     private var directoryInput: Book {
         var input = currentBook
         input.remark = nil
+        input.durChapterTitle = nil
+        input.durChapterIndex = 0
+        input.durVolumeIndex = 0
+        input.chapterInVolumeIndex = 0
+        input.durChapterPos = 0
+        input.durChapterTime = 0
+        input.lastCheckTime = 0
+        input.lastCheckCount = 0
+        input.latestChapterTime = 0
+        input.syncTime = 0
+        input.order = 0
+        input.originOrder = 0
         return input
     }
 
@@ -170,6 +186,11 @@ struct LocalBookDetailView: View {
             .padding(.horizontal, 20).padding(.bottom, 30)
         }
         .background(MohaiShelfStyle.paper(colorScheme).ignoresSafeArea())
+        // 1.3.15 修复版：与网络书籍详情统一走自定义左缘侧滑退出。
+        // 旧版本地详情走系统 interactivePop，从阅读页（自定义转场）
+        // 返回后其 view 层级/安全区与系统转场不一致，侧滑时导航栏
+        // 返回箭头与居中书名会先往左跳一下再恢复。
+        .interactiveZoomPopEligible()
         .navigationTitle(book.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

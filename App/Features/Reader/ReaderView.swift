@@ -76,6 +76,7 @@ struct ReaderView: View {
     @State private var illustrationChapter: BookChapter?
     @State private var isAutoReading = false
     @State private var showsReaderMenu = false
+    @State private var edgeExitDragging = false
     @State private var followsSystemBrightness = true
     @State private var readerBrightness = 0.5
     @State private var brightnessBeforeReading = 0.5
@@ -369,7 +370,9 @@ struct ReaderView: View {
             .readerStageBoundary()
             .modifier(ReaderSystemChromeStage(
                 colorScheme: palette.linked ? nil : (isNightChrome ? .dark : .light),
-                hidesStatusBar: hideStatusBar && !showsReaderMenu, // 菜单呼出状态栏同步出现，收起再隐藏
+                // 菜单呼出状态栏同步出现，收起再隐藏；侧滑退出拖动期间
+                // 同步恢复状态栏，让露出的下一层界面侧滑中就带状态栏。
+                hidesStatusBar: hideStatusBar && !showsReaderMenu && !edgeExitDragging,
                 hidesHomeIndicator: hideHomeIndicator
             ))
     }
@@ -378,6 +381,12 @@ struct ReaderView: View {
         readerStagedCanvas
             .onAppear(perform: beginReaderSessionIfNeeded)
             .onDisappear(perform: endReaderSessionIfNeeded)
+            .onReceive(NotificationCenter.default.publisher(for: ZoomPopCoordinator.edgeExitBeganNotification)) { _ in
+                edgeExitDragging = true
+            }
+            .onReceive(NotificationCenter.default.publisher(for: ZoomPopCoordinator.edgeExitCancelledNotification)) { _ in
+                edgeExitDragging = false
+            }
             .readerStageBoundary()
     }
 

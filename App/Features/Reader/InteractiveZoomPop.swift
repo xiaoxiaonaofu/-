@@ -11,13 +11,22 @@ import UIKit
 /// edge pan plumbing（资格页关系统 pop 防双驱动、翻页手势对左缘
 /// edge pan 让位），只删视觉特效，行为即普通跟手侧滑退出。
 ///
-/// 硬规则：仅左缘 24pt 内起手右滑退出；其他位置右滑不接收触摸，
+/// 硬规则：仅左缘 32pt 内起手右滑退出；其他位置右滑不接收触摸，
 /// 原样交给翻页（上一页）；可回推取消（vX≤-400 无条件取消）。
+/// 1.3.15 修复版：触发区 24→32pt、退出阈值放宽，解决侧滑退出不灵敏、
+/// 常被翻页手势抢走的问题（翻页侧同步在左缘区不接收触摸）。
 final class ZoomPopCoordinator: NSObject, UIGestureRecognizerDelegate {
-    static let edgeWidth: CGFloat = 24          // 左缘触发区
-    static let finishDistance: CGFloat = 120    // 拖过 120pt 退出
-    static let finishVelocity: CGFloat = 800    // 甩速 >800 退出
+    static let edgeWidth: CGFloat = 32          // 左缘触发区
+    static let finishDistance: CGFloat = 90     // 拖过 90pt 退出
+    static let finishVelocity: CGFloat = 550    // 甩速 >550 退出
     static let cancelVelocity: CGFloat = -400   // 回推甩速 ≤-400 无条件取消
+
+    /// 侧滑拖动开始/取消通知：阅读页据此在拖动期间恢复状态栏，
+    /// 让露出的下一层界面在侧滑过程中就带状态栏（自定义转场不是
+    /// 系统转场，状态栏外观仍归栈顶阅读页管，不通知就会一直隐藏
+    /// 到 pop 完成才突然出现）。
+    static let edgeExitBeganNotification = Notification.Name("MohaiEdgeExitBegan")
+    static let edgeExitCancelledNotification = Notification.Name("MohaiEdgeExitCancelled")
 
     private enum Keys {
         nonisolated(unsafe) static var eligible: UInt8 = 0
@@ -78,7 +87,7 @@ final class ZoomPopCoordinator: NSObject, UIGestureRecognizerDelegate {
         nav.interactivePopGestureRecognizer?.isEnabled = !eligible
     }
 
-    // MARK: 门控：只有左缘 24pt + 资格页才接收触摸，其余全部放行给翻页
+    // MARK: 门控：只有左缘 32pt + 资格页才接收触摸，其余全部放行给翻页
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         guard gestureRecognizer === edgePan, let nav, !dragging, !settling,
@@ -90,8 +99,13 @@ final class ZoomPopCoordinator: NSObject, UIGestureRecognizerDelegate {
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard let nav, let edgePan, gestureRecognizer === edgePan else { return false }
         let v = edgePan.velocity(in: nav.view)
-        // 必须以向右为主方向起手；纵向滑动放行给滚动。
-        return v.x > 0 && abs(v.x) > abs(v.y)
+        let t = edgePan.translation(in: nav.view)
+        // 1.3.15 修复版：起手瞬间速度常为斜向/未成形，旧判据
+        // （v.x>0 且横向占优）会把正常右滑判失败，表现为滑两三次
+        // 才退出。改为位移已向右、或速度向右且不明显纵向即放行；
+        // 纯纵向滑动（位移横向≈0）仍放行给滚动。
+        if t.x > 2 { return abs(t.x) >= abs(t.y) * 0.5 }
+        return v.x > 0 && abs(v.x) >= abs(v.y) * 0.5
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
@@ -132,6 +146,7 @@ final class ZoomPopCoordinator: NSObject, UIGestureRecognizerDelegate {
         dragging = true
         outgoing = top
         belowView = below
+        NotificationCenter.default.post(name: Self.edgeExitBeganNotification, object: nil)
 
         // 1.3.12 修白底：旧版 snapshotView(afterScreenUpdates:false) 对被盖住、
         // 未在窗口渲染的下一层取快照，大概率拿到空白/白图。改露真实下一层
@@ -175,6 +190,14 @@ final class ZoomPopCoordinator: NSObject, UIGestureRecognizerDelegate {
 
     private func apply(translation tx: CGFloat) {
         outgoing?.transform = CGAffineTransform(translationX: tx, y: 0)
+        // 1.3.15 修复版：系统导航栏（返回按钮/标题/右侧按钮及其背景
+        // 材质）是内容 view 的兄弟层，不在 outgoing 层级内。只平移
+        // 内容时，导航栏整条留在原地：按钮不跟页面走，导航栏背景
+        // 还像一层遮罩盖在露出的下一层顶部。导航栏与内容同量平移，
+        // 按钮/标题跟随页面退出，遮罩随之移走、下一层完整露出。
+        // 回弹由同一 animator 把 tx 动画回 0；退出完成在 pop 前
+        // 同帧复位（见 settle），不影响下一层导航栏。
+        nav?.navigationBar.transform = CGAffineTransform(translationX: tx, y: 0)
     }
 
     // MARK: 松手收束（飞出 0.25s easeOut / 回弹 spring 0.35/0.85）
@@ -213,6 +236,9 @@ final class ZoomPopCoordinator: NSObject, UIGestureRecognizerDelegate {
                 if let below = self.belowView, let navView = self.nav?.view {
                     below.frame = navView.bounds
                 }
+                // 导航栏已随页面移出屏外，pop 前同帧复位，
+                // 下一层的导航栏在原位正常显示。
+                self.nav?.navigationBar.transform = .identity
                 self.nav?.popViewController(animated: false)
                 self.outgoing?.transform = .identity
                 CATransaction.commit()
@@ -243,8 +269,10 @@ final class ZoomPopCoordinator: NSObject, UIGestureRecognizerDelegate {
         }
         outgoing?.transform = .identity
         outgoing = nil
+        nav?.navigationBar.transform = .identity
         dragging = false
         settling = false
+        NotificationCenter.default.post(name: Self.edgeExitCancelledNotification, object: nil)
     }
 }
 
