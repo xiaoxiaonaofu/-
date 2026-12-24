@@ -259,6 +259,15 @@ struct ReaderView: View {
         .toolbarBackground(.hidden, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
         .statusBarHidden(statusBarHiddenState)
+        .background(NavigationPopFix())
+        .onReceive(NotificationCenter.default.publisher(
+            for: .edgeExitBegan)) { _ in
+            statusBarHiddenState = false
+        }
+        .onReceive(NotificationCenter.default.publisher(
+            for: .edgeExitCancelled)) { _ in
+            statusBarHiddenState = !showMenu
+        }
         .preferredColorScheme(themeId == ReadingTheme.autoId ? nil : (theme.isDark ? .dark : .light))
         .sheet(isPresented: $showTOC) { tocSheet }
         .sheet(isPresented: $showSettings) { settingsSheet }

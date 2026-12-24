@@ -154,7 +154,7 @@ struct ReaderTextView: UIViewRepresentable {
         @objc func handleTap(_ gesture: UITapGestureRecognizer) {
             guard let view = gesture.view else { return }
             let location = gesture.location(in: view)
-            if location.x < 24 { return }
+            if location.x < 32 { return }
             let x = location.x, w = view.bounds.width
             if tapMode == "full" {
                 if x < w * 0.10 { onEdgeTap?(-1); return }
@@ -168,7 +168,7 @@ struct ReaderTextView: UIViewRepresentable {
         func gestureRecognizer(_ g: UIGestureRecognizer,
                                shouldReceive touch: UITouch) -> Bool {
             guard let view = g.view else { return false }
-            return touch.location(in: view).x >= 24
+            return touch.location(in: view).x >= 32
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
