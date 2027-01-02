@@ -1,0 +1,33 @@
+Command line invocation:
+    /Applications/Xcode_26.6.app/Contents/Developer/usr/bin/xcodebuild -project Legado.xcodeproj -scheme Legado -configuration Release -destination generic/platform=iOS -derivedDataPath build/DerivedData CODE_SIGNING_ALLOWED=NO build
+
+Build settings from command line:
+    CODE_SIGNING_ALLOWED = NO
+
+2027-01-02 04:13:07.956 xcodebuild[45487:113124]  IDEDownloadableMetalToolchainCoordinator: Failed to remount the Metal Toolchain: Mount failed because of dissent: Mount is still un use. Reason: a device is (already) in use (kDAReturnBusy)
+Resolve Package Graph
+
+Fetching from https://github.com/marmelroy/Zip.git
+
+Fetching from https://github.com/readium/ZIPFoundation.git
+
+Fetching from https://github.com/readium/GCDWebServer.git
+
+Fetching from https://github.com/stephencelis/SQLite.swift.git
+
+Fetching from https://github.com/readium/swift-toolkit.git
+
+Fetching from https://github.com/krzyzanowskim/CryptoSwift.git
+
+Fetching from https://github.com/scinfu/SwiftSoup.git
+
+Fetching from https://github.com/ra1028/DifferenceKit.git
+
+Fetching from https://github.com/tid-kijyun/Kanna.git
+
+Fetching from https://github.com/readium/Fuzi.git
+
+Git command 'git -C /Users/runner/Library/Caches/org.swift.swiftpm/repositories/swift-toolkit-ed0c4c74 config --get remote.origin.url' failed: fatal: cannot change to '/Users/runner/Library/Caches/org.swift.swiftpm/repositories/swift-toolkit-ed0c4c74': No such file or directory2027-01-02 04:15:11.700 xcodebuild[45487:112185] Writing error result bundle to /var/folders/sc/k_jj0cw97xl3c58x9snpn7480000gn/T/ResultBundle_2027-02-01_04-15-0011.xcresult
+xcodebuild: error: Could not resolve package dependencies:
+  Git command 'git -C /Users/runner/Library/Caches/org.swift.swiftpm/repositories/swift-toolkit-ed0c4c74 config --get remote.origin.url' failed: fatal: cannot change to '/Users/runner/Library/Caches/org.swift.swiftpm/repositories/swift-toolkit-ed0c4c74': No such file or directory
+
